@@ -334,7 +334,9 @@ impl EditorView {
         ) {
             let buffer = source_view.buffer();
             if let Some((start, end)) = buffer.selection_bounds() {
-                let _ = search_context.replace(&start, &end, replacement, -1);
+                let mut match_start = start;
+                let mut match_end = end;
+                let _ = search_context.replace(&mut match_start, &mut match_end, replacement);
                 self.find_next();
             }
         }
@@ -342,7 +344,10 @@ impl EditorView {
 
     pub fn replace_all(&self, replacement: &str) -> u32 {
         if let Some(search_context) = self.imp().search_context.borrow().as_ref() {
-            search_context.replace_all(replacement, -1) as u32
+            match search_context.replace_all(replacement) {
+                Ok(_) => search_context.occurrences_count() as u32,
+                Err(_) => 0,
+            }
         } else {
             0
         }
