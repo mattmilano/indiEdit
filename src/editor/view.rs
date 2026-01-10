@@ -482,27 +482,24 @@ impl EditorView {
     pub fn cut(&self) {
         if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
             let buffer = source_view.buffer();
-            if let Some(clipboard) = source_view.clipboard() {
-                buffer.cut_clipboard(&clipboard, true);
-            }
+            let clipboard = source_view.clipboard();
+            buffer.cut_clipboard(&clipboard, true);
         }
     }
 
     pub fn copy(&self) {
         if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
             let buffer = source_view.buffer();
-            if let Some(clipboard) = source_view.clipboard() {
-                buffer.copy_clipboard(&clipboard);
-            }
+            let clipboard = source_view.clipboard();
+            buffer.copy_clipboard(&clipboard);
         }
     }
 
     pub fn paste(&self) {
         if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
             let buffer = source_view.buffer();
-            if let Some(clipboard) = source_view.clipboard() {
-                buffer.paste_clipboard(&clipboard, None, true);
-            }
+            let clipboard = source_view.clipboard();
+            buffer.paste_clipboard(&clipboard, None, true);
         }
     }
 
@@ -516,17 +513,13 @@ impl EditorView {
     pub fn toggle_comment(&self) {
         if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
             let buffer = source_view.buffer();
-            let (has_selection, start, end) = buffer.selection_bounds();
+            let selection = buffer.selection_bounds();
 
-            let start_line = if has_selection {
-                start.line()
+            let (start_line, end_line) = if let Some((start, end)) = selection {
+                (start.line(), end.line())
             } else {
-                buffer.iter_at_offset(buffer.cursor_position()).line()
-            };
-            let end_line = if has_selection {
-                end.line()
-            } else {
-                start_line
+                let line = buffer.iter_at_offset(buffer.cursor_position()).line();
+                (line, line)
             };
 
             // Determine comment prefix based on language (default to //)
@@ -563,23 +556,19 @@ impl EditorView {
         if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
             let buffer = source_view.buffer();
             let tab_width = source_view.tab_width() as usize;
-            let use_spaces = source_view.insert_spaces_instead_of_tabs();
+            let use_spaces = source_view.is_insert_spaces_instead_of_tabs();
             let indent_str = if use_spaces {
                 " ".repeat(tab_width)
             } else {
                 "\t".to_string()
             };
 
-            let (has_selection, start, end) = buffer.selection_bounds();
-            let start_line = if has_selection {
-                start.line()
+            let selection = buffer.selection_bounds();
+            let (start_line, end_line) = if let Some((start, end)) = selection {
+                (start.line(), end.line())
             } else {
-                buffer.iter_at_offset(buffer.cursor_position()).line()
-            };
-            let end_line = if has_selection {
-                end.line()
-            } else {
-                start_line
+                let line = buffer.iter_at_offset(buffer.cursor_position()).line();
+                (line, line)
             };
 
             buffer.begin_user_action();
@@ -597,16 +586,12 @@ impl EditorView {
             let buffer = source_view.buffer();
             let tab_width = source_view.tab_width() as usize;
 
-            let (has_selection, start, end) = buffer.selection_bounds();
-            let start_line = if has_selection {
-                start.line()
+            let selection = buffer.selection_bounds();
+            let (start_line, end_line) = if let Some((start, end)) = selection {
+                (start.line(), end.line())
             } else {
-                buffer.iter_at_offset(buffer.cursor_position()).line()
-            };
-            let end_line = if has_selection {
-                end.line()
-            } else {
-                start_line
+                let line = buffer.iter_at_offset(buffer.cursor_position()).line();
+                (line, line)
             };
 
             buffer.begin_user_action();
