@@ -24,15 +24,13 @@ iconsdir = datadir / 'icons'
 pkgdatadir = datadir / meson.project_name()
 
 cargo = find_program('cargo')
-cargo_env = environment()
-cargo_env.set('CARGO_HOME', meson.project_build_root() / 'cargo-home')
 
 if get_option('buildtype') == 'release'
   rust_target = 'release'
-  cargo_args = ['--release']
+  cargo_args = '--release'
 else
   rust_target = 'debug'
-  cargo_args = []
+  cargo_args = ''
 endif
 
 cargo_build = custom_target(
@@ -41,21 +39,23 @@ cargo_build = custom_target(
   build_always_stale: true,
   output: 'inditext',
   console: true,
+  env: {'CARGO_HOME': meson.project_build_root() / 'cargo-home'},
   command: [
-    'env', cargo_env,
-    cargo, 'build',
-    cargo_args,
-    '--manifest-path', meson.project_source_root() / 'Cargo.toml',
-    '--target-dir', meson.project_build_root() / 'target',
-    '&&',
-    'cp', meson.project_build_root() / 'target' / rust_target / 'inditext', '@OUTPUT@',
+    find_program('sh'), '-c',
+    'cargo build ' + cargo_args + ' --manifest-path "$1" --target-dir "$2" && cp "$2"/' + rust_target + '/inditext "$3"',
+    '--',
+    meson.project_source_root() / 'Cargo.toml',
+    meson.project_build_root() / 'target',
+    '@OUTPUT@',
   ],
 )
 
-install_data(
+meson.add_install_script(
+  'sh', '-c',
+  'install -Dm755 "$1" "$2/inditext"',
+  '--',
   meson.project_build_root() / 'inditext',
-  install_dir: bindir,
-  install_mode: 'rwxr-xr-x',
+  bindir,
 )
 
 subdir('data')
