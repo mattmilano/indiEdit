@@ -100,7 +100,7 @@ impl TabView {
         if let Some(existing) = self.find_tab_by_path(path) {
             if let Some(notebook) = self.imp().primary_notebook.borrow().as_ref() {
                 let page_num = notebook.page_num(&existing);
-                notebook.set_current_page(Some(page_num as u32));
+                notebook.set_current_page(page_num);
             }
             return;
         }
@@ -128,7 +128,7 @@ impl TabView {
 
             let page_num = notebook.append_page_menu(&editor, Some(&label), Some(&menu_label));
             notebook.set_tab_reorderable(&editor, true);
-            notebook.set_current_page(Some(page_num as u32));
+            notebook.set_current_page(Some(page_num));
 
             if let Some(p) = path {
                 self.imp().file_paths.borrow_mut().insert(
@@ -160,7 +160,7 @@ impl TabView {
         if let Some(widget) = self.find_tab_by_path(path) {
             if let Some(notebook) = self.imp().primary_notebook.borrow().as_ref() {
                 let page_num = notebook.page_num(&widget);
-                notebook.set_current_page(Some(page_num as u32));
+                notebook.set_current_page(page_num);
             }
         }
     }
@@ -242,24 +242,25 @@ impl TabView {
 
         dialog.set_child(Some(&content));
 
-        let page = page.clone();
+        let page_for_save = page.clone();
+        let page_for_discard = page.clone();
+
         let tab_view = self.clone();
         let dlg = dialog.clone();
         save_btn.connect_clicked(move |_| {
-            if let Some(path) = tab_view.imp().file_paths.borrow().get(&page) {
-                if let Some(editor) = page.downcast_ref::<EditorView>() {
+            if let Some(path) = tab_view.imp().file_paths.borrow().get(&page_for_save) {
+                if let Some(editor) = page_for_save.downcast_ref::<EditorView>() {
                     let _ = editor.save_file(path);
                 }
             }
-            tab_view.remove_tab(&page);
+            tab_view.remove_tab(&page_for_save);
             dlg.close();
         });
 
-        let page = page.clone();
         let tab_view = self.clone();
         let dlg = dialog.clone();
         discard_btn.connect_clicked(move |_| {
-            tab_view.remove_tab(&page);
+            tab_view.remove_tab(&page_for_discard);
             dlg.close();
         });
 
@@ -274,8 +275,8 @@ impl TabView {
     fn remove_tab(&self, page: &gtk4::Widget) {
         if let Some(notebook) = self.imp().primary_notebook.borrow().as_ref() {
             let page_num = notebook.page_num(page);
-            if page_num >= 0 {
-                notebook.remove_page(Some(page_num as u32));
+            if page_num.is_some() {
+                notebook.remove_page(page_num);
             }
         }
 

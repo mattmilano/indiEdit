@@ -424,11 +424,12 @@ impl MainWindow {
             .modal(true)
             .build();
 
-        let window = self.clone();
-        dialog.save(Some(&window), gio::Cancellable::NONE, move |result| {
+        let window_for_dialog = self.clone();
+        let window_for_closure = self.clone();
+        dialog.save(Some(&window_for_dialog), gio::Cancellable::NONE, move |result| {
             if let Ok(file) = result {
                 if let Some(path) = file.path() {
-                    if let Some(tab_view) = window.imp().tab_view.borrow().as_ref() {
+                    if let Some(tab_view) = window_for_closure.imp().tab_view.borrow().as_ref() {
                         tab_view.save_file_as(&path);
                     }
                 }
