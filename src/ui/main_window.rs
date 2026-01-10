@@ -2,6 +2,7 @@ use crate::app::IndiTextApp;
 use crate::config::{Session, Settings};
 use crate::editor::EditorView;
 use crate::ui::{PreferencesDialog, SearchBar, SearchDialog, Sidebar, StatusBar, TabView, TerminalPanel};
+use glib::subclass::prelude::ObjectSubclassIsExt;
 use gtk4::prelude::*;
 use gtk4::{gio, glib};
 use std::cell::RefCell;
@@ -392,13 +393,14 @@ impl MainWindow {
             .modal(true)
             .build();
 
-        let window = self.clone();
-        dialog.open_multiple(Some(&window), gio::Cancellable::NONE, move |result| {
+        let window_for_dialog = self.clone();
+        let window_for_closure = self.clone();
+        dialog.open_multiple(Some(&window_for_dialog), gio::Cancellable::NONE, move |result| {
             if let Ok(files) = result {
                 for i in 0..files.n_items() {
                     if let Some(file) = files.item(i).and_downcast::<gio::File>() {
                         if let Some(path) = file.path() {
-                            window.open_file(&path);
+                            window_for_closure.open_file(&path);
                         }
                     }
                 }

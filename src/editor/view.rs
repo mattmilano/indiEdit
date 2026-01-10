@@ -1,5 +1,6 @@
 use crate::config::Settings;
 use crate::editor::TextBuffer;
+use glib::subclass::prelude::ObjectSubclassIsExt;
 use gtk4::prelude::*;
 use gtk4::glib;
 use sourceview5::prelude::*;
@@ -10,7 +11,7 @@ use std::rc::Rc;
 glib::wrapper! {
     pub struct EditorView(ObjectSubclass<imp::EditorView>)
         @extends gtk4::Box, gtk4::Widget,
-        @implements gtk4::Accessible, gtk4::Buildable;
+        @implements gtk4::Accessible, gtk4::Buildable, gtk4::Orientable;
 }
 
 impl EditorView {

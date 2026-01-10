@@ -1,5 +1,6 @@
 use crate::config::Settings;
 use crate::ui::MainWindow;
+use glib::subclass::prelude::ObjectSubclassIsExt;
 use gtk4::prelude::*;
 use gtk4::{gio, glib};
 use std::cell::RefCell;

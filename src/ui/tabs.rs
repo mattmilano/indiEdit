@@ -1,5 +1,7 @@
 use crate::config::Settings;
 use crate::editor::EditorView;
+use crate::utils::WidgetMarginExt;
+use glib::subclass::prelude::ObjectSubclassIsExt;
 use gtk4::prelude::*;
 use gtk4::{gio, glib};
 use std::cell::RefCell;
@@ -10,7 +12,7 @@ use std::rc::Rc;
 glib::wrapper! {
     pub struct TabView(ObjectSubclass<imp::TabView>)
         @extends gtk4::Box, gtk4::Widget,
-        @implements gtk4::Accessible, gtk4::Buildable;
+        @implements gtk4::Accessible, gtk4::Buildable, gtk4::Orientable;
 }
 
 impl TabView {

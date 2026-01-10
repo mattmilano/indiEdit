@@ -1,3 +1,4 @@
+use glib::subclass::prelude::ObjectSubclassIsExt;
 use gtk4::prelude::*;
 use gtk4::glib;
 use std::cell::RefCell;
@@ -7,7 +8,7 @@ use vte4::Terminal;
 glib::wrapper! {
     pub struct TerminalPanel(ObjectSubclass<imp::TerminalPanel>)
         @extends gtk4::Box, gtk4::Widget,
-        @implements gtk4::Accessible, gtk4::Buildable;
+        @implements gtk4::Accessible, gtk4::Buildable, gtk4::Orientable;
 }
 
 impl TerminalPanel {

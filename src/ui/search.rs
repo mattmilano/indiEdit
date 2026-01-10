@@ -1,4 +1,6 @@
+use crate::utils::WidgetMarginExt;
 use gdk4;
+use glib::subclass::prelude::ObjectSubclassIsExt;
 use gtk4::prelude::*;
 use gtk4::{gio, glib};
 use regex::Regex;
@@ -9,7 +11,7 @@ use walkdir::WalkDir;
 glib::wrapper! {
     pub struct SearchBar(ObjectSubclass<imp::SearchBar>)
         @extends gtk4::Box, gtk4::Widget,
-        @implements gtk4::Accessible, gtk4::Buildable;
+        @implements gtk4::Accessible, gtk4::Buildable, gtk4::Orientable;
 }
 
 impl SearchBar {

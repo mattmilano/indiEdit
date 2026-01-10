@@ -1,4 +1,5 @@
 use crate::config::Settings;
+use crate::utils::WidgetMarginExt;
 use gtk4::prelude::*;
 use gtk4::glib;
 use std::cell::RefCell;

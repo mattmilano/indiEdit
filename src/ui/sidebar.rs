@@ -1,3 +1,4 @@
+use glib::subclass::prelude::ObjectSubclassIsExt;
 use gtk4::prelude::*;
 use gtk4::{gio, glib};
 use std::cell::RefCell;
@@ -8,7 +9,7 @@ use walkdir::WalkDir;
 glib::wrapper! {
     pub struct Sidebar(ObjectSubclass<imp::Sidebar>)
         @extends gtk4::Box, gtk4::Widget,
-        @implements gtk4::Accessible, gtk4::Buildable;
+        @implements gtk4::Accessible, gtk4::Buildable, gtk4::Orientable;
 }
 
 impl Sidebar {
