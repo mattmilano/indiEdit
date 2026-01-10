@@ -42,6 +42,9 @@ impl MainWindow {
         let header = self.create_header_bar();
         self.set_titlebar(Some(&header));
 
+        let menubar = self.create_menu_bar();
+        main_box.append(&menubar);
+
         let content_paned = gtk4::Paned::new(gtk4::Orientation::Horizontal);
         content_paned.set_vexpand(true);
         main_box.append(&content_paned);
@@ -145,6 +148,100 @@ impl MainWindow {
         header.pack_end(&menu_btn);
 
         header
+    }
+
+    fn create_menu_bar(&self) -> gtk4::PopoverMenuBar {
+        let menu = gio::Menu::new();
+
+        // File menu
+        let file_menu = gio::Menu::new();
+        file_menu.append(Some("New"), Some("win.new-file"));
+        file_menu.append(Some("New Window"), Some("app.new-window"));
+        file_menu.append(Some("Open..."), Some("win.open-file"));
+
+        let file_save_section = gio::Menu::new();
+        file_save_section.append(Some("Save"), Some("win.save-file"));
+        file_save_section.append(Some("Save As..."), Some("win.save-file-as"));
+        file_menu.append_section(None, &file_save_section);
+
+        let file_close_section = gio::Menu::new();
+        file_close_section.append(Some("Close Tab"), Some("win.close-tab"));
+        file_close_section.append(Some("Quit"), Some("app.quit"));
+        file_menu.append_section(None, &file_close_section);
+
+        menu.append_submenu(Some("File"), &file_menu);
+
+        // Edit menu
+        let edit_menu = gio::Menu::new();
+        edit_menu.append(Some("Undo"), Some("win.undo"));
+        edit_menu.append(Some("Redo"), Some("win.redo"));
+
+        let edit_clipboard = gio::Menu::new();
+        edit_clipboard.append(Some("Cut"), Some("win.cut"));
+        edit_clipboard.append(Some("Copy"), Some("win.copy"));
+        edit_clipboard.append(Some("Paste"), Some("win.paste"));
+        edit_menu.append_section(None, &edit_clipboard);
+
+        let edit_selection = gio::Menu::new();
+        edit_selection.append(Some("Select All"), Some("win.select-all"));
+        edit_menu.append_section(None, &edit_selection);
+
+        let edit_lines = gio::Menu::new();
+        edit_lines.append(Some("Duplicate Line"), Some("win.duplicate-line"));
+        edit_lines.append(Some("Delete Line"), Some("win.delete-line"));
+        edit_lines.append(Some("Move Line Up"), Some("win.move-line-up"));
+        edit_lines.append(Some("Move Line Down"), Some("win.move-line-down"));
+        edit_menu.append_section(None, &edit_lines);
+
+        let edit_code = gio::Menu::new();
+        edit_code.append(Some("Toggle Comment"), Some("win.toggle-comment"));
+        edit_code.append(Some("Indent"), Some("win.indent"));
+        edit_code.append(Some("Unindent"), Some("win.unindent"));
+        edit_menu.append_section(None, &edit_code);
+
+        let edit_prefs = gio::Menu::new();
+        edit_prefs.append(Some("Preferences"), Some("app.preferences"));
+        edit_menu.append_section(None, &edit_prefs);
+
+        menu.append_submenu(Some("Edit"), &edit_menu);
+
+        // Search menu
+        let search_menu = gio::Menu::new();
+        search_menu.append(Some("Find..."), Some("win.find"));
+        search_menu.append(Some("Find and Replace..."), Some("win.find-replace"));
+        search_menu.append(Some("Find in Files..."), Some("win.find-in-files"));
+
+        let search_nav = gio::Menu::new();
+        search_nav.append(Some("Go to Line..."), Some("win.goto-line"));
+        search_menu.append_section(None, &search_nav);
+
+        menu.append_submenu(Some("Search"), &search_menu);
+
+        // View menu
+        let view_menu = gio::Menu::new();
+        view_menu.append(Some("Toggle Sidebar"), Some("win.toggle-sidebar"));
+        view_menu.append(Some("Toggle Terminal"), Some("win.toggle-terminal"));
+
+        let view_split = gio::Menu::new();
+        view_split.append(Some("Split Horizontally"), Some("win.split-horizontal"));
+        view_split.append(Some("Split Vertically"), Some("win.split-vertical"));
+        view_menu.append_section(None, &view_split);
+
+        let view_zoom = gio::Menu::new();
+        view_zoom.append(Some("Zoom In"), Some("win.zoom-in"));
+        view_zoom.append(Some("Zoom Out"), Some("win.zoom-out"));
+        view_zoom.append(Some("Reset Zoom"), Some("win.zoom-reset"));
+        view_menu.append_section(None, &view_zoom);
+
+        menu.append_submenu(Some("View"), &view_menu);
+
+        // Help menu
+        let help_menu = gio::Menu::new();
+        help_menu.append(Some("Keyboard Shortcuts"), Some("win.show-shortcuts"));
+        help_menu.append(Some("About indiText"), Some("app.about"));
+        menu.append_submenu(Some("Help"), &help_menu);
+
+        gtk4::PopoverMenuBar::from_model(Some(&menu))
     }
 
     fn setup_actions(&self) {
@@ -262,6 +359,85 @@ impl MainWindow {
             })
             .build();
 
+        // Edit actions
+        let action_undo = gio::ActionEntry::builder("undo")
+            .activate(|win: &Self, _, _| {
+                win.editor_action(|editor| editor.undo());
+            })
+            .build();
+
+        let action_redo = gio::ActionEntry::builder("redo")
+            .activate(|win: &Self, _, _| {
+                win.editor_action(|editor| editor.redo());
+            })
+            .build();
+
+        let action_cut = gio::ActionEntry::builder("cut")
+            .activate(|win: &Self, _, _| {
+                win.editor_action(|editor| editor.cut());
+            })
+            .build();
+
+        let action_copy = gio::ActionEntry::builder("copy")
+            .activate(|win: &Self, _, _| {
+                win.editor_action(|editor| editor.copy());
+            })
+            .build();
+
+        let action_paste = gio::ActionEntry::builder("paste")
+            .activate(|win: &Self, _, _| {
+                win.editor_action(|editor| editor.paste());
+            })
+            .build();
+
+        let action_select_all = gio::ActionEntry::builder("select-all")
+            .activate(|win: &Self, _, _| {
+                win.editor_action(|editor| editor.select_all());
+            })
+            .build();
+
+        let action_duplicate_line = gio::ActionEntry::builder("duplicate-line")
+            .activate(|win: &Self, _, _| {
+                win.editor_action(|editor| editor.duplicate_line());
+            })
+            .build();
+
+        let action_delete_line = gio::ActionEntry::builder("delete-line")
+            .activate(|win: &Self, _, _| {
+                win.editor_action(|editor| editor.delete_line());
+            })
+            .build();
+
+        let action_move_line_up = gio::ActionEntry::builder("move-line-up")
+            .activate(|win: &Self, _, _| {
+                win.editor_action(|editor| editor.move_line_up());
+            })
+            .build();
+
+        let action_move_line_down = gio::ActionEntry::builder("move-line-down")
+            .activate(|win: &Self, _, _| {
+                win.editor_action(|editor| editor.move_line_down());
+            })
+            .build();
+
+        let action_toggle_comment = gio::ActionEntry::builder("toggle-comment")
+            .activate(|win: &Self, _, _| {
+                win.editor_action(|editor| editor.toggle_comment());
+            })
+            .build();
+
+        let action_indent = gio::ActionEntry::builder("indent")
+            .activate(|win: &Self, _, _| {
+                win.editor_action(|editor| editor.indent());
+            })
+            .build();
+
+        let action_unindent = gio::ActionEntry::builder("unindent")
+            .activate(|win: &Self, _, _| {
+                win.editor_action(|editor| editor.unindent());
+            })
+            .build();
+
         self.add_action_entries([
             action_new,
             action_open,
@@ -282,7 +458,28 @@ impl MainWindow {
             action_zoom_in,
             action_zoom_out,
             action_zoom_reset,
+            action_undo,
+            action_redo,
+            action_cut,
+            action_copy,
+            action_paste,
+            action_select_all,
+            action_duplicate_line,
+            action_delete_line,
+            action_move_line_up,
+            action_move_line_down,
+            action_toggle_comment,
+            action_indent,
+            action_unindent,
         ]);
+    }
+
+    fn editor_action<F: Fn(&EditorView)>(&self, f: F) {
+        if let Some(tab_view) = self.imp().tab_view.borrow().as_ref() {
+            if let Some(editor) = tab_view.current_editor() {
+                f(&editor);
+            }
+        }
     }
 
     fn connect_sidebar_signals(&self) {
@@ -388,10 +585,73 @@ impl MainWindow {
     }
 
     fn show_open_dialog(&self) {
-        let dialog = gtk4::FileDialog::builder()
+        // Create "All Files" filter
+        let all_filter = gtk4::FileFilter::new();
+        all_filter.set_name(Some("All Files"));
+        all_filter.add_pattern("*");
+
+        // Create "Text Files" filter
+        let text_filter = gtk4::FileFilter::new();
+        text_filter.set_name(Some("Text Files"));
+        text_filter.add_mime_type("text/*");
+
+        // Create "Source Code" filter
+        let code_filter = gtk4::FileFilter::new();
+        code_filter.set_name(Some("Source Code"));
+        code_filter.add_mime_type("text/x-c");
+        code_filter.add_mime_type("text/x-c++");
+        code_filter.add_mime_type("text/x-java");
+        code_filter.add_mime_type("text/x-python");
+        code_filter.add_mime_type("text/x-rust");
+        code_filter.add_mime_type("text/javascript");
+        code_filter.add_mime_type("application/json");
+        code_filter.add_mime_type("text/html");
+        code_filter.add_mime_type("text/css");
+        code_filter.add_mime_type("text/xml");
+        code_filter.add_pattern("*.rs");
+        code_filter.add_pattern("*.py");
+        code_filter.add_pattern("*.js");
+        code_filter.add_pattern("*.ts");
+        code_filter.add_pattern("*.c");
+        code_filter.add_pattern("*.cpp");
+        code_filter.add_pattern("*.h");
+        code_filter.add_pattern("*.java");
+        code_filter.add_pattern("*.go");
+        code_filter.add_pattern("*.rb");
+        code_filter.add_pattern("*.php");
+        code_filter.add_pattern("*.sh");
+        code_filter.add_pattern("*.toml");
+        code_filter.add_pattern("*.yaml");
+        code_filter.add_pattern("*.yml");
+        code_filter.add_pattern("*.md");
+
+        let filters = gio::ListStore::new::<gtk4::FileFilter>();
+        filters.append(&all_filter);
+        filters.append(&text_filter);
+        filters.append(&code_filter);
+
+        // Get initial folder from sidebar or home directory
+        let initial_folder = if let Some(sidebar) = self.imp().sidebar.borrow().as_ref() {
+            if let Some(dir) = sidebar.current_directory() {
+                Some(gio::File::for_path(&dir))
+            } else {
+                dirs::home_dir().map(|p| gio::File::for_path(&p))
+            }
+        } else {
+            dirs::home_dir().map(|p| gio::File::for_path(&p))
+        };
+
+        let mut builder = gtk4::FileDialog::builder()
             .title("Open File")
             .modal(true)
-            .build();
+            .filters(&filters)
+            .default_filter(&all_filter);
+
+        if let Some(folder) = initial_folder {
+            builder = builder.initial_folder(&folder);
+        }
+
+        let dialog = builder.build();
 
         let window_for_dialog = self.clone();
         let window_for_closure = self.clone();

@@ -458,6 +458,191 @@ impl EditorView {
             }
         }
     }
+
+    pub fn undo(&self) {
+        if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
+            if let Some(buffer) = source_view.buffer().downcast_ref::<sourceview5::Buffer>() {
+                if buffer.can_undo() {
+                    buffer.undo();
+                }
+            }
+        }
+    }
+
+    pub fn redo(&self) {
+        if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
+            if let Some(buffer) = source_view.buffer().downcast_ref::<sourceview5::Buffer>() {
+                if buffer.can_redo() {
+                    buffer.redo();
+                }
+            }
+        }
+    }
+
+    pub fn cut(&self) {
+        if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
+            let buffer = source_view.buffer();
+            if let Some(clipboard) = source_view.clipboard() {
+                buffer.cut_clipboard(&clipboard, true);
+            }
+        }
+    }
+
+    pub fn copy(&self) {
+        if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
+            let buffer = source_view.buffer();
+            if let Some(clipboard) = source_view.clipboard() {
+                buffer.copy_clipboard(&clipboard);
+            }
+        }
+    }
+
+    pub fn paste(&self) {
+        if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
+            let buffer = source_view.buffer();
+            if let Some(clipboard) = source_view.clipboard() {
+                buffer.paste_clipboard(&clipboard, None, true);
+            }
+        }
+    }
+
+    pub fn select_all(&self) {
+        if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
+            let buffer = source_view.buffer();
+            buffer.select_range(&buffer.start_iter(), &buffer.end_iter());
+        }
+    }
+
+    pub fn toggle_comment(&self) {
+        if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
+            let buffer = source_view.buffer();
+            let (has_selection, start, end) = buffer.selection_bounds();
+
+            let start_line = if has_selection {
+                start.line()
+            } else {
+                buffer.iter_at_offset(buffer.cursor_position()).line()
+            };
+            let end_line = if has_selection {
+                end.line()
+            } else {
+                start_line
+            };
+
+            // Determine comment prefix based on language (default to //)
+            let comment_prefix = "// ";
+
+            buffer.begin_user_action();
+            for line in start_line..=end_line {
+                if let Some(line_start) = buffer.iter_at_line(line) {
+                    let mut line_end = line_start.clone();
+                    line_end.forward_to_line_end();
+                    let line_text = buffer.text(&line_start, &line_end, true).to_string();
+
+                    let trimmed = line_text.trim_start();
+                    if trimmed.starts_with(comment_prefix.trim()) {
+                        // Remove comment
+                        if let Some(idx) = line_text.find(comment_prefix.trim()) {
+                            let mut del_start = buffer.iter_at_line_offset(line, idx as i32).unwrap_or(line_start.clone());
+                            let mut del_end = del_start.clone();
+                            del_end.forward_chars(comment_prefix.len() as i32);
+                            buffer.delete(&mut del_start, &mut del_end);
+                        }
+                    } else if !trimmed.is_empty() {
+                        // Add comment
+                        let mut insert_iter = line_start.clone();
+                        buffer.insert(&mut insert_iter, comment_prefix);
+                    }
+                }
+            }
+            buffer.end_user_action();
+        }
+    }
+
+    pub fn indent(&self) {
+        if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
+            let buffer = source_view.buffer();
+            let tab_width = source_view.tab_width() as usize;
+            let use_spaces = source_view.insert_spaces_instead_of_tabs();
+            let indent_str = if use_spaces {
+                " ".repeat(tab_width)
+            } else {
+                "\t".to_string()
+            };
+
+            let (has_selection, start, end) = buffer.selection_bounds();
+            let start_line = if has_selection {
+                start.line()
+            } else {
+                buffer.iter_at_offset(buffer.cursor_position()).line()
+            };
+            let end_line = if has_selection {
+                end.line()
+            } else {
+                start_line
+            };
+
+            buffer.begin_user_action();
+            for line in start_line..=end_line {
+                if let Some(mut line_start) = buffer.iter_at_line(line) {
+                    buffer.insert(&mut line_start, &indent_str);
+                }
+            }
+            buffer.end_user_action();
+        }
+    }
+
+    pub fn unindent(&self) {
+        if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
+            let buffer = source_view.buffer();
+            let tab_width = source_view.tab_width() as usize;
+
+            let (has_selection, start, end) = buffer.selection_bounds();
+            let start_line = if has_selection {
+                start.line()
+            } else {
+                buffer.iter_at_offset(buffer.cursor_position()).line()
+            };
+            let end_line = if has_selection {
+                end.line()
+            } else {
+                start_line
+            };
+
+            buffer.begin_user_action();
+            for line in start_line..=end_line {
+                if let Some(line_start) = buffer.iter_at_line(line) {
+                    let mut line_end = line_start.clone();
+                    line_end.forward_to_line_end();
+                    let line_text = buffer.text(&line_start, &line_end, true).to_string();
+
+                    let mut chars_to_remove = 0;
+                    for (i, c) in line_text.chars().enumerate() {
+                        if c == '\t' {
+                            chars_to_remove = i + 1;
+                            break;
+                        } else if c == ' ' {
+                            if i + 1 >= tab_width {
+                                chars_to_remove = tab_width;
+                                break;
+                            }
+                        } else {
+                            chars_to_remove = i;
+                            break;
+                        }
+                        chars_to_remove = i + 1;
+                    }
+
+                    if chars_to_remove > 0 {
+                        let mut del_start = line_start.clone();
+                        let mut del_end = buffer.iter_at_line_offset(line, chars_to_remove as i32).unwrap_or(line_start.clone());
+                        buffer.delete(&mut del_start, &mut del_end);
+                    }
+                }
+            }
+            buffer.end_user_action();
+        }
+    }
 }
 
 mod imp {
