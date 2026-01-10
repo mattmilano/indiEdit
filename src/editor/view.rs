@@ -148,12 +148,10 @@ impl EditorView {
                 );
 
                 if let Some(language) = lang_manager
-                    .guess_language(Some(&path.to_string_lossy()), content_type.0.as_deref())
+                    .guess_language(Some(path), Some(content_type.0.as_str()))
                 {
                     sv_buffer.set_language(Some(&language));
-                    self.imp().language_name.replace(
-                        language.name().map(|s| s.to_string()).unwrap_or_else(|| "Plain Text".to_string())
-                    );
+                    self.imp().language_name.replace(language.name().to_string());
                 }
 
                 sv_buffer.set_highlight_syntax(true);
