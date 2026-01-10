@@ -1,0 +1,138 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist gettext-domain="inditext">
+  <schema id="org.inditext.IndiText" path="/org/inditext/IndiText/">
+
+    <key name="window-width" type="i">
+      <default>1200</default>
+      <summary>Window width</summary>
+      <description>The width of the main window.</description>
+    </key>
+
+    <key name="window-height" type="i">
+      <default>800</default>
+      <summary>Window height</summary>
+      <description>The height of the main window.</description>
+    </key>
+
+    <key name="window-maximized" type="b">
+      <default>false</default>
+      <summary>Window maximized</summary>
+      <description>Whether the window is maximized.</description>
+    </key>
+
+    <key name="sidebar-visible" type="b">
+      <default>true</default>
+      <summary>Sidebar visibility</summary>
+      <description>Whether the file browser sidebar is visible.</description>
+    </key>
+
+    <key name="sidebar-width" type="i">
+      <default>250</default>
+      <summary>Sidebar width</summary>
+      <description>The width of the file browser sidebar.</description>
+    </key>
+
+    <key name="terminal-visible" type="b">
+      <default>false</default>
+      <summary>Terminal visibility</summary>
+      <description>Whether the terminal panel is visible.</description>
+    </key>
+
+    <key name="terminal-height" type="i">
+      <default>200</default>
+      <summary>Terminal height</summary>
+      <description>The height of the terminal panel.</description>
+    </key>
+
+    <key name="show-line-numbers" type="b">
+      <default>true</default>
+      <summary>Show line numbers</summary>
+      <description>Whether to show line numbers in the editor.</description>
+    </key>
+
+    <key name="highlight-current-line" type="b">
+      <default>true</default>
+      <summary>Highlight current line</summary>
+      <description>Whether to highlight the current line.</description>
+    </key>
+
+    <key name="tab-width" type="i">
+      <default>4</default>
+      <summary>Tab width</summary>
+      <description>The width of a tab character in spaces.</description>
+    </key>
+
+    <key name="use-spaces" type="b">
+      <default>true</default>
+      <summary>Use spaces for indentation</summary>
+      <description>Whether to use spaces instead of tabs for indentation.</description>
+    </key>
+
+    <key name="auto-indent" type="b">
+      <default>true</default>
+      <summary>Auto indent</summary>
+      <description>Whether to automatically indent new lines.</description>
+    </key>
+
+    <key name="word-wrap" type="b">
+      <default>false</default>
+      <summary>Word wrap</summary>
+      <description>Whether to wrap long lines.</description>
+    </key>
+
+    <key name="font-family" type="s">
+      <default>'Monospace'</default>
+      <summary>Font family</summary>
+      <description>The font family to use in the editor.</description>
+    </key>
+
+    <key name="font-size" type="i">
+      <default>12</default>
+      <summary>Font size</summary>
+      <description>The font size to use in the editor.</description>
+    </key>
+
+    <key name="color-scheme" type="s">
+      <default>'Adwaita-dark'</default>
+      <summary>Color scheme</summary>
+      <description>The color scheme to use for syntax highlighting.</description>
+    </key>
+
+    <key name="session-restore" type="b">
+      <default>true</default>
+      <summary>Restore session</summary>
+      <description>Whether to restore open files from the previous session.</description>
+    </key>
+
+    <key name="recent-files" type="as">
+      <default>[]</default>
+      <summary>Recent files</summary>
+      <description>List of recently opened files.</description>
+    </key>
+
+    <key name="show-whitespace" type="b">
+      <default>false</default>
+      <summary>Show whitespace</summary>
+      <description>Whether to show whitespace characters.</description>
+    </key>
+
+    <key name="show-minimap" type="b">
+      <default>false</default>
+      <summary>Show minimap</summary>
+      <description>Whether to show the code minimap.</description>
+    </key>
+
+    <key name="auto-save" type="b">
+      <default>false</default>
+      <summary>Auto save</summary>
+      <description>Whether to automatically save files.</description>
+    </key>
+
+    <key name="auto-save-interval" type="i">
+      <default>60</default>
+      <summary>Auto save interval</summary>
+      <description>The interval in seconds between auto saves.</description>
+    </key>
+
+  </schema>
+</schemalist>

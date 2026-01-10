@@ -1,0 +1,15 @@
+mod main_window;
+mod sidebar;
+mod tabs;
+mod terminal;
+mod search;
+mod preferences;
+mod statusbar;
+
+pub use main_window::MainWindow;
+pub use sidebar::Sidebar;
+pub use tabs::TabView;
+pub use terminal::TerminalPanel;
+pub use search::{SearchBar, SearchDialog};
+pub use preferences::PreferencesDialog;
+pub use statusbar::StatusBar;

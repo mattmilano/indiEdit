@@ -1,0 +1,456 @@
+use crate::config::Settings;
+use crate::editor::EditorView;
+use gtk4::prelude::*;
+use gtk4::{gio, glib};
+use libadwaita as adw;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+glib::wrapper! {
+    pub struct TabView(ObjectSubclass<imp::TabView>)
+        @extends gtk4::Box, gtk4::Widget,
+        @implements gtk4::Accessible, gtk4::Buildable;
+}
+
+impl TabView {
+    pub fn new(settings: &Settings) -> Self {
+        let obj: Self = glib::Object::new();
+        obj.imp().settings.replace(settings.clone());
+        obj
+    }
+
+    fn setup_ui(&self) {
+        self.set_orientation(gtk4::Orientation::Vertical);
+
+        let paned = gtk4::Paned::new(gtk4::Orientation::Horizontal);
+        paned.set_vexpand(true);
+        self.append(&paned);
+
+        let notebook = self.create_notebook();
+        paned.set_start_child(Some(&notebook));
+
+        self.imp().main_paned.replace(Some(paned));
+        self.imp().primary_notebook.replace(Some(notebook));
+    }
+
+    fn create_notebook(&self) -> gtk4::Notebook {
+        let notebook = gtk4::Notebook::new();
+        notebook.set_scrollable(true);
+        notebook.set_show_border(false);
+        notebook.set_vexpand(true);
+        notebook.popup_enable();
+
+        notebook.connect_switch_page(glib::clone!(
+            #[weak(rename_to = tab_view)]
+            self,
+            move |_, page, _| {
+                if let Some(editor) = page.downcast_ref::<EditorView>() {
+                    tab_view.update_active_editor(editor);
+                }
+            }
+        ));
+
+        notebook
+    }
+
+    fn create_tab_label(&self, title: &str, page: &gtk4::Widget) -> gtk4::Box {
+        let label_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
+
+        let label = gtk4::Label::new(Some(title));
+        label.set_ellipsize(pango::EllipsizeMode::Middle);
+        label.set_max_width_chars(20);
+
+        let close_btn = gtk4::Button::from_icon_name("window-close-symbolic");
+        close_btn.add_css_class("flat");
+        close_btn.add_css_class("circular");
+        close_btn.set_valign(gtk4::Align::Center);
+
+        let page_weak = page.downgrade();
+        let tab_view = self.clone();
+        close_btn.connect_clicked(move |_| {
+            if let Some(page) = page_weak.upgrade() {
+                tab_view.close_tab(&page);
+            }
+        });
+
+        label_box.append(&label);
+        label_box.append(&close_btn);
+
+        label_box
+    }
+
+    pub fn add_new_file(&self) {
+        let settings = self.imp().settings.borrow().clone();
+        let editor = EditorView::new(&settings);
+
+        let counter = {
+            let mut c = self.imp().untitled_counter.borrow_mut();
+            *c += 1;
+            *c
+        };
+
+        let title = format!("Untitled {}", counter);
+        self.add_tab(&title, editor, None);
+    }
+
+    pub fn open_file(&self, path: &Path) {
+        if let Some(existing) = self.find_tab_by_path(path) {
+            if let Some(notebook) = self.imp().primary_notebook.borrow().as_ref() {
+                let page_num = notebook.page_num(&existing);
+                notebook.set_current_page(Some(page_num as u32));
+            }
+            return;
+        }
+
+        let settings = self.imp().settings.borrow().clone();
+        let editor = EditorView::new(&settings);
+
+        if let Err(e) = editor.load_file(path) {
+            log::error!("Failed to load file: {}", e);
+            self.show_error(&format!("Failed to open file: {}", e));
+            return;
+        }
+
+        let title = path.file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("Unknown");
+
+        self.add_tab(title, editor, Some(path.to_path_buf()));
+    }
+
+    fn add_tab(&self, title: &str, editor: EditorView, path: Option<PathBuf>) {
+        if let Some(notebook) = self.imp().primary_notebook.borrow().as_ref() {
+            let label = self.create_tab_label(title, editor.upcast_ref());
+            let menu_label = gtk4::Label::new(Some(title));
+
+            let page_num = notebook.append_page_menu(&editor, Some(&label), Some(&menu_label));
+            notebook.set_tab_reorderable(&editor, true);
+            notebook.set_current_page(Some(page_num as u32));
+
+            if let Some(p) = path {
+                self.imp().file_paths.borrow_mut().insert(
+                    editor.clone().upcast::<gtk4::Widget>(),
+                    p,
+                );
+            }
+
+            self.imp().editors.borrow_mut().push(editor.clone());
+
+            let tab_view = self.clone();
+            editor.connect_modified_changed(move |modified| {
+                tab_view.update_tab_title_modified(modified);
+            });
+        }
+    }
+
+    fn find_tab_by_path(&self, path: &Path) -> Option<gtk4::Widget> {
+        let paths = self.imp().file_paths.borrow();
+        for (widget, p) in paths.iter() {
+            if p == path {
+                return Some(widget.clone());
+            }
+        }
+        None
+    }
+
+    pub fn focus_file(&self, path: &Path) {
+        if let Some(widget) = self.find_tab_by_path(path) {
+            if let Some(notebook) = self.imp().primary_notebook.borrow().as_ref() {
+                let page_num = notebook.page_num(&widget);
+                notebook.set_current_page(Some(page_num as u32));
+            }
+        }
+    }
+
+    pub fn save_file(&self, path: &Path) {
+        if let Some(editor) = self.current_editor() {
+            if let Err(e) = editor.save_file(path) {
+                log::error!("Failed to save file: {}", e);
+                self.show_error(&format!("Failed to save file: {}", e));
+            }
+        }
+    }
+
+    pub fn save_file_as(&self, path: &Path) {
+        if let Some(editor) = self.current_editor() {
+            if let Err(e) = editor.save_file(path) {
+                log::error!("Failed to save file: {}", e);
+                self.show_error(&format!("Failed to save file: {}", e));
+                return;
+            }
+
+            if let Some(notebook) = self.imp().primary_notebook.borrow().as_ref() {
+                let current = notebook.current_page();
+                if let Some(page) = current.and_then(|n| notebook.nth_page(Some(n))) {
+                    self.imp().file_paths.borrow_mut().remove(&page);
+                    self.imp().file_paths.borrow_mut().insert(page.clone(), path.to_path_buf());
+
+                    let title = path.file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("Unknown");
+                    let label = self.create_tab_label(title, &page);
+                    notebook.set_tab_label(&page, Some(&label));
+                }
+            }
+        }
+    }
+
+    fn close_tab(&self, page: &gtk4::Widget) {
+        if let Some(editor) = page.downcast_ref::<EditorView>() {
+            if editor.is_modified() {
+                self.confirm_close(page);
+                return;
+            }
+        }
+
+        self.remove_tab(page);
+    }
+
+    fn confirm_close(&self, page: &gtk4::Widget) {
+        let dialog = adw::AlertDialog::new(
+            Some("Save Changes?"),
+            Some("The document has been modified. Do you want to save your changes?"),
+        );
+
+        dialog.add_response("discard", "Discard");
+        dialog.add_response("cancel", "Cancel");
+        dialog.add_response("save", "Save");
+
+        dialog.set_response_appearance("discard", adw::ResponseAppearance::Destructive);
+        dialog.set_response_appearance("save", adw::ResponseAppearance::Suggested);
+        dialog.set_default_response(Some("save"));
+        dialog.set_close_response("cancel");
+
+        let page = page.clone();
+        let tab_view = self.clone();
+        dialog.choose(
+            gtk4::Widget::NONE,
+            gio::Cancellable::NONE,
+            move |response| {
+                match response.as_str() {
+                    "save" => {
+                        if let Some(path) = tab_view.imp().file_paths.borrow().get(&page) {
+                            if let Some(editor) = page.downcast_ref::<EditorView>() {
+                                let _ = editor.save_file(path);
+                            }
+                        }
+                        tab_view.remove_tab(&page);
+                    }
+                    "discard" => {
+                        tab_view.remove_tab(&page);
+                    }
+                    _ => {}
+                }
+            },
+        );
+    }
+
+    fn remove_tab(&self, page: &gtk4::Widget) {
+        if let Some(notebook) = self.imp().primary_notebook.borrow().as_ref() {
+            let page_num = notebook.page_num(page);
+            if page_num >= 0 {
+                notebook.remove_page(Some(page_num as u32));
+            }
+        }
+
+        self.imp().file_paths.borrow_mut().remove(page);
+
+        if let Some(editor) = page.downcast_ref::<EditorView>() {
+            self.imp().editors.borrow_mut().retain(|e| e != editor);
+        }
+    }
+
+    pub fn close_current_tab(&self) {
+        if let Some(notebook) = self.imp().primary_notebook.borrow().as_ref() {
+            if let Some(page_num) = notebook.current_page() {
+                if let Some(page) = notebook.nth_page(Some(page_num)) {
+                    self.close_tab(&page);
+                }
+            }
+        }
+    }
+
+    pub fn next_tab(&self) {
+        if let Some(notebook) = self.imp().primary_notebook.borrow().as_ref() {
+            let current = notebook.current_page().unwrap_or(0) as i32;
+            let n_pages = notebook.n_pages() as i32;
+            let next = (current + 1) % n_pages;
+            notebook.set_current_page(Some(next as u32));
+        }
+    }
+
+    pub fn prev_tab(&self) {
+        if let Some(notebook) = self.imp().primary_notebook.borrow().as_ref() {
+            let current = notebook.current_page().unwrap_or(0) as i32;
+            let n_pages = notebook.n_pages() as i32;
+            let prev = if current == 0 { n_pages - 1 } else { current - 1 };
+            notebook.set_current_page(Some(prev as u32));
+        }
+    }
+
+    pub fn split(&self, orientation: gtk4::Orientation) {
+        if let Some(paned) = self.imp().main_paned.borrow().as_ref() {
+            if self.imp().secondary_notebook.borrow().is_some() {
+                return;
+            }
+
+            paned.set_orientation(orientation);
+
+            let notebook = self.create_notebook();
+            paned.set_end_child(Some(&notebook));
+
+            self.imp().secondary_notebook.replace(Some(notebook));
+        }
+    }
+
+    pub fn current_editor(&self) -> Option<EditorView> {
+        if let Some(notebook) = self.imp().primary_notebook.borrow().as_ref() {
+            notebook.current_page()
+                .and_then(|n| notebook.nth_page(Some(n)))
+                .and_then(|page| page.downcast::<EditorView>().ok())
+        } else {
+            None
+        }
+    }
+
+    pub fn current_file_path(&self) -> Option<PathBuf> {
+        if let Some(notebook) = self.imp().primary_notebook.borrow().as_ref() {
+            notebook.current_page()
+                .and_then(|n| notebook.nth_page(Some(n)))
+                .and_then(|page| self.imp().file_paths.borrow().get(&page).cloned())
+        } else {
+            None
+        }
+    }
+
+    pub fn open_files(&self) -> Vec<(PathBuf, EditorView)> {
+        let paths = self.imp().file_paths.borrow();
+        let mut result = Vec::new();
+
+        for (widget, path) in paths.iter() {
+            if let Some(editor) = widget.downcast_ref::<EditorView>() {
+                result.push((path.clone(), editor.clone()));
+            }
+        }
+
+        result
+    }
+
+    pub fn update_font(&self, settings: &Settings) {
+        for editor in self.imp().editors.borrow().iter() {
+            editor.update_font(settings);
+        }
+    }
+
+    fn update_active_editor(&self, editor: &EditorView) {
+        self.imp().active_editor.replace(Some(editor.clone()));
+    }
+
+    fn update_tab_title_modified(&self, modified: bool) {
+        if let Some(notebook) = self.imp().primary_notebook.borrow().as_ref() {
+            if let Some(page_num) = notebook.current_page() {
+                if let Some(page) = notebook.nth_page(Some(page_num)) {
+                    if let Some(label_box) = notebook.tab_label(&page) {
+                        if let Some(label_box) = label_box.downcast_ref::<gtk4::Box>() {
+                            if let Some(label) = label_box.first_child() {
+                                if let Some(label) = label.downcast_ref::<gtk4::Label>() {
+                                    let current = label.text().to_string();
+                                    let new_text = if modified && !current.ends_with(" •") {
+                                        format!("{} •", current)
+                                    } else if !modified && current.ends_with(" •") {
+                                        current.trim_end_matches(" •").to_string()
+                                    } else {
+                                        current
+                                    };
+                                    label.set_text(&new_text);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn show_goto_line_dialog(&self, window: &impl IsA<gtk4::Window>) {
+        let dialog = adw::AlertDialog::new(Some("Go to Line"), None);
+
+        let entry = gtk4::Entry::new();
+        entry.set_input_purpose(gtk4::InputPurpose::Digits);
+        entry.set_placeholder_text(Some("Line number"));
+
+        dialog.set_extra_child(Some(&entry));
+        dialog.add_response("cancel", "Cancel");
+        dialog.add_response("go", "Go");
+        dialog.set_response_appearance("go", adw::ResponseAppearance::Suggested);
+        dialog.set_default_response(Some("go"));
+
+        let tab_view = self.clone();
+        dialog.choose(
+            Some(window),
+            gio::Cancellable::NONE,
+            move |response| {
+                if response == "go" {
+                    if let Ok(line) = entry.text().parse::<i32>() {
+                        if let Some(editor) = tab_view.current_editor() {
+                            editor.goto_line(line);
+                        }
+                    }
+                }
+            },
+        );
+    }
+
+    fn show_error(&self, message: &str) {
+        log::error!("{}", message);
+    }
+}
+
+mod imp {
+    use super::*;
+
+    pub struct TabView {
+        pub settings: RefCell<Settings>,
+        pub main_paned: RefCell<Option<gtk4::Paned>>,
+        pub primary_notebook: RefCell<Option<gtk4::Notebook>>,
+        pub secondary_notebook: RefCell<Option<gtk4::Notebook>>,
+        pub file_paths: RefCell<HashMap<gtk4::Widget, PathBuf>>,
+        pub editors: RefCell<Vec<EditorView>>,
+        pub active_editor: RefCell<Option<EditorView>>,
+        pub untitled_counter: RefCell<u32>,
+    }
+
+    impl Default for TabView {
+        fn default() -> Self {
+            Self {
+                settings: RefCell::new(Settings::default()),
+                main_paned: RefCell::new(None),
+                primary_notebook: RefCell::new(None),
+                secondary_notebook: RefCell::new(None),
+                file_paths: RefCell::new(HashMap::new()),
+                editors: RefCell::new(Vec::new()),
+                active_editor: RefCell::new(None),
+                untitled_counter: RefCell::new(0),
+            }
+        }
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for TabView {
+        const NAME: &'static str = "IndiTextTabView";
+        type Type = super::TabView;
+        type ParentType = gtk4::Box;
+    }
+
+    impl ObjectImpl for TabView {
+        fn constructed(&self) {
+            self.parent_constructed();
+            self.obj().setup_ui();
+        }
+    }
+
+    impl WidgetImpl for TabView {}
+    impl BoxImpl for TabView {}
+}

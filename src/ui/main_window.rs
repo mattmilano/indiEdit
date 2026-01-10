@@ -1,0 +1,575 @@
+use crate::app::IndiTextApp;
+use crate::config::{Session, Settings};
+use crate::editor::EditorView;
+use crate::ui::{PreferencesDialog, SearchBar, SearchDialog, Sidebar, StatusBar, TabView, TerminalPanel};
+use gtk4::prelude::*;
+use gtk4::{gio, glib};
+use libadwaita as adw;
+use libadwaita::prelude::*;
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+glib::wrapper! {
+    pub struct MainWindow(ObjectSubclass<imp::MainWindow>)
+        @extends adw::ApplicationWindow, gtk4::ApplicationWindow, gtk4::Window, gtk4::Widget,
+        @implements gio::ActionGroup, gio::ActionMap;
+}
+
+impl MainWindow {
+    pub fn new(app: &IndiTextApp, settings: &Settings) -> Self {
+        let window: Self = glib::Object::builder()
+            .property("application", app)
+            .build();
+
+        window.setup_ui(settings);
+        window.setup_actions();
+        window.restore_state(settings);
+        window.restore_session(settings);
+
+        window
+    }
+
+    fn setup_ui(&self, settings: &Settings) {
+        self.set_title(Some("indiText"));
+        self.set_default_size(settings.window_width, settings.window_height);
+
+        if settings.window_maximized {
+            self.maximize();
+        }
+
+        let main_box = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+        self.set_content(Some(&main_box));
+
+        let header = self.create_header_bar();
+        main_box.append(&header);
+
+        let content_paned = gtk4::Paned::new(gtk4::Orientation::Horizontal);
+        content_paned.set_vexpand(true);
+        main_box.append(&content_paned);
+
+        let sidebar = Sidebar::new();
+        sidebar.set_width_request(settings.sidebar_width);
+        content_paned.set_start_child(Some(&sidebar));
+        content_paned.set_resize_start_child(false);
+        content_paned.set_shrink_start_child(false);
+        sidebar.set_visible(settings.sidebar_visible);
+
+        let right_box = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+        content_paned.set_end_child(Some(&right_box));
+
+        let editor_terminal_paned = gtk4::Paned::new(gtk4::Orientation::Vertical);
+        editor_terminal_paned.set_vexpand(true);
+        right_box.append(&editor_terminal_paned);
+
+        let editor_box = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+        editor_box.set_vexpand(true);
+
+        let search_bar = SearchBar::new();
+        editor_box.append(&search_bar);
+
+        let tab_view = TabView::new(settings);
+        tab_view.set_vexpand(true);
+        editor_box.append(&tab_view);
+
+        editor_terminal_paned.set_start_child(Some(&editor_box));
+
+        let terminal = TerminalPanel::new();
+        terminal.set_height_request(settings.terminal_height);
+        editor_terminal_paned.set_end_child(Some(&terminal));
+        editor_terminal_paned.set_resize_end_child(false);
+        terminal.set_visible(settings.terminal_visible);
+
+        let status_bar = StatusBar::new();
+        right_box.append(&status_bar);
+
+        self.imp().sidebar.replace(Some(sidebar));
+        self.imp().tab_view.replace(Some(tab_view));
+        self.imp().terminal.replace(Some(terminal));
+        self.imp().search_bar.replace(Some(search_bar));
+        self.imp().status_bar.replace(Some(status_bar));
+        self.imp().content_paned.replace(Some(content_paned));
+        self.imp().editor_terminal_paned.replace(Some(editor_terminal_paned));
+
+        self.connect_sidebar_signals();
+    }
+
+    fn create_header_bar(&self) -> adw::HeaderBar {
+        let header = adw::HeaderBar::new();
+
+        let new_btn = gtk4::Button::from_icon_name("document-new-symbolic");
+        new_btn.set_tooltip_text(Some("New File (Ctrl+N)"));
+        new_btn.set_action_name(Some("win.new-file"));
+        header.pack_start(&new_btn);
+
+        let open_btn = gtk4::Button::from_icon_name("document-open-symbolic");
+        open_btn.set_tooltip_text(Some("Open File (Ctrl+O)"));
+        open_btn.set_action_name(Some("win.open-file"));
+        header.pack_start(&open_btn);
+
+        let save_btn = gtk4::Button::from_icon_name("document-save-symbolic");
+        save_btn.set_tooltip_text(Some("Save (Ctrl+S)"));
+        save_btn.set_action_name(Some("win.save-file"));
+        header.pack_start(&save_btn);
+
+        let menu_btn = gtk4::MenuButton::new();
+        menu_btn.set_icon_name("open-menu-symbolic");
+        menu_btn.set_tooltip_text(Some("Main Menu"));
+
+        let menu = gio::Menu::new();
+
+        let file_section = gio::Menu::new();
+        file_section.append(Some("New Window"), Some("app.new-window"));
+        file_section.append(Some("Save As..."), Some("win.save-file-as"));
+        menu.append_section(None, &file_section);
+
+        let edit_section = gio::Menu::new();
+        edit_section.append(Some("Find..."), Some("win.find"));
+        edit_section.append(Some("Find and Replace..."), Some("win.find-replace"));
+        edit_section.append(Some("Find in Files..."), Some("win.find-in-files"));
+        edit_section.append(Some("Go to Line..."), Some("win.goto-line"));
+        menu.append_section(None, &edit_section);
+
+        let view_section = gio::Menu::new();
+        view_section.append(Some("Toggle Sidebar"), Some("win.toggle-sidebar"));
+        view_section.append(Some("Toggle Terminal"), Some("win.toggle-terminal"));
+        view_section.append(Some("Split Horizontally"), Some("win.split-horizontal"));
+        view_section.append(Some("Split Vertically"), Some("win.split-vertical"));
+        menu.append_section(None, &view_section);
+
+        let app_section = gio::Menu::new();
+        app_section.append(Some("Preferences"), Some("app.preferences"));
+        app_section.append(Some("Keyboard Shortcuts"), Some("win.show-shortcuts"));
+        app_section.append(Some("About indiText"), Some("app.about"));
+        menu.append_section(None, &app_section);
+
+        menu_btn.set_menu_model(Some(&menu));
+        header.pack_end(&menu_btn);
+
+        header
+    }
+
+    fn setup_actions(&self) {
+        let action_new = gio::ActionEntry::builder("new-file")
+            .activate(|win: &Self, _, _| {
+                win.new_file();
+            })
+            .build();
+
+        let action_open = gio::ActionEntry::builder("open-file")
+            .activate(|win: &Self, _, _| {
+                win.show_open_dialog();
+            })
+            .build();
+
+        let action_save = gio::ActionEntry::builder("save-file")
+            .activate(|win: &Self, _, _| {
+                win.save_current_file();
+            })
+            .build();
+
+        let action_save_as = gio::ActionEntry::builder("save-file-as")
+            .activate(|win: &Self, _, _| {
+                win.show_save_as_dialog();
+            })
+            .build();
+
+        let action_close_tab = gio::ActionEntry::builder("close-tab")
+            .activate(|win: &Self, _, _| {
+                win.close_current_tab();
+            })
+            .build();
+
+        let action_find = gio::ActionEntry::builder("find")
+            .activate(|win: &Self, _, _| {
+                win.show_search(false);
+            })
+            .build();
+
+        let action_find_replace = gio::ActionEntry::builder("find-replace")
+            .activate(|win: &Self, _, _| {
+                win.show_search(true);
+            })
+            .build();
+
+        let action_find_in_files = gio::ActionEntry::builder("find-in-files")
+            .activate(|win: &Self, _, _| {
+                win.show_find_in_files();
+            })
+            .build();
+
+        let action_goto_line = gio::ActionEntry::builder("goto-line")
+            .activate(|win: &Self, _, _| {
+                win.show_goto_line();
+            })
+            .build();
+
+        let action_toggle_sidebar = gio::ActionEntry::builder("toggle-sidebar")
+            .activate(|win: &Self, _, _| {
+                win.toggle_sidebar();
+            })
+            .build();
+
+        let action_toggle_terminal = gio::ActionEntry::builder("toggle-terminal")
+            .activate(|win: &Self, _, _| {
+                win.toggle_terminal();
+            })
+            .build();
+
+        let action_split_h = gio::ActionEntry::builder("split-horizontal")
+            .activate(|win: &Self, _, _| {
+                win.split_view(gtk4::Orientation::Horizontal);
+            })
+            .build();
+
+        let action_split_v = gio::ActionEntry::builder("split-vertical")
+            .activate(|win: &Self, _, _| {
+                win.split_view(gtk4::Orientation::Vertical);
+            })
+            .build();
+
+        let action_next_tab = gio::ActionEntry::builder("next-tab")
+            .activate(|win: &Self, _, _| {
+                win.next_tab();
+            })
+            .build();
+
+        let action_prev_tab = gio::ActionEntry::builder("prev-tab")
+            .activate(|win: &Self, _, _| {
+                win.prev_tab();
+            })
+            .build();
+
+        let action_show_shortcuts = gio::ActionEntry::builder("show-shortcuts")
+            .activate(|win: &Self, _, _| {
+                win.show_shortcuts_dialog();
+            })
+            .build();
+
+        let action_zoom_in = gio::ActionEntry::builder("zoom-in")
+            .activate(|win: &Self, _, _| {
+                win.zoom(1);
+            })
+            .build();
+
+        let action_zoom_out = gio::ActionEntry::builder("zoom-out")
+            .activate(|win: &Self, _, _| {
+                win.zoom(-1);
+            })
+            .build();
+
+        let action_zoom_reset = gio::ActionEntry::builder("zoom-reset")
+            .activate(|win: &Self, _, _| {
+                win.zoom_reset();
+            })
+            .build();
+
+        self.add_action_entries([
+            action_new,
+            action_open,
+            action_save,
+            action_save_as,
+            action_close_tab,
+            action_find,
+            action_find_replace,
+            action_find_in_files,
+            action_goto_line,
+            action_toggle_sidebar,
+            action_toggle_terminal,
+            action_split_h,
+            action_split_v,
+            action_next_tab,
+            action_prev_tab,
+            action_show_shortcuts,
+            action_zoom_in,
+            action_zoom_out,
+            action_zoom_reset,
+        ]);
+    }
+
+    fn connect_sidebar_signals(&self) {
+        if let Some(sidebar) = self.imp().sidebar.borrow().as_ref() {
+            let window = self.clone();
+            sidebar.connect_file_activated(move |path| {
+                window.open_file(&path);
+            });
+        }
+    }
+
+    fn restore_state(&self, settings: &Settings) {
+        self.connect_close_request(move |win| {
+            win.save_state();
+            glib::Propagation::Proceed
+        });
+    }
+
+    fn restore_session(&self, settings: &Settings) {
+        if !settings.session_restore {
+            self.new_file();
+            return;
+        }
+
+        let session = Session::load();
+        if session.files.is_empty() {
+            self.new_file();
+            return;
+        }
+
+        for file in &session.files {
+            if file.path.exists() {
+                self.open_file(&file.path);
+            }
+        }
+
+        if let Some(active) = session.files.iter().find(|f| f.active) {
+            self.focus_file(&active.path);
+        }
+    }
+
+    fn save_state(&self) {
+        let mut settings = Settings::load();
+
+        let (width, height) = self.default_size();
+        settings.window_width = width;
+        settings.window_height = height;
+        settings.window_maximized = self.is_maximized();
+
+        if let Some(sidebar) = self.imp().sidebar.borrow().as_ref() {
+            settings.sidebar_visible = sidebar.is_visible();
+        }
+
+        if let Some(terminal) = self.imp().terminal.borrow().as_ref() {
+            settings.terminal_visible = terminal.is_visible();
+        }
+
+        if let Err(e) = settings.save() {
+            log::error!("Failed to save settings: {}", e);
+        }
+
+        self.save_session();
+    }
+
+    fn save_session(&self) {
+        let mut session = Session::default();
+
+        if let Some(tab_view) = self.imp().tab_view.borrow().as_ref() {
+            for (path, _) in tab_view.open_files() {
+                session.add_file(path.clone());
+            }
+            if let Some(path) = tab_view.current_file_path() {
+                session.set_active(&path);
+            }
+        }
+
+        if let Some(sidebar) = self.imp().sidebar.borrow().as_ref() {
+            session.current_directory = sidebar.current_directory();
+        }
+
+        if let Err(e) = session.save() {
+            log::error!("Failed to save session: {}", e);
+        }
+    }
+
+    pub fn new_file(&self) {
+        if let Some(tab_view) = self.imp().tab_view.borrow().as_ref() {
+            tab_view.add_new_file();
+        }
+    }
+
+    pub fn open_file(&self, path: &Path) {
+        if let Some(tab_view) = self.imp().tab_view.borrow().as_ref() {
+            tab_view.open_file(path);
+        }
+        self.update_status_bar();
+    }
+
+    fn focus_file(&self, path: &Path) {
+        if let Some(tab_view) = self.imp().tab_view.borrow().as_ref() {
+            tab_view.focus_file(path);
+        }
+    }
+
+    fn show_open_dialog(&self) {
+        let dialog = gtk4::FileDialog::builder()
+            .title("Open File")
+            .modal(true)
+            .build();
+
+        let window = self.clone();
+        dialog.open_multiple(Some(&window), gio::Cancellable::NONE, move |result| {
+            if let Ok(files) = result {
+                for i in 0..files.n_items() {
+                    if let Some(file) = files.item(i).and_downcast::<gio::File>() {
+                        if let Some(path) = file.path() {
+                            window.open_file(&path);
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    fn save_current_file(&self) {
+        if let Some(tab_view) = self.imp().tab_view.borrow().as_ref() {
+            if let Some(path) = tab_view.current_file_path() {
+                tab_view.save_file(&path);
+            } else {
+                self.show_save_as_dialog();
+            }
+        }
+    }
+
+    fn show_save_as_dialog(&self) {
+        let dialog = gtk4::FileDialog::builder()
+            .title("Save As")
+            .modal(true)
+            .build();
+
+        let window = self.clone();
+        dialog.save(Some(&window), gio::Cancellable::NONE, move |result| {
+            if let Ok(file) = result {
+                if let Some(path) = file.path() {
+                    if let Some(tab_view) = window.imp().tab_view.borrow().as_ref() {
+                        tab_view.save_file_as(&path);
+                    }
+                }
+            }
+        });
+    }
+
+    fn close_current_tab(&self) {
+        if let Some(tab_view) = self.imp().tab_view.borrow().as_ref() {
+            tab_view.close_current_tab();
+        }
+    }
+
+    fn show_search(&self, with_replace: bool) {
+        if let Some(search_bar) = self.imp().search_bar.borrow().as_ref() {
+            search_bar.show_search(with_replace);
+        }
+    }
+
+    fn show_find_in_files(&self) {
+        let dialog = SearchDialog::new(self);
+        dialog.present();
+    }
+
+    fn show_goto_line(&self) {
+        if let Some(tab_view) = self.imp().tab_view.borrow().as_ref() {
+            tab_view.show_goto_line_dialog(self);
+        }
+    }
+
+    fn toggle_sidebar(&self) {
+        if let Some(sidebar) = self.imp().sidebar.borrow().as_ref() {
+            sidebar.set_visible(!sidebar.is_visible());
+        }
+    }
+
+    fn toggle_terminal(&self) {
+        if let Some(terminal) = self.imp().terminal.borrow().as_ref() {
+            let visible = !terminal.is_visible();
+            terminal.set_visible(visible);
+            if visible {
+                terminal.grab_focus();
+            }
+        }
+    }
+
+    fn split_view(&self, orientation: gtk4::Orientation) {
+        if let Some(tab_view) = self.imp().tab_view.borrow().as_ref() {
+            tab_view.split(orientation);
+        }
+    }
+
+    fn next_tab(&self) {
+        if let Some(tab_view) = self.imp().tab_view.borrow().as_ref() {
+            tab_view.next_tab();
+        }
+    }
+
+    fn prev_tab(&self) {
+        if let Some(tab_view) = self.imp().tab_view.borrow().as_ref() {
+            tab_view.prev_tab();
+        }
+    }
+
+    fn zoom(&self, delta: i32) {
+        let mut settings = Settings::load();
+        let new_size = (settings.font_size as i32 + delta).clamp(8, 72) as u32;
+        settings.font_size = new_size;
+        let _ = settings.save();
+
+        if let Some(tab_view) = self.imp().tab_view.borrow().as_ref() {
+            tab_view.update_font(&settings);
+        }
+    }
+
+    fn zoom_reset(&self) {
+        let mut settings = Settings::load();
+        settings.font_size = 12;
+        let _ = settings.save();
+
+        if let Some(tab_view) = self.imp().tab_view.borrow().as_ref() {
+            tab_view.update_font(&settings);
+        }
+    }
+
+    fn show_shortcuts_dialog(&self) {
+        let builder = gtk4::Builder::from_string(include_str!("shortcuts.ui"));
+        if let Some(dialog) = builder.object::<gtk4::ShortcutsWindow>("shortcuts") {
+            dialog.set_transient_for(Some(self));
+            dialog.present();
+        }
+    }
+
+    pub fn show_preferences(&self) {
+        let dialog = PreferencesDialog::new(self);
+        dialog.present();
+    }
+
+    fn update_status_bar(&self) {
+        if let (Some(tab_view), Some(status_bar)) = (
+            self.imp().tab_view.borrow().as_ref(),
+            self.imp().status_bar.borrow().as_ref(),
+        ) {
+            if let Some(editor) = tab_view.current_editor() {
+                status_bar.update_from_editor(&editor);
+            }
+        }
+    }
+
+    pub fn set_sidebar_path(&self, path: &Path) {
+        if let Some(sidebar) = self.imp().sidebar.borrow().as_ref() {
+            sidebar.set_root_path(path);
+        }
+    }
+}
+
+mod imp {
+    use super::*;
+
+    #[derive(Default)]
+    pub struct MainWindow {
+        pub sidebar: RefCell<Option<Sidebar>>,
+        pub tab_view: RefCell<Option<TabView>>,
+        pub terminal: RefCell<Option<TerminalPanel>>,
+        pub search_bar: RefCell<Option<SearchBar>>,
+        pub status_bar: RefCell<Option<StatusBar>>,
+        pub content_paned: RefCell<Option<gtk4::Paned>>,
+        pub editor_terminal_paned: RefCell<Option<gtk4::Paned>>,
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for MainWindow {
+        const NAME: &'static str = "IndiTextMainWindow";
+        type Type = super::MainWindow;
+        type ParentType = adw::ApplicationWindow;
+    }
+
+    impl ObjectImpl for MainWindow {}
+    impl WidgetImpl for MainWindow {}
+    impl WindowImpl for MainWindow {}
+    impl ApplicationWindowImpl for MainWindow {}
+    impl AdwApplicationWindowImpl for MainWindow {}
+}

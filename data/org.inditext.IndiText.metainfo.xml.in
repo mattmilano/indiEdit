@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>org.inditext.IndiText</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>indiText</name>
+  <summary>High-performance text editor</summary>
+  <description>
+    <p>
+      indiText is a lightweight yet powerful text editor designed for developers
+      and power users. It combines simplicity with advanced features to provide
+      an efficient editing experience.
+    </p>
+    <p>Features include:</p>
+    <ul>
+      <li>Handle large files (100+ MB) without performance degradation</li>
+      <li>Syntax highlighting for 50+ programming languages</li>
+      <li>Tabbed interface with split pane support</li>
+      <li>Integrated file browser</li>
+      <li>Global search with regular expression support</li>
+      <li>Built-in terminal</li>
+      <li>Session management</li>
+      <li>Extensive keyboard shortcuts</li>
+    </ul>
+  </description>
+  <screenshots>
+    <screenshot type="default">
+      <caption>Main editor window</caption>
+      <image>https://raw.githubusercontent.com/mattmilano/indiText/main/data/screenshots/main.png</image>
+    </screenshot>
+  </screenshots>
+  <url type="homepage">https://github.com/mattmilano/indiText</url>
+  <url type="bugtracker">https://github.com/mattmilano/indiText/issues</url>
+  <url type="vcs-browser">https://github.com/mattmilano/indiText</url>
+  <developer id="org.inditext">
+    <name>Matt Milano</name>
+  </developer>
+  <launchable type="desktop-id">org.inditext.IndiText.desktop</launchable>
+  <translation type="gettext">inditext</translation>
+  <content_rating type="oars-1.1"/>
+  <requires>
+    <display_length compare="ge">360</display_length>
+  </requires>
+  <recommends>
+    <control>keyboard</control>
+    <control>pointing</control>
+  </recommends>
+  <branding>
+    <color type="primary" scheme_preference="light">#62a0ea</color>
+    <color type="primary" scheme_preference="dark">#1a5fb4</color>
+  </branding>
+  <releases>
+    <release version="0.1.0" date="2026-01-10">
+      <description>
+        <p>Initial release of indiText.</p>
+      </description>
+    </release>
+  </releases>
+</component>

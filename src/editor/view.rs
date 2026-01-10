@@ -1,0 +1,501 @@
+use crate::config::Settings;
+use crate::editor::TextBuffer;
+use gtk4::prelude::*;
+use gtk4::glib;
+use sourceview5::prelude::*;
+use std::cell::RefCell;
+use std::path::Path;
+use std::rc::Rc;
+
+glib::wrapper! {
+    pub struct EditorView(ObjectSubclass<imp::EditorView>)
+        @extends gtk4::Box, gtk4::Widget,
+        @implements gtk4::Accessible, gtk4::Buildable;
+}
+
+impl EditorView {
+    pub fn new(settings: &Settings) -> Self {
+        let obj: Self = glib::Object::new();
+        obj.setup_view(settings);
+        obj
+    }
+
+    fn setup_view(&self, settings: &Settings) {
+        self.set_orientation(gtk4::Orientation::Vertical);
+        self.set_vexpand(true);
+
+        let scrolled = gtk4::ScrolledWindow::new();
+        scrolled.set_vexpand(true);
+        scrolled.set_hexpand(true);
+        scrolled.set_policy(gtk4::PolicyType::Automatic, gtk4::PolicyType::Automatic);
+
+        let source_view = sourceview5::View::new();
+
+        source_view.set_show_line_numbers(settings.show_line_numbers);
+        source_view.set_highlight_current_line(settings.highlight_current_line);
+        source_view.set_tab_width(settings.tab_width);
+        source_view.set_insert_spaces_instead_of_tabs(settings.use_spaces);
+        source_view.set_auto_indent(settings.auto_indent);
+        source_view.set_smart_backspace(true);
+        source_view.set_indent_on_tab(true);
+
+        if settings.word_wrap {
+            source_view.set_wrap_mode(gtk4::WrapMode::Word);
+        } else {
+            source_view.set_wrap_mode(gtk4::WrapMode::None);
+        }
+
+        if settings.show_right_margin {
+            source_view.set_show_right_margin(true);
+            source_view.set_right_margin_position(settings.right_margin_position);
+        }
+
+        source_view.set_monospace(true);
+
+        let font = pango::FontDescription::from_string(&settings.font_description());
+        let css_provider = gtk4::CssProvider::new();
+        let font_family = settings.font_family.replace("'", "\\'");
+        let css = format!(
+            "textview {{ font-family: '{}'; font-size: {}pt; }}",
+            font_family, settings.font_size
+        );
+        css_provider.load_from_string(&css);
+
+        source_view.style_context().add_provider(
+            &css_provider,
+            gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
+
+        let scheme_manager = sourceview5::StyleSchemeManager::default();
+        if let Some(scheme) = scheme_manager.scheme(&settings.color_scheme) {
+            if let Some(buffer) = source_view.buffer().downcast_ref::<sourceview5::Buffer>() {
+                buffer.set_style_scheme(Some(&scheme));
+            }
+        }
+
+        if settings.bracket_matching {
+            if let Some(buffer) = source_view.buffer().downcast_ref::<sourceview5::Buffer>() {
+                buffer.set_highlight_matching_brackets(true);
+            }
+        }
+
+        if settings.show_whitespace {
+            let space_drawer = source_view.space_drawer();
+            space_drawer.set_enable_matrix(true);
+            space_drawer.set_types_for_locations(
+                sourceview5::SpaceLocationFlags::ALL,
+                sourceview5::SpaceTypeFlags::all(),
+            );
+        }
+
+        scrolled.set_child(Some(&source_view));
+        self.append(&scrolled);
+
+        self.imp().source_view.replace(Some(source_view.clone()));
+        self.imp().scrolled_window.replace(Some(scrolled));
+        self.imp().css_provider.replace(Some(css_provider));
+        self.imp().text_buffer.replace(Some(TextBuffer::new()));
+
+        self.connect_buffer_signals();
+    }
+
+    fn connect_buffer_signals(&self) {
+        if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
+            let view = self.clone();
+            source_view.buffer().connect_changed(move |_| {
+                view.on_buffer_changed();
+            });
+
+            let view = self.clone();
+            source_view.buffer().connect_notify_local(
+                Some("cursor-position"),
+                move |_, _| {
+                    view.on_cursor_moved();
+                },
+            );
+        }
+    }
+
+    fn on_buffer_changed(&self) {
+        let is_modified = self.is_modified();
+        if let Some(callback) = self.imp().modified_callback.borrow().as_ref() {
+            callback(is_modified);
+        }
+    }
+
+    fn on_cursor_moved(&self) {
+        if let Some(callback) = self.imp().cursor_callback.borrow().as_ref() {
+            let (line, col) = self.cursor_position();
+            callback(line, col);
+        }
+    }
+
+    pub fn load_file(&self, path: &Path) -> Result<(), Box<dyn std::error::Error>> {
+        let text_buffer = TextBuffer::load_file(path)?;
+        let content = text_buffer.text();
+
+        if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
+            let buffer = source_view.buffer();
+            buffer.set_text(&content);
+
+            if let Some(sv_buffer) = buffer.downcast_ref::<sourceview5::Buffer>() {
+                let lang_manager = sourceview5::LanguageManager::default();
+
+                let content_type = gio::content_type_guess(
+                    Some(path.to_string_lossy().as_ref()),
+                    &[],
+                );
+
+                if let Some(language) = lang_manager
+                    .guess_language(Some(&path.to_string_lossy()), content_type.0.as_deref())
+                {
+                    sv_buffer.set_language(Some(&language));
+                    self.imp().language_name.replace(
+                        language.name().map(|s| s.to_string()).unwrap_or_else(|| "Plain Text".to_string())
+                    );
+                }
+
+                sv_buffer.set_highlight_syntax(true);
+            }
+
+            buffer.place_cursor(&buffer.start_iter());
+        }
+
+        self.imp().text_buffer.replace(Some(text_buffer));
+        self.imp().file_path.replace(Some(path.to_path_buf()));
+
+        Ok(())
+    }
+
+    pub fn save_file(&self, path: &Path) -> Result<(), Box<dyn std::error::Error>> {
+        if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
+            let buffer = source_view.buffer();
+            let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), true);
+
+            std::fs::write(path, text.as_bytes())?;
+
+            if let Some(tb) = self.imp().text_buffer.borrow_mut().as_mut() {
+                tb.mark_saved();
+            }
+
+            self.imp().file_path.replace(Some(path.to_path_buf()));
+
+            if let Some(callback) = self.imp().modified_callback.borrow().as_ref() {
+                callback(false);
+            }
+        }
+
+        Ok(())
+    }
+
+    pub fn is_modified(&self) -> bool {
+        self.imp().source_view.borrow()
+            .as_ref()
+            .map(|v| v.buffer().is_modified())
+            .unwrap_or(false)
+    }
+
+    pub fn cursor_position(&self) -> (i32, i32) {
+        if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
+            let buffer = source_view.buffer();
+            let cursor = buffer.cursor_position();
+            let iter = buffer.iter_at_offset(cursor);
+            let line = iter.line() + 1;
+            let col = iter.line_offset() + 1;
+            return (line, col);
+        }
+        (1, 1)
+    }
+
+    pub fn selection_info(&self) -> (usize, usize) {
+        if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
+            let buffer = source_view.buffer();
+            if let Some((start, end)) = buffer.selection_bounds() {
+                let start_line = start.line();
+                let end_line = end.line();
+                let lines = (end_line - start_line + 1) as usize;
+                let chars = (end.offset() - start.offset()) as usize;
+                return (lines, chars);
+            }
+        }
+        (0, 0)
+    }
+
+    pub fn language_name(&self) -> String {
+        self.imp().language_name.borrow().clone()
+    }
+
+    pub fn goto_line(&self, line: i32) {
+        if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
+            let buffer = source_view.buffer();
+            let line_count = buffer.line_count();
+            let target_line = (line - 1).clamp(0, line_count - 1);
+            let iter = buffer.iter_at_line(target_line);
+            if let Some(iter) = iter {
+                buffer.place_cursor(&iter);
+                source_view.scroll_to_iter(&mut iter.clone(), 0.1, false, 0.0, 0.5);
+            }
+        }
+    }
+
+    pub fn update_font(&self, settings: &Settings) {
+        if let Some(css_provider) = self.imp().css_provider.borrow().as_ref() {
+            let font_family = settings.font_family.replace("'", "\\'");
+            let css = format!(
+                "textview {{ font-family: '{}'; font-size: {}pt; }}",
+                font_family, settings.font_size
+            );
+            css_provider.load_from_string(&css);
+        }
+    }
+
+    pub fn connect_modified_changed<F: Fn(bool) + 'static>(&self, callback: F) {
+        self.imp().modified_callback.replace(Some(Box::new(callback)));
+    }
+
+    pub fn connect_cursor_moved<F: Fn(i32, i32) + 'static>(&self, callback: F) {
+        self.imp().cursor_callback.replace(Some(Box::new(callback)));
+    }
+
+    pub fn set_text(&self, text: &str) {
+        if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
+            source_view.buffer().set_text(text);
+        }
+    }
+
+    pub fn get_text(&self) -> String {
+        if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
+            let buffer = source_view.buffer();
+            buffer.text(&buffer.start_iter(), &buffer.end_iter(), true).to_string()
+        } else {
+            String::new()
+        }
+    }
+
+    pub fn find_text(&self, query: &str, case_sensitive: bool, use_regex: bool, whole_word: bool) {
+        if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
+            let buffer = source_view.buffer();
+
+            let search_settings = sourceview5::SearchSettings::new();
+            search_settings.set_case_sensitive(case_sensitive);
+            search_settings.set_regex_enabled(use_regex);
+            search_settings.set_at_word_boundaries(whole_word);
+            search_settings.set_wrap_around(true);
+            search_settings.set_search_text(Some(query));
+
+            let sv_buffer = buffer.downcast_ref::<sourceview5::Buffer>().unwrap();
+            let search_context = sourceview5::SearchContext::new(sv_buffer, Some(&search_settings));
+
+            self.imp().search_context.replace(Some(search_context));
+        }
+    }
+
+    pub fn find_next(&self) {
+        if let (Some(source_view), Some(search_context)) = (
+            self.imp().source_view.borrow().as_ref(),
+            self.imp().search_context.borrow().as_ref(),
+        ) {
+            let buffer = source_view.buffer();
+            let cursor_pos = buffer.cursor_position();
+            let start_iter = buffer.iter_at_offset(cursor_pos);
+
+            if let Some((match_start, match_end, _has_wrapped)) =
+                search_context.forward(&start_iter)
+            {
+                buffer.select_range(&match_start, &match_end);
+                source_view.scroll_to_iter(&mut match_start.clone(), 0.1, false, 0.0, 0.5);
+            }
+        }
+    }
+
+    pub fn find_prev(&self) {
+        if let (Some(source_view), Some(search_context)) = (
+            self.imp().source_view.borrow().as_ref(),
+            self.imp().search_context.borrow().as_ref(),
+        ) {
+            let buffer = source_view.buffer();
+            let cursor_pos = buffer.cursor_position();
+            let end_iter = buffer.iter_at_offset(cursor_pos);
+
+            if let Some((match_start, match_end, _has_wrapped)) =
+                search_context.backward(&end_iter)
+            {
+                buffer.select_range(&match_start, &match_end);
+                source_view.scroll_to_iter(&mut match_start.clone(), 0.1, false, 0.0, 0.5);
+            }
+        }
+    }
+
+    pub fn replace_current(&self, replacement: &str) {
+        if let (Some(source_view), Some(search_context)) = (
+            self.imp().source_view.borrow().as_ref(),
+            self.imp().search_context.borrow().as_ref(),
+        ) {
+            let buffer = source_view.buffer();
+            if let Some((start, end)) = buffer.selection_bounds() {
+                let _ = search_context.replace(&start, &end, replacement, -1);
+                self.find_next();
+            }
+        }
+    }
+
+    pub fn replace_all(&self, replacement: &str) -> u32 {
+        if let Some(search_context) = self.imp().search_context.borrow().as_ref() {
+            search_context.replace_all(replacement, -1) as u32
+        } else {
+            0
+        }
+    }
+
+    pub fn clear_search(&self) {
+        self.imp().search_context.replace(None);
+    }
+
+    pub fn duplicate_line(&self) {
+        if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
+            let buffer = source_view.buffer();
+            let cursor_pos = buffer.cursor_position();
+            let iter = buffer.iter_at_offset(cursor_pos);
+            let line = iter.line();
+
+            let line_start = buffer.iter_at_line(line);
+            let line_end = if line + 1 < buffer.line_count() {
+                buffer.iter_at_line(line + 1)
+            } else {
+                Some(buffer.end_iter())
+            };
+
+            if let (Some(start), Some(end)) = (line_start, line_end) {
+                let line_text = buffer.text(&start, &end, true);
+                let insert_text = if line_text.ends_with('\n') {
+                    line_text.to_string()
+                } else {
+                    format!("\n{}", line_text)
+                };
+
+                buffer.insert(&mut end.clone(), &insert_text);
+            }
+        }
+    }
+
+    pub fn delete_line(&self) {
+        if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
+            let buffer = source_view.buffer();
+            let cursor_pos = buffer.cursor_position();
+            let iter = buffer.iter_at_offset(cursor_pos);
+            let line = iter.line();
+
+            let line_start = buffer.iter_at_line(line);
+            let line_end = if line + 1 < buffer.line_count() {
+                buffer.iter_at_line(line + 1)
+            } else {
+                Some(buffer.end_iter())
+            };
+
+            if let (Some(mut start), Some(mut end)) = (line_start, line_end) {
+                buffer.delete(&mut start, &mut end);
+            }
+        }
+    }
+
+    pub fn move_line_up(&self) {
+        if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
+            let buffer = source_view.buffer();
+            let cursor_pos = buffer.cursor_position();
+            let iter = buffer.iter_at_offset(cursor_pos);
+            let line = iter.line();
+
+            if line > 0 {
+                let line_start = buffer.iter_at_line(line);
+                let line_end = if line + 1 < buffer.line_count() {
+                    buffer.iter_at_line(line + 1)
+                } else {
+                    Some(buffer.end_iter())
+                };
+
+                if let (Some(mut start), Some(mut end)) = (line_start, line_end) {
+                    let line_text = buffer.text(&start, &end, true).to_string();
+                    buffer.delete(&mut start, &mut end);
+
+                    let prev_line_start = buffer.iter_at_line(line - 1);
+                    if let Some(mut insert_iter) = prev_line_start {
+                        buffer.insert(&mut insert_iter, &line_text);
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn move_line_down(&self) {
+        if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
+            let buffer = source_view.buffer();
+            let cursor_pos = buffer.cursor_position();
+            let iter = buffer.iter_at_offset(cursor_pos);
+            let line = iter.line();
+
+            if line + 1 < buffer.line_count() {
+                let line_start = buffer.iter_at_line(line);
+                let line_end = buffer.iter_at_line(line + 1);
+
+                if let (Some(mut start), Some(mut end)) = (line_start, line_end) {
+                    let line_text = buffer.text(&start, &end, true).to_string();
+                    buffer.delete(&mut start, &mut end);
+
+                    let next_line_end = if line + 1 < buffer.line_count() {
+                        buffer.iter_at_line(line + 1)
+                    } else {
+                        Some(buffer.end_iter())
+                    };
+
+                    if let Some(mut insert_iter) = next_line_end {
+                        buffer.insert(&mut insert_iter, &line_text);
+                    }
+                }
+            }
+        }
+    }
+}
+
+mod imp {
+    use super::*;
+    use std::path::PathBuf;
+
+    pub struct EditorView {
+        pub source_view: RefCell<Option<sourceview5::View>>,
+        pub scrolled_window: RefCell<Option<gtk4::ScrolledWindow>>,
+        pub text_buffer: RefCell<Option<TextBuffer>>,
+        pub file_path: RefCell<Option<PathBuf>>,
+        pub language_name: RefCell<String>,
+        pub css_provider: RefCell<Option<gtk4::CssProvider>>,
+        pub search_context: RefCell<Option<sourceview5::SearchContext>>,
+        pub modified_callback: RefCell<Option<Box<dyn Fn(bool)>>>,
+        pub cursor_callback: RefCell<Option<Box<dyn Fn(i32, i32)>>>,
+    }
+
+    impl Default for EditorView {
+        fn default() -> Self {
+            Self {
+                source_view: RefCell::new(None),
+                scrolled_window: RefCell::new(None),
+                text_buffer: RefCell::new(None),
+                file_path: RefCell::new(None),
+                language_name: RefCell::new("Plain Text".to_string()),
+                css_provider: RefCell::new(None),
+                search_context: RefCell::new(None),
+                modified_callback: RefCell::new(None),
+                cursor_callback: RefCell::new(None),
+            }
+        }
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for EditorView {
+        const NAME: &'static str = "IndiTextEditorView";
+        type Type = super::EditorView;
+        type ParentType = gtk4::Box;
+    }
+
+    impl ObjectImpl for EditorView {}
+    impl WidgetImpl for EditorView {}
+    impl BoxImpl for EditorView {}
+}

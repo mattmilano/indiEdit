@@ -1,0 +1,12 @@
+[Desktop Entry]
+Name=indiText
+Comment=High-performance text editor
+Exec=inditext %F
+Icon=@icon@
+Terminal=false
+Type=Application
+Categories=Development;TextEditor;Utility;
+Keywords=text;editor;code;programming;development;
+MimeType=text/plain;text/x-c;text/x-c++;text/x-java;text/x-python;text/x-script.python;application/x-shellscript;text/x-ruby;text/javascript;application/json;text/html;text/css;text/xml;application/xml;
+StartupNotify=true
+X-GNOME-UsesNotifications=true

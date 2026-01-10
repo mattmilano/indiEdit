@@ -1,0 +1,166 @@
+use crate::editor::EditorView;
+use gtk4::prelude::*;
+use gtk4::glib;
+use std::cell::RefCell;
+
+glib::wrapper! {
+    pub struct StatusBar(ObjectSubclass<imp::StatusBar>)
+        @extends gtk4::Box, gtk4::Widget,
+        @implements gtk4::Accessible, gtk4::Buildable;
+}
+
+impl StatusBar {
+    pub fn new() -> Self {
+        glib::Object::new()
+    }
+
+    fn setup_ui(&self) {
+        self.set_orientation(gtk4::Orientation::Horizontal);
+        self.set_spacing(12);
+        self.set_margin_start(8);
+        self.set_margin_end(8);
+        self.set_margin_top(4);
+        self.set_margin_bottom(4);
+        self.add_css_class("statusbar");
+
+        let position_label = gtk4::Label::new(Some("Ln 1, Col 1"));
+        position_label.add_css_class("dim-label");
+        self.append(&position_label);
+
+        let separator1 = gtk4::Separator::new(gtk4::Orientation::Vertical);
+        self.append(&separator1);
+
+        let selection_label = gtk4::Label::new(None);
+        selection_label.add_css_class("dim-label");
+        self.append(&selection_label);
+
+        let spacer = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+        spacer.set_hexpand(true);
+        self.append(&spacer);
+
+        let language_label = gtk4::Label::new(Some("Plain Text"));
+        language_label.add_css_class("dim-label");
+        self.append(&language_label);
+
+        let separator2 = gtk4::Separator::new(gtk4::Orientation::Vertical);
+        self.append(&separator2);
+
+        let encoding_label = gtk4::Label::new(Some("UTF-8"));
+        encoding_label.add_css_class("dim-label");
+        self.append(&encoding_label);
+
+        let separator3 = gtk4::Separator::new(gtk4::Orientation::Vertical);
+        self.append(&separator3);
+
+        let line_ending_label = gtk4::Label::new(Some("LF"));
+        line_ending_label.add_css_class("dim-label");
+        self.append(&line_ending_label);
+
+        let separator4 = gtk4::Separator::new(gtk4::Orientation::Vertical);
+        self.append(&separator4);
+
+        let indent_label = gtk4::Label::new(Some("Spaces: 4"));
+        indent_label.add_css_class("dim-label");
+        self.append(&indent_label);
+
+        self.imp().position_label.replace(Some(position_label));
+        self.imp().selection_label.replace(Some(selection_label));
+        self.imp().language_label.replace(Some(language_label));
+        self.imp().encoding_label.replace(Some(encoding_label));
+        self.imp().line_ending_label.replace(Some(line_ending_label));
+        self.imp().indent_label.replace(Some(indent_label));
+    }
+
+    pub fn update_position(&self, line: i32, column: i32) {
+        if let Some(label) = self.imp().position_label.borrow().as_ref() {
+            label.set_text(&format!("Ln {}, Col {}", line, column));
+        }
+    }
+
+    pub fn update_selection(&self, lines: usize, chars: usize) {
+        if let Some(label) = self.imp().selection_label.borrow().as_ref() {
+            if lines == 0 && chars == 0 {
+                label.set_text("");
+            } else if lines <= 1 {
+                label.set_text(&format!("{} selected", chars));
+            } else {
+                label.set_text(&format!("{} lines, {} chars", lines, chars));
+            }
+        }
+    }
+
+    pub fn update_language(&self, language: &str) {
+        if let Some(label) = self.imp().language_label.borrow().as_ref() {
+            label.set_text(language);
+        }
+    }
+
+    pub fn update_encoding(&self, encoding: &str) {
+        if let Some(label) = self.imp().encoding_label.borrow().as_ref() {
+            label.set_text(encoding);
+        }
+    }
+
+    pub fn update_line_ending(&self, line_ending: &str) {
+        if let Some(label) = self.imp().line_ending_label.borrow().as_ref() {
+            label.set_text(line_ending);
+        }
+    }
+
+    pub fn update_indent(&self, use_spaces: bool, width: u32) {
+        if let Some(label) = self.imp().indent_label.borrow().as_ref() {
+            if use_spaces {
+                label.set_text(&format!("Spaces: {}", width));
+            } else {
+                label.set_text(&format!("Tab: {}", width));
+            }
+        }
+    }
+
+    pub fn update_from_editor(&self, editor: &EditorView) {
+        let (line, col) = editor.cursor_position();
+        self.update_position(line, col);
+
+        let (sel_lines, sel_chars) = editor.selection_info();
+        self.update_selection(sel_lines, sel_chars);
+
+        self.update_language(&editor.language_name());
+    }
+}
+
+impl Default for StatusBar {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+mod imp {
+    use super::*;
+
+    #[derive(Default)]
+    pub struct StatusBar {
+        pub position_label: RefCell<Option<gtk4::Label>>,
+        pub selection_label: RefCell<Option<gtk4::Label>>,
+        pub language_label: RefCell<Option<gtk4::Label>>,
+        pub encoding_label: RefCell<Option<gtk4::Label>>,
+        pub line_ending_label: RefCell<Option<gtk4::Label>>,
+        pub indent_label: RefCell<Option<gtk4::Label>>,
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for StatusBar {
+        const NAME: &'static str = "IndiTextStatusBar";
+        type Type = super::StatusBar;
+        type ParentType = gtk4::Box;
+    }
+
+    impl ObjectImpl for StatusBar {
+        fn constructed(&self) {
+            self.parent_constructed();
+            self.obj().setup_ui();
+        }
+    }
+
+    impl WidgetImpl for StatusBar {}
+    impl BoxImpl for StatusBar {}
+}
