@@ -1,12 +1,9 @@
 use gdk4;
 use gtk4::prelude::*;
 use gtk4::{gio, glib};
-use libadwaita as adw;
 use regex::Regex;
 use std::cell::RefCell;
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::thread;
+use std::path::PathBuf;
 use walkdir::WalkDir;
 
 glib::wrapper! {
@@ -363,16 +360,21 @@ mod imp {
 }
 
 pub struct SearchDialog {
-    dialog: adw::Dialog,
+    window: gtk4::Window,
 }
 
 impl SearchDialog {
-    pub fn new(window: &impl IsA<gtk4::Widget>) -> Self {
-        let dialog = adw::Dialog::builder()
+    pub fn new(parent: &impl IsA<gtk4::Widget>) -> Self {
+        let window = gtk4::Window::builder()
             .title("Find in Files")
-            .content_width(600)
-            .content_height(500)
+            .default_width(600)
+            .default_height(500)
+            .modal(true)
             .build();
+
+        if let Some(parent_window) = parent.root().and_downcast::<gtk4::Window>() {
+            window.set_transient_for(Some(&parent_window));
+        }
 
         let content = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
         content.set_margin_all(12);
@@ -457,14 +459,7 @@ impl SearchDialog {
         status_label.add_css_class("dim-label");
         content.append(&status_label);
 
-        let toolbar = adw::HeaderBar::new();
-        toolbar.set_show_end_title_buttons(true);
-
-        let main_box = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
-        main_box.append(&toolbar);
-        main_box.append(&content);
-
-        dialog.set_child(Some(&main_box));
+        window.set_child(Some(&content));
 
         let results_store_clone = results_store.clone();
         let status_label_clone = status_label.clone();
@@ -550,11 +545,11 @@ impl SearchDialog {
             }
         });
 
-        Self { dialog }
+        Self { window }
     }
 
     pub fn present(&self) {
-        self.dialog.present(gtk4::Widget::NONE);
+        self.window.present();
     }
 }
 

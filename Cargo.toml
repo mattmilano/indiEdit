@@ -9,7 +9,6 @@ repository = "https://github.com/mattmilano/indiText"
 
 [dependencies]
 gtk4 = { version = "0.9", features = ["v4_14"] }
-libadwaita = { version = "0.7", features = ["v1_5"] }
 sourceview5 = "0.9"
 vte4 = "0.8"
 ropey = "1.6"

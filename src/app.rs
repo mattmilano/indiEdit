@@ -2,13 +2,11 @@ use crate::config::Settings;
 use crate::ui::MainWindow;
 use gtk4::prelude::*;
 use gtk4::{gio, glib};
-use libadwaita as adw;
-use libadwaita::prelude::*;
 use std::cell::RefCell;
 
 glib::wrapper! {
     pub struct IndiTextApp(ObjectSubclass<imp::IndiTextApp>)
-        @extends adw::Application, gtk4::Application, gio::Application,
+        @extends gtk4::Application, gio::Application,
         @implements gio::ActionGroup, gio::ActionMap;
 }
 
@@ -96,21 +94,24 @@ impl IndiTextApp {
     }
 
     fn show_about_dialog(&self) {
-        let dialog = adw::AboutDialog::builder()
-            .application_name("indiText")
-            .application_icon("org.inditext.IndiText")
+        let dialog = gtk4::AboutDialog::builder()
+            .program_name("indiText")
+            .logo_icon_name("org.inditext.IndiText")
             .version(env!("CARGO_PKG_VERSION"))
-            .developer_name("Matt Milano")
             .license_type(gtk4::License::Gpl30)
             .website("https://github.com/mattmilano/indiText")
-            .issue_url("https://github.com/mattmilano/indiText/issues")
-            .developers(vec!["Matt Milano"])
+            .website_label("GitHub Repository")
+            .authors(vec!["Matt Milano"])
             .copyright("© 2026 Matt Milano")
+            .comments("A high-performance text editor for Linux")
+            .modal(true)
             .build();
 
         if let Some(window) = self.active_window() {
-            dialog.present(Some(&window));
+            dialog.set_transient_for(Some(&window));
         }
+
+        dialog.present();
     }
 
     fn show_preferences(&self) {
@@ -139,7 +140,7 @@ mod imp {
     impl ObjectSubclass for IndiTextApp {
         const NAME: &'static str = "IndiTextApp";
         type Type = super::IndiTextApp;
-        type ParentType = adw::Application;
+        type ParentType = gtk4::Application;
     }
 
     impl ObjectImpl for IndiTextApp {
@@ -187,5 +188,4 @@ mod imp {
     }
 
     impl GtkApplicationImpl for IndiTextApp {}
-    impl AdwApplicationImpl for IndiTextApp {}
 }

@@ -2,7 +2,6 @@ use crate::config::Settings;
 use crate::editor::EditorView;
 use gtk4::prelude::*;
 use gtk4::{gio, glib};
-use libadwaita as adw;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -209,42 +208,65 @@ impl TabView {
     }
 
     fn confirm_close(&self, page: &gtk4::Widget) {
-        let dialog = adw::AlertDialog::new(
-            Some("Save Changes?"),
-            Some("The document has been modified. Do you want to save your changes?"),
-        );
+        let dialog = gtk4::Window::builder()
+            .title("Save Changes?")
+            .modal(true)
+            .resizable(false)
+            .default_width(400)
+            .build();
 
-        dialog.add_response("discard", "Discard");
-        dialog.add_response("cancel", "Cancel");
-        dialog.add_response("save", "Save");
+        let content = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
+        content.set_margin_all(16);
 
-        dialog.set_response_appearance("discard", adw::ResponseAppearance::Destructive);
-        dialog.set_response_appearance("save", adw::ResponseAppearance::Suggested);
-        dialog.set_default_response(Some("save"));
-        dialog.set_close_response("cancel");
+        let label = gtk4::Label::new(Some("The document has been modified. Do you want to save your changes?"));
+        label.set_wrap(true);
+        content.append(&label);
+
+        let button_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        button_box.set_halign(gtk4::Align::End);
+
+        let discard_btn = gtk4::Button::with_label("Discard");
+        discard_btn.add_css_class("destructive-action");
+
+        let cancel_btn = gtk4::Button::with_label("Cancel");
+
+        let save_btn = gtk4::Button::with_label("Save");
+        save_btn.add_css_class("suggested-action");
+
+        button_box.append(&discard_btn);
+        button_box.append(&cancel_btn);
+        button_box.append(&save_btn);
+        content.append(&button_box);
+
+        dialog.set_child(Some(&content));
 
         let page = page.clone();
         let tab_view = self.clone();
-        dialog.choose(
-            gtk4::Widget::NONE,
-            gio::Cancellable::NONE,
-            move |response| {
-                match response.as_str() {
-                    "save" => {
-                        if let Some(path) = tab_view.imp().file_paths.borrow().get(&page) {
-                            if let Some(editor) = page.downcast_ref::<EditorView>() {
-                                let _ = editor.save_file(path);
-                            }
-                        }
-                        tab_view.remove_tab(&page);
-                    }
-                    "discard" => {
-                        tab_view.remove_tab(&page);
-                    }
-                    _ => {}
+        let dlg = dialog.clone();
+        save_btn.connect_clicked(move |_| {
+            if let Some(path) = tab_view.imp().file_paths.borrow().get(&page) {
+                if let Some(editor) = page.downcast_ref::<EditorView>() {
+                    let _ = editor.save_file(path);
                 }
-            },
-        );
+            }
+            tab_view.remove_tab(&page);
+            dlg.close();
+        });
+
+        let page = page.clone();
+        let tab_view = self.clone();
+        let dlg = dialog.clone();
+        discard_btn.connect_clicked(move |_| {
+            tab_view.remove_tab(&page);
+            dlg.close();
+        });
+
+        let dlg = dialog.clone();
+        cancel_btn.connect_clicked(move |_| {
+            dlg.close();
+        });
+
+        dialog.present();
     }
 
     fn remove_tab(&self, page: &gtk4::Widget) {
@@ -374,33 +396,65 @@ impl TabView {
         }
     }
 
-    pub fn show_goto_line_dialog(&self, window: &impl IsA<gtk4::Window>) {
-        let dialog = adw::AlertDialog::new(Some("Go to Line"), None);
+    pub fn show_goto_line_dialog(&self, parent: &impl IsA<gtk4::Window>) {
+        let dialog = gtk4::Window::builder()
+            .title("Go to Line")
+            .modal(true)
+            .resizable(false)
+            .default_width(300)
+            .transient_for(parent)
+            .build();
+
+        let content = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
+        content.set_margin_all(16);
 
         let entry = gtk4::Entry::new();
         entry.set_input_purpose(gtk4::InputPurpose::Digits);
         entry.set_placeholder_text(Some("Line number"));
+        content.append(&entry);
 
-        dialog.set_extra_child(Some(&entry));
-        dialog.add_response("cancel", "Cancel");
-        dialog.add_response("go", "Go");
-        dialog.set_response_appearance("go", adw::ResponseAppearance::Suggested);
-        dialog.set_default_response(Some("go"));
+        let button_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        button_box.set_halign(gtk4::Align::End);
+
+        let cancel_btn = gtk4::Button::with_label("Cancel");
+        let go_btn = gtk4::Button::with_label("Go");
+        go_btn.add_css_class("suggested-action");
+
+        button_box.append(&cancel_btn);
+        button_box.append(&go_btn);
+        content.append(&button_box);
+
+        dialog.set_child(Some(&content));
 
         let tab_view = self.clone();
-        dialog.choose(
-            Some(window),
-            gio::Cancellable::NONE,
-            move |response| {
-                if response == "go" {
-                    if let Ok(line) = entry.text().parse::<i32>() {
-                        if let Some(editor) = tab_view.current_editor() {
-                            editor.goto_line(line);
-                        }
-                    }
+        let dlg = dialog.clone();
+        let entry_clone = entry.clone();
+        go_btn.connect_clicked(move |_| {
+            if let Ok(line) = entry_clone.text().parse::<i32>() {
+                if let Some(editor) = tab_view.current_editor() {
+                    editor.goto_line(line);
                 }
-            },
-        );
+            }
+            dlg.close();
+        });
+
+        let dlg = dialog.clone();
+        cancel_btn.connect_clicked(move |_| {
+            dlg.close();
+        });
+
+        let tab_view = self.clone();
+        let dlg = dialog.clone();
+        entry.connect_activate(move |e| {
+            if let Ok(line) = e.text().parse::<i32>() {
+                if let Some(editor) = tab_view.current_editor() {
+                    editor.goto_line(line);
+                }
+            }
+            dlg.close();
+        });
+
+        dialog.present();
     }
 
     fn show_error(&self, message: &str) {

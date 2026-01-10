@@ -21,26 +21,25 @@ A high-performance text editor for Linux, built with GTK4 and Rust.
 - Rust 1.70+
 - Meson 1.0+
 - GTK 4.14+
-- libadwaita 1.5+
 - GtkSourceView 5.10+
 - VTE 0.74+ (GTK4 version)
 
 ### Fedora
 
 ```bash
-sudo dnf install gtk4-devel libadwaita-devel gtksourceview5-devel vte291-gtk4-devel meson cargo
+sudo dnf install gtk4-devel gtksourceview5-devel vte291-gtk4-devel meson cargo
 ```
 
 ### Ubuntu/Debian
 
 ```bash
-sudo apt install libgtk-4-dev libadwaita-1-dev libgtksourceview-5-dev libvte-2.91-gtk4-dev meson cargo
+sudo apt install libgtk-4-dev libgtksourceview-5-dev libvte-2.91-gtk4-dev meson cargo
 ```
 
 ### Arch Linux
 
 ```bash
-sudo pacman -S gtk4 libadwaita gtksourceview5 vte4 meson rust
+sudo pacman -S gtk4 gtksourceview5 vte4 meson rust
 ```
 
 ## Building

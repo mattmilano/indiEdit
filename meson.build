@@ -13,7 +13,6 @@ base_id = 'org.inditext.IndiText'
 version = meson.project_version()
 
 dependency('gtk4', version: '>= 4.14')
-dependency('libadwaita-1', version: '>= 1.5')
 dependency('gtksourceview-5', version: '>= 5.10')
 dependency('vte-2.91-gtk4', version: '>= 0.74')
 

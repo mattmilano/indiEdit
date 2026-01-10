@@ -4,15 +4,12 @@ use crate::editor::EditorView;
 use crate::ui::{PreferencesDialog, SearchBar, SearchDialog, Sidebar, StatusBar, TabView, TerminalPanel};
 use gtk4::prelude::*;
 use gtk4::{gio, glib};
-use libadwaita as adw;
-use libadwaita::prelude::*;
 use std::cell::RefCell;
-use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::path::Path;
 
 glib::wrapper! {
     pub struct MainWindow(ObjectSubclass<imp::MainWindow>)
-        @extends adw::ApplicationWindow, gtk4::ApplicationWindow, gtk4::Window, gtk4::Widget,
+        @extends gtk4::ApplicationWindow, gtk4::Window, gtk4::Widget,
         @implements gio::ActionGroup, gio::ActionMap;
 }
 
@@ -39,10 +36,10 @@ impl MainWindow {
         }
 
         let main_box = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
-        self.set_content(Some(&main_box));
+        self.set_child(Some(&main_box));
 
         let header = self.create_header_bar();
-        main_box.append(&header);
+        self.set_titlebar(Some(&header));
 
         let content_paned = gtk4::Paned::new(gtk4::Orientation::Horizontal);
         content_paned.set_vexpand(true);
@@ -94,8 +91,8 @@ impl MainWindow {
         self.connect_sidebar_signals();
     }
 
-    fn create_header_bar(&self) -> adw::HeaderBar {
-        let header = adw::HeaderBar::new();
+    fn create_header_bar(&self) -> gtk4::HeaderBar {
+        let header = gtk4::HeaderBar::new();
 
         let new_btn = gtk4::Button::from_icon_name("document-new-symbolic");
         new_btn.set_tooltip_text(Some("New File (Ctrl+N)"));
@@ -296,7 +293,7 @@ impl MainWindow {
         }
     }
 
-    fn restore_state(&self, settings: &Settings) {
+    fn restore_state(&self, _settings: &Settings) {
         self.connect_close_request(move |win| {
             win.save_state();
             glib::Propagation::Proceed
@@ -564,12 +561,11 @@ mod imp {
     impl ObjectSubclass for MainWindow {
         const NAME: &'static str = "IndiTextMainWindow";
         type Type = super::MainWindow;
-        type ParentType = adw::ApplicationWindow;
+        type ParentType = gtk4::ApplicationWindow;
     }
 
     impl ObjectImpl for MainWindow {}
     impl WidgetImpl for MainWindow {}
     impl WindowImpl for MainWindow {}
     impl ApplicationWindowImpl for MainWindow {}
-    impl AdwApplicationWindowImpl for MainWindow {}
 }
