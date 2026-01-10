@@ -458,6 +458,8 @@ impl EditorView {
 
 mod imp {
     use super::*;
+    use glib::subclass::prelude::*;
+    use gtk4::subclass::prelude::*;
     use std::path::PathBuf;
 
     pub struct EditorView {

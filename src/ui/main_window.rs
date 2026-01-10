@@ -545,6 +545,8 @@ impl MainWindow {
 
 mod imp {
     use super::*;
+    use glib::subclass::prelude::*;
+    use gtk4::subclass::prelude::*;
 
     #[derive(Default)]
     pub struct MainWindow {

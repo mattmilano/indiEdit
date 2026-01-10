@@ -313,6 +313,8 @@ impl Default for Sidebar {
 
 mod imp {
     use super::*;
+    use glib::subclass::prelude::*;
+    use gtk4::subclass::prelude::*;
 
     pub struct Sidebar {
         pub tree_view: RefCell<Option<gtk4::TreeView>>,

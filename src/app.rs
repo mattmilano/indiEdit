@@ -129,6 +129,8 @@ impl IndiTextApp {
 
 mod imp {
     use super::*;
+    use glib::subclass::prelude::*;
+    use gtk4::subclass::prelude::*;
     use std::cell::RefCell;
 
     #[derive(Default)]

@@ -125,6 +125,8 @@ impl Default for TerminalPanel {
 
 mod imp {
     use super::*;
+    use glib::subclass::prelude::*;
+    use gtk4::subclass::prelude::*;
 
     #[derive(Default)]
     pub struct TerminalPanel {

@@ -304,6 +304,8 @@ impl Default for SearchBar {
 
 mod imp {
     use super::*;
+    use glib::subclass::prelude::*;
+    use gtk4::subclass::prelude::*;
 
     pub struct SearchBar {
         pub search_entry: RefCell<Option<gtk4::SearchEntry>>,

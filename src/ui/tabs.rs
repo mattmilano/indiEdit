@@ -464,6 +464,8 @@ impl TabView {
 
 mod imp {
     use super::*;
+    use glib::subclass::prelude::*;
+    use gtk4::subclass::prelude::*;
 
     pub struct TabView {
         pub settings: RefCell<Settings>,
