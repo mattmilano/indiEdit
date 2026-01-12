@@ -369,6 +369,12 @@ impl TabView {
         }
     }
 
+    pub fn update_settings(&self, settings: &Settings) {
+        for editor in self.imp().editors.borrow().iter() {
+            editor.update_settings(settings);
+        }
+    }
+
     fn update_active_editor(&self, editor: &EditorView) {
         self.imp().active_editor.replace(Some(editor.clone()));
     }

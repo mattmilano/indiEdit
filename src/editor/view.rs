@@ -248,6 +248,48 @@ impl EditorView {
         }
     }
 
+    pub fn update_settings(&self, settings: &Settings) {
+        if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
+            // Word wrap
+            if settings.word_wrap {
+                source_view.set_wrap_mode(gtk4::WrapMode::Word);
+            } else {
+                source_view.set_wrap_mode(gtk4::WrapMode::None);
+            }
+
+            // Line numbers
+            source_view.set_show_line_numbers(settings.show_line_numbers);
+
+            // Highlight current line
+            source_view.set_highlight_current_line(settings.highlight_current_line);
+
+            // Tab settings
+            source_view.set_tab_width(settings.tab_width);
+            source_view.set_insert_spaces_instead_of_tabs(settings.use_spaces);
+            source_view.set_auto_indent(settings.auto_indent);
+
+            // Right margin
+            source_view.set_show_right_margin(settings.show_right_margin);
+            source_view.set_right_margin_position(settings.right_margin_position);
+
+            // Bracket matching
+            if let Some(buffer) = source_view.buffer().downcast_ref::<sourceview5::Buffer>() {
+                buffer.set_highlight_matching_brackets(settings.bracket_matching);
+            }
+
+            // Color scheme
+            let scheme_manager = sourceview5::StyleSchemeManager::default();
+            if let Some(scheme) = scheme_manager.scheme(&settings.color_scheme) {
+                if let Some(buffer) = source_view.buffer().downcast_ref::<sourceview5::Buffer>() {
+                    buffer.set_style_scheme(Some(&scheme));
+                }
+            }
+        }
+
+        // Update font
+        self.update_font(settings);
+    }
+
     pub fn connect_modified_changed<F: Fn(bool) + 'static>(&self, callback: F) {
         self.imp().modified_callback.replace(Some(Box::new(callback)));
     }

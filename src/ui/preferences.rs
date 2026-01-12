@@ -1,4 +1,5 @@
 use crate::config::Settings;
+use crate::ui::MainWindow;
 use crate::utils::WidgetMarginExt;
 use gtk4::prelude::*;
 use gtk4::glib;
@@ -10,8 +11,9 @@ pub struct PreferencesDialog {
 }
 
 impl PreferencesDialog {
-    pub fn new(parent: &impl IsA<gtk4::Widget>) -> Self {
+    pub fn new(parent: &MainWindow) -> Self {
         let settings = Rc::new(RefCell::new(Settings::load()));
+        let main_window = Rc::new(parent.clone());
 
         let window = gtk4::Window::builder()
             .title("Preferences")
@@ -21,9 +23,7 @@ impl PreferencesDialog {
             .resizable(true)
             .build();
 
-        if let Some(parent_window) = parent.root().and_downcast::<gtk4::Window>() {
-            window.set_transient_for(Some(&parent_window));
-        }
+        window.set_transient_for(Some(parent));
 
         let main_box = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
         window.set_child(Some(&main_box));
@@ -32,7 +32,7 @@ impl PreferencesDialog {
         notebook.set_vexpand(true);
         main_box.append(&notebook);
 
-        Self::build_editor_page(&notebook, &settings);
+        Self::build_editor_page(&notebook, &settings, &main_window);
         Self::build_files_page(&notebook, &settings);
 
         let button_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
@@ -45,15 +45,29 @@ impl PreferencesDialog {
 
         main_box.append(&button_box);
 
+        // Apply settings when closing the dialog
         let win = window.clone();
+        let settings_for_close = settings.clone();
+        let main_window_for_close = main_window.clone();
         close_btn.connect_clicked(move |_| {
+            let s = settings_for_close.borrow();
+            main_window_for_close.apply_settings(&s);
             win.close();
+        });
+
+        // Also apply when window is closed via other means (X button, etc.)
+        let settings_for_destroy = settings.clone();
+        let main_window_for_destroy = main_window.clone();
+        window.connect_close_request(move |_| {
+            let s = settings_for_destroy.borrow();
+            main_window_for_destroy.apply_settings(&s);
+            glib::Propagation::Proceed
         });
 
         Self { window }
     }
 
-    fn build_editor_page(notebook: &gtk4::Notebook, settings: &Rc<RefCell<Settings>>) {
+    fn build_editor_page(notebook: &gtk4::Notebook, settings: &Rc<RefCell<Settings>>, _main_window: &Rc<MainWindow>) {
         let scrolled = gtk4::ScrolledWindow::new();
         scrolled.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
 

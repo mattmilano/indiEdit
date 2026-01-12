@@ -754,6 +754,12 @@ impl MainWindow {
         dialog.present();
     }
 
+    pub fn apply_settings(&self, settings: &Settings) {
+        if let Some(tab_view) = self.imp().tab_view.borrow().as_ref() {
+            tab_view.update_settings(settings);
+        }
+    }
+
     fn update_status_bar(&self) {
         if let (Some(tab_view), Some(status_bar)) = (
             self.imp().tab_view.borrow().as_ref(),
