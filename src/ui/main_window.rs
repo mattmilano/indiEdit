@@ -584,78 +584,40 @@ impl MainWindow {
         }
     }
 
-    #[allow(deprecated)]
     fn show_open_dialog(&self) {
-        let dialog = gtk4::FileChooserDialog::new(
-            Some("Open File"),
-            Some(self),
-            gtk4::FileChooserAction::Open,
-            &[
-                ("Cancel", gtk4::ResponseType::Cancel),
-                ("Open", gtk4::ResponseType::Accept),
-            ],
-        );
-
-        dialog.set_modal(true);
-        dialog.set_select_multiple(true);
-
-        // Create filters
-        let all_filter = gtk4::FileFilter::new();
-        all_filter.set_name(Some("All Files"));
-        all_filter.add_pattern("*");
-        dialog.add_filter(&all_filter);
-
-        let text_filter = gtk4::FileFilter::new();
-        text_filter.set_name(Some("Text Files"));
-        text_filter.add_mime_type("text/*");
-        dialog.add_filter(&text_filter);
-
-        let code_filter = gtk4::FileFilter::new();
-        code_filter.set_name(Some("Source Code"));
-        code_filter.add_pattern("*.rs");
-        code_filter.add_pattern("*.py");
-        code_filter.add_pattern("*.js");
-        code_filter.add_pattern("*.ts");
-        code_filter.add_pattern("*.c");
-        code_filter.add_pattern("*.cpp");
-        code_filter.add_pattern("*.h");
-        code_filter.add_pattern("*.java");
-        code_filter.add_pattern("*.go");
-        code_filter.add_pattern("*.rb");
-        code_filter.add_pattern("*.php");
-        code_filter.add_pattern("*.sh");
-        code_filter.add_pattern("*.toml");
-        code_filter.add_pattern("*.yaml");
-        code_filter.add_pattern("*.yml");
-        code_filter.add_pattern("*.md");
-        code_filter.add_pattern("*.json");
-        code_filter.add_pattern("*.html");
-        code_filter.add_pattern("*.css");
-        code_filter.add_pattern("*.xml");
-        dialog.add_filter(&code_filter);
-
-        dialog.set_filter(&all_filter);
-
-        // Set initial folder
-        if let Some(sidebar) = self.imp().sidebar.borrow().as_ref() {
+        // Get initial folder from sidebar or home directory
+        let initial_folder = if let Some(sidebar) = self.imp().sidebar.borrow().as_ref() {
             if let Some(dir) = sidebar.current_directory() {
-                let _ = dialog.set_current_folder(Some(&gio::File::for_path(&dir)));
+                Some(gio::File::for_path(&dir))
+            } else {
+                dirs::home_dir().map(|p| gio::File::for_path(&p))
             }
+        } else {
+            dirs::home_dir().map(|p| gio::File::for_path(&p))
+        };
+
+        let mut builder = gtk4::FileDialog::builder()
+            .title("Open File")
+            .modal(true);
+
+        if let Some(folder) = initial_folder {
+            builder = builder.initial_folder(&folder);
         }
 
+        let dialog = builder.build();
+
         let window = self.clone();
-        dialog.connect_response(move |dialog, response| {
-            if response == gtk4::ResponseType::Accept {
-                for file in dialog.files().iter::<gio::File>().flatten() {
-                    if let Some(path) = file.path() {
-                        window.open_file(&path);
+        dialog.open_multiple(Some(&self.clone()), gio::Cancellable::NONE, move |result| {
+            if let Ok(files) = result {
+                for i in 0..files.n_items() {
+                    if let Some(file) = files.item(i).and_downcast::<gio::File>() {
+                        if let Some(path) = file.path() {
+                            window.open_file(&path);
+                        }
                     }
                 }
             }
-            dialog.close();
         });
-
-        dialog.present();
     }
 
     fn save_current_file(&self) {
@@ -668,46 +630,37 @@ impl MainWindow {
         }
     }
 
-    #[allow(deprecated)]
     fn show_save_as_dialog(&self) {
-        let dialog = gtk4::FileChooserDialog::new(
-            Some("Save As"),
-            Some(self),
-            gtk4::FileChooserAction::Save,
-            &[
-                ("Cancel", gtk4::ResponseType::Cancel),
-                ("Save", gtk4::ResponseType::Accept),
-            ],
-        );
-
-        dialog.set_modal(true);
-
-        // Set initial folder and filename
-        if let Some(tab_view) = self.imp().tab_view.borrow().as_ref() {
-            if let Some(path) = tab_view.current_file_path() {
-                let _ = dialog.set_file(&gio::File::for_path(&path));
-            } else if let Some(sidebar) = self.imp().sidebar.borrow().as_ref() {
-                if let Some(dir) = sidebar.current_directory() {
-                    let _ = dialog.set_current_folder(Some(&gio::File::for_path(&dir)));
-                }
+        let initial_folder = if let Some(sidebar) = self.imp().sidebar.borrow().as_ref() {
+            if let Some(dir) = sidebar.current_directory() {
+                Some(gio::File::for_path(&dir))
+            } else {
+                dirs::home_dir().map(|p| gio::File::for_path(&p))
             }
+        } else {
+            dirs::home_dir().map(|p| gio::File::for_path(&p))
+        };
+
+        let mut builder = gtk4::FileDialog::builder()
+            .title("Save As")
+            .modal(true);
+
+        if let Some(folder) = initial_folder {
+            builder = builder.initial_folder(&folder);
         }
 
+        let dialog = builder.build();
+
         let window = self.clone();
-        dialog.connect_response(move |dialog, response| {
-            if response == gtk4::ResponseType::Accept {
-                if let Some(file) = dialog.file() {
-                    if let Some(path) = file.path() {
-                        if let Some(tab_view) = window.imp().tab_view.borrow().as_ref() {
-                            tab_view.save_file_as(&path);
-                        }
+        dialog.save(Some(&self.clone()), gio::Cancellable::NONE, move |result| {
+            if let Ok(file) = result {
+                if let Some(path) = file.path() {
+                    if let Some(tab_view) = window.imp().tab_view.borrow().as_ref() {
+                        tab_view.save_file_as(&path);
                     }
                 }
             }
-            dialog.close();
         });
-
-        dialog.present();
     }
 
     fn close_current_tab(&self) {
