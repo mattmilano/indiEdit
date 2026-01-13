@@ -68,7 +68,7 @@ impl Default for Settings {
 impl Settings {
     pub fn config_dir() -> PathBuf {
         let base = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
-        base.join("com.indomitusgroup.inditext")
+        base.join("inditext")
     }
 
     pub fn config_file() -> PathBuf {
