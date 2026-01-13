@@ -9,7 +9,7 @@ project(
 i18n = import('i18n')
 gnome = import('gnome')
 
-base_id = 'org.inditext.IndiText'
+base_id = 'com.indomitusgroup.inditext'
 version = meson.project_version()
 
 dependency('gtk4', version: '>= 4.14')
