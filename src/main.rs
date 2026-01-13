@@ -8,7 +8,7 @@ use app::IndiTextApp;
 use gtk4::prelude::*;
 use gtk4::glib;
 
-const APP_ID: &str = "org.inditext.IndiText";
+const APP_ID: &str = "com.indomitusgroup.inditext";
 
 fn main() -> glib::ExitCode {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
