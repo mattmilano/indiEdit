@@ -585,6 +585,71 @@ impl MainWindow {
     }
 
     fn show_open_dialog(&self) {
+        // Create filters
+        let all_filter = gtk4::FileFilter::new();
+        all_filter.set_name(Some("All Files"));
+        all_filter.add_pattern("*");
+
+        let text_filter = gtk4::FileFilter::new();
+        text_filter.set_name(Some("Text Files"));
+        text_filter.add_mime_type("text/plain");
+        text_filter.add_mime_type("text/*");
+        text_filter.add_pattern("*.txt");
+        text_filter.add_pattern("*.md");
+        text_filter.add_pattern("*.markdown");
+        text_filter.add_pattern("*.rst");
+        text_filter.add_pattern("*.log");
+
+        let code_filter = gtk4::FileFilter::new();
+        code_filter.set_name(Some("Source Code"));
+        code_filter.add_mime_type("text/x-c");
+        code_filter.add_mime_type("text/x-c++src");
+        code_filter.add_mime_type("text/x-java");
+        code_filter.add_mime_type("text/x-python");
+        code_filter.add_mime_type("text/x-rust");
+        code_filter.add_mime_type("text/javascript");
+        code_filter.add_mime_type("application/javascript");
+        code_filter.add_mime_type("application/json");
+        code_filter.add_mime_type("text/html");
+        code_filter.add_mime_type("text/css");
+        code_filter.add_mime_type("text/xml");
+        code_filter.add_mime_type("application/xml");
+        code_filter.add_mime_type("application/x-shellscript");
+        code_filter.add_mime_type("application/toml");
+        code_filter.add_mime_type("application/x-yaml");
+        code_filter.add_pattern("*.rs");
+        code_filter.add_pattern("*.py");
+        code_filter.add_pattern("*.js");
+        code_filter.add_pattern("*.ts");
+        code_filter.add_pattern("*.tsx");
+        code_filter.add_pattern("*.jsx");
+        code_filter.add_pattern("*.c");
+        code_filter.add_pattern("*.cpp");
+        code_filter.add_pattern("*.h");
+        code_filter.add_pattern("*.hpp");
+        code_filter.add_pattern("*.java");
+        code_filter.add_pattern("*.go");
+        code_filter.add_pattern("*.rb");
+        code_filter.add_pattern("*.php");
+        code_filter.add_pattern("*.sh");
+        code_filter.add_pattern("*.bash");
+        code_filter.add_pattern("*.zsh");
+        code_filter.add_pattern("*.toml");
+        code_filter.add_pattern("*.yaml");
+        code_filter.add_pattern("*.yml");
+        code_filter.add_pattern("*.json");
+        code_filter.add_pattern("*.html");
+        code_filter.add_pattern("*.css");
+        code_filter.add_pattern("*.scss");
+        code_filter.add_pattern("*.xml");
+        code_filter.add_pattern("*.vue");
+        code_filter.add_pattern("*.svelte");
+
+        let filters = gio::ListStore::new::<gtk4::FileFilter>();
+        filters.append(&all_filter);
+        filters.append(&text_filter);
+        filters.append(&code_filter);
+
         // Get initial folder from sidebar or home directory
         let initial_folder = if let Some(sidebar) = self.imp().sidebar.borrow().as_ref() {
             if let Some(dir) = sidebar.current_directory() {
@@ -598,7 +663,9 @@ impl MainWindow {
 
         let mut builder = gtk4::FileDialog::builder()
             .title("Open File")
-            .modal(true);
+            .modal(true)
+            .filters(&filters)
+            .default_filter(&all_filter);
 
         if let Some(folder) = initial_folder {
             builder = builder.initial_folder(&folder);

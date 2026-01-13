@@ -7,6 +7,6 @@ Terminal=false
 Type=Application
 Categories=Development;TextEditor;Utility;
 Keywords=text;editor;code;programming;development;
-MimeType=text/plain;text/x-c;text/x-c++;text/x-java;text/x-python;text/x-script.python;application/x-shellscript;text/x-ruby;text/javascript;application/json;text/html;text/css;text/xml;application/xml;
+MimeType=text/plain;text/markdown;text/x-markdown;text/x-c;text/x-csrc;text/x-c++;text/x-c++src;text/x-chdr;text/x-java;text/x-python;text/x-python3;text/x-script.python;text/x-rust;application/x-shellscript;text/x-shellscript;text/x-ruby;text/javascript;application/javascript;application/json;text/html;text/css;text/x-scss;text/xml;application/xml;application/toml;text/x-toml;application/x-yaml;text/x-yaml;text/x-go;text/x-php;text/x-typescript;application/typescript;text/x-vue;text/x-svelte;text/x-lua;text/x-perl;text/x-diff;text/x-patch;text/x-log;text/x-makefile;text/x-cmake;text/x-meson;application/x-desktop;
 StartupNotify=true
 X-GNOME-UsesNotifications=true
