@@ -90,12 +90,26 @@ impl EditorView {
         }
 
         scrolled.set_child(Some(&source_view));
-        self.append(&scrolled);
+
+        // Create horizontal box to hold editor and minimap
+        let editor_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+        editor_box.set_vexpand(true);
+        editor_box.append(&scrolled);
+
+        // Create minimap
+        let minimap = sourceview5::Map::new();
+        minimap.set_view(&source_view);
+        minimap.set_width_request(100);
+        minimap.set_visible(settings.show_minimap);
+        editor_box.append(&minimap);
+
+        self.append(&editor_box);
 
         self.imp().source_view.replace(Some(source_view.clone()));
         self.imp().scrolled_window.replace(Some(scrolled));
         self.imp().css_provider.replace(Some(css_provider));
         self.imp().text_buffer.replace(Some(TextBuffer::new()));
+        self.imp().minimap.replace(Some(minimap));
 
         self.connect_buffer_signals();
     }
@@ -284,6 +298,11 @@ impl EditorView {
                     buffer.set_style_scheme(Some(&scheme));
                 }
             }
+        }
+
+        // Minimap visibility
+        if let Some(minimap) = self.imp().minimap.borrow().as_ref() {
+            minimap.set_visible(settings.show_minimap);
         }
 
         // Update font
@@ -564,8 +583,9 @@ impl EditorView {
                 (line, line)
             };
 
-            // Determine comment prefix based on language (default to //)
-            let comment_prefix = "// ";
+            // Determine comment prefix based on language
+            let language_name = self.imp().language_name.borrow().to_lowercase();
+            let comment_prefix = Self::get_comment_prefix(&language_name);
 
             buffer.begin_user_action();
             for line in start_line..=end_line {
@@ -591,6 +611,37 @@ impl EditorView {
                 }
             }
             buffer.end_user_action();
+        }
+    }
+
+    fn get_comment_prefix(language: &str) -> &'static str {
+        match language {
+            // Hash-style comments
+            "python" | "python 3" | "ruby" | "perl" | "r" | "shell" | "bash" | "sh" |
+            "makefile" | "cmake" | "yaml" | "toml" | "dockerfile" | "powershell" |
+            "tcl" | "awk" | "sed" | "conf" | "desktop entry" | "ini" => "# ",
+
+            // Double-dash comments
+            "lua" | "sql" | "haskell" | "ada" | "vhdl" | "applescript" => "-- ",
+
+            // Semicolon comments
+            "lisp" | "scheme" | "clojure" | "assembly" | "nasm" | "asm" => "; ",
+
+            // Percent comments
+            "latex" | "tex" | "matlab" | "octave" | "erlang" | "prolog" => "% ",
+
+            // Single quote comments
+            "vb" | "vb.net" | "vba" | "visual basic" => "' ",
+
+            // Double slash comments (default for most C-like languages)
+            "c" | "c++" | "cpp" | "c#" | "java" | "javascript" | "typescript" |
+            "rust" | "go" | "swift" | "kotlin" | "scala" | "dart" | "php" |
+            "objective-c" | "d" | "zig" | "v" | "carbon" | "json with comments" |
+            "jsonc" | "groovy" | "actionscript" | "processing" | "arduino" |
+            "glsl" | "hlsl" | "cuda" | "opencl" | "solidity" | "move" => "// ",
+
+            // Default to // for unknown languages
+            _ => "// ",
         }
     }
 
@@ -688,6 +739,7 @@ mod imp {
         pub search_context: RefCell<Option<sourceview5::SearchContext>>,
         pub modified_callback: RefCell<Option<Box<dyn Fn(bool)>>>,
         pub cursor_callback: RefCell<Option<Box<dyn Fn(i32, i32)>>>,
+        pub minimap: RefCell<Option<sourceview5::Map>>,
     }
 
     impl Default for EditorView {
@@ -702,6 +754,7 @@ mod imp {
                 search_context: RefCell::new(None),
                 modified_callback: RefCell::new(None),
                 cursor_callback: RefCell::new(None),
+                minimap: RefCell::new(None),
             }
         }
     }

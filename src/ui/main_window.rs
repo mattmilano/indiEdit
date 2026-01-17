@@ -24,6 +24,7 @@ impl MainWindow {
         window.setup_actions();
         window.restore_state(settings);
         window.restore_session(settings);
+        window.setup_auto_save();
 
         window
     }
@@ -825,6 +826,8 @@ impl MainWindow {
         if let Some(tab_view) = self.imp().tab_view.borrow().as_ref() {
             tab_view.update_settings(settings);
         }
+        // Reconfigure auto-save timer when settings change
+        self.setup_auto_save();
     }
 
     fn update_status_bar(&self) {
@@ -843,6 +846,42 @@ impl MainWindow {
             sidebar.set_root_path(path);
         }
     }
+
+    pub fn setup_auto_save(&self) {
+        // Cancel any existing auto-save timer
+        if let Some(source_id) = self.imp().auto_save_source_id.borrow_mut().take() {
+            source_id.remove();
+        }
+
+        let settings = Settings::load();
+        if !settings.auto_save {
+            return;
+        }
+
+        let interval = settings.auto_save_interval.max(5); // Minimum 5 seconds
+        let window = self.clone();
+
+        let source_id = glib::timeout_add_seconds_local(interval, move || {
+            window.auto_save_modified_files();
+            glib::ControlFlow::Continue
+        });
+
+        self.imp().auto_save_source_id.replace(Some(source_id));
+    }
+
+    fn auto_save_modified_files(&self) {
+        if let Some(tab_view) = self.imp().tab_view.borrow().as_ref() {
+            for (path, editor) in tab_view.open_files() {
+                if editor.is_modified() {
+                    // Only auto-save files that have been saved before (have a path)
+                    if path.exists() || !path.to_string_lossy().starts_with("Untitled") {
+                        tab_view.save_file(&path);
+                        log::debug!("Auto-saved: {:?}", path);
+                    }
+                }
+            }
+        }
+    }
 }
 
 mod imp {
@@ -859,6 +898,7 @@ mod imp {
         pub status_bar: RefCell<Option<StatusBar>>,
         pub content_paned: RefCell<Option<gtk4::Paned>>,
         pub editor_terminal_paned: RefCell<Option<gtk4::Paned>>,
+        pub auto_save_source_id: RefCell<Option<glib::SourceId>>,
     }
 
     #[glib::object_subclass]
