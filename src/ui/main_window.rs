@@ -1,12 +1,13 @@
 use crate::app::IndiTextApp;
-use crate::config::{Session, Settings};
+use crate::config::{RecentFiles, Session, Settings};
 use crate::editor::EditorView;
 use crate::ui::{PreferencesDialog, SearchBar, SearchDialog, Sidebar, StatusBar, TabView, TerminalPanel};
+use cairo;
 use glib::subclass::prelude::ObjectSubclassIsExt;
 use gtk4::prelude::*;
 use gtk4::{gio, glib};
 use std::cell::RefCell;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 glib::wrapper! {
     pub struct MainWindow(ObjectSubclass<imp::MainWindow>)
@@ -22,6 +23,7 @@ impl MainWindow {
 
         window.setup_ui(settings);
         window.setup_actions();
+        window.setup_drag_and_drop();
         window.restore_state(settings);
         window.restore_session(settings);
         window.setup_auto_save();
@@ -160,10 +162,20 @@ impl MainWindow {
         file_menu.append(Some("New Window"), Some("app.new-window"));
         file_menu.append(Some("Open..."), Some("win.open-file"));
 
+        // Recent Files submenu
+        let recent_files_menu = gio::Menu::new();
+        self.imp().recent_files_menu.replace(Some(recent_files_menu.clone()));
+        file_menu.append_submenu(Some("Open Recent"), &recent_files_menu);
+        self.populate_recent_files_menu();
+
         let file_save_section = gio::Menu::new();
         file_save_section.append(Some("Save"), Some("win.save-file"));
         file_save_section.append(Some("Save As..."), Some("win.save-file-as"));
         file_menu.append_section(None, &file_save_section);
+
+        let file_print_section = gio::Menu::new();
+        file_print_section.append(Some("Print..."), Some("win.print"));
+        file_menu.append_section(None, &file_print_section);
 
         let file_close_section = gio::Menu::new();
         file_close_section.append(Some("Close Tab"), Some("win.close-tab"));
@@ -226,6 +238,9 @@ impl MainWindow {
         let view_split = gio::Menu::new();
         view_split.append(Some("Split Horizontally"), Some("win.split-horizontal"));
         view_split.append(Some("Split Vertically"), Some("win.split-vertical"));
+        view_split.append(Some("Unsplit"), Some("win.unsplit"));
+        view_split.append(Some("Focus Other Pane"), Some("win.focus-other-pane"));
+        view_split.append(Some("Move Tab to Other Pane"), Some("win.move-to-other-pane"));
         view_menu.append_section(None, &view_split);
 
         let view_zoom = gio::Menu::new();
@@ -321,6 +336,24 @@ impl MainWindow {
         let action_split_v = gio::ActionEntry::builder("split-vertical")
             .activate(|win: &Self, _, _| {
                 win.split_view(gtk4::Orientation::Vertical);
+            })
+            .build();
+
+        let action_unsplit = gio::ActionEntry::builder("unsplit")
+            .activate(|win: &Self, _, _| {
+                win.unsplit_view();
+            })
+            .build();
+
+        let action_focus_other = gio::ActionEntry::builder("focus-other-pane")
+            .activate(|win: &Self, _, _| {
+                win.focus_other_pane();
+            })
+            .build();
+
+        let action_move_to_other = gio::ActionEntry::builder("move-to-other-pane")
+            .activate(|win: &Self, _, _| {
+                win.move_to_other_pane();
             })
             .build();
 
@@ -439,6 +472,18 @@ impl MainWindow {
             })
             .build();
 
+        let action_clear_recent = gio::ActionEntry::builder("clear-recent-files")
+            .activate(|win: &Self, _, _| {
+                win.clear_recent_files();
+            })
+            .build();
+
+        let action_print = gio::ActionEntry::builder("print")
+            .activate(|win: &Self, _, _| {
+                win.print_current_file();
+            })
+            .build();
+
         self.add_action_entries([
             action_new,
             action_open,
@@ -453,6 +498,9 @@ impl MainWindow {
             action_toggle_terminal,
             action_split_h,
             action_split_v,
+            action_unsplit,
+            action_focus_other,
+            action_move_to_other,
             action_next_tab,
             action_prev_tab,
             action_show_shortcuts,
@@ -472,6 +520,8 @@ impl MainWindow {
             action_toggle_comment,
             action_indent,
             action_unindent,
+            action_clear_recent,
+            action_print,
         ]);
     }
 
@@ -490,6 +540,50 @@ impl MainWindow {
                 window.open_file(&path);
             });
         }
+    }
+
+    fn setup_drag_and_drop(&self) {
+        let drop_target = gtk4::DropTarget::new(gio::File::static_type(), gtk4::gdk::DragAction::COPY);
+
+        let window = self.clone();
+        drop_target.connect_drop(move |_, value, _, _| {
+            // Handle single file drop
+            if let Ok(file) = value.get::<gio::File>() {
+                if let Some(path) = file.path() {
+                    if path.is_file() {
+                        window.open_file(&path);
+                        return true;
+                    }
+                }
+            }
+            false
+        });
+
+        self.add_controller(drop_target);
+
+        // Also add a drop target for multiple files using FileList
+        let drop_target_list = gtk4::DropTarget::new(
+            gtk4::gdk::FileList::static_type(),
+            gtk4::gdk::DragAction::COPY,
+        );
+
+        let window = self.clone();
+        drop_target_list.connect_drop(move |_, value, _, _| {
+            if let Ok(file_list) = value.get::<gtk4::gdk::FileList>() {
+                let files = file_list.files();
+                for file in files {
+                    if let Some(path) = file.path() {
+                        if path.is_file() {
+                            window.open_file(&path);
+                        }
+                    }
+                }
+                return !files.is_empty();
+            }
+            false
+        });
+
+        self.add_controller(drop_target_list);
     }
 
     fn restore_state(&self, _settings: &Settings) {
@@ -576,12 +670,166 @@ impl MainWindow {
         if let Some(tab_view) = self.imp().tab_view.borrow().as_ref() {
             tab_view.open_file(path);
         }
+        self.add_to_recent_files(path);
         self.update_status_bar();
     }
 
     fn focus_file(&self, path: &Path) {
         if let Some(tab_view) = self.imp().tab_view.borrow().as_ref() {
             tab_view.focus_file(path);
+        }
+    }
+
+    fn add_to_recent_files(&self, path: &Path) {
+        let settings = Settings::load();
+        let mut recent = RecentFiles::load();
+        recent.add(path.to_path_buf(), settings.recent_files_limit);
+        if let Err(e) = recent.save() {
+            log::warn!("Failed to save recent files: {}", e);
+        }
+        self.populate_recent_files_menu();
+    }
+
+    fn populate_recent_files_menu(&self) {
+        let recent_menu = match self.imp().recent_files_menu.borrow().as_ref() {
+            Some(menu) => menu.clone(),
+            None => return,
+        };
+
+        // Clear existing items
+        recent_menu.remove_all();
+
+        // Load recent files
+        let recent = RecentFiles::load();
+        let files = recent.get_files();
+
+        if files.is_empty() {
+            recent_menu.append(Some("No Recent Files"), None);
+            return;
+        }
+
+        // Remove old actions
+        for i in 0..20 {
+            let action_name = format!("recent-file-{}", i);
+            self.remove_action(&action_name);
+        }
+
+        // Add menu items and actions for each recent file
+        for (i, path) in files.iter().enumerate() {
+            let action_name = format!("recent-file-{}", i);
+
+            // Display just the filename, with full path as tooltip would be nice but menus don't support that
+            let label = path.file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_else(|| path.to_str().unwrap_or("Unknown"));
+
+            // Create action for this recent file
+            let path_clone = path.clone();
+            let window = self.clone();
+            let action = gio::SimpleAction::new(&action_name, None);
+            action.connect_activate(move |_, _| {
+                if path_clone.exists() {
+                    window.open_file(&path_clone);
+                } else {
+                    // File no longer exists, could show notification
+                    log::warn!("Recent file no longer exists: {:?}", path_clone);
+                }
+            });
+            self.add_action(&action);
+
+            recent_menu.append(Some(label), Some(&format!("win.{}", action_name)));
+        }
+
+        // Add separator and clear option
+        let clear_section = gio::Menu::new();
+        clear_section.append(Some("Clear Recent Files"), Some("win.clear-recent-files"));
+        recent_menu.append_section(None, &clear_section);
+    }
+
+    fn clear_recent_files(&self) {
+        let mut recent = RecentFiles::load();
+        recent.clear();
+        if let Err(e) = recent.save() {
+            log::warn!("Failed to clear recent files: {}", e);
+        }
+        self.populate_recent_files_menu();
+    }
+
+    fn print_current_file(&self) {
+        let (text, title) = if let Some(tab_view) = self.imp().tab_view.borrow().as_ref() {
+            if let Some(editor) = tab_view.current_editor() {
+                let text = editor.text();
+                let title = tab_view.current_file_path()
+                    .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
+                    .unwrap_or_else(|| "Untitled".to_string());
+                (text, title)
+            } else {
+                return;
+            }
+        } else {
+            return;
+        };
+
+        let print_op = gtk4::PrintOperation::new();
+        print_op.set_job_name(&title);
+        print_op.set_n_pages(1);
+
+        let text_clone = text.clone();
+        let settings = Settings::load();
+
+        print_op.connect_begin_print(move |op, context| {
+            // Calculate number of pages based on text content
+            let height = context.height();
+            let line_height = settings.font_size as f64 * 1.5;
+            let lines_per_page = (height / line_height) as i32;
+            let total_lines = text_clone.lines().count() as i32;
+            let n_pages = ((total_lines as f64) / (lines_per_page as f64)).ceil() as i32;
+            op.set_n_pages(n_pages.max(1));
+        });
+
+        let text_for_draw = text.clone();
+        let settings_for_draw = Settings::load();
+
+        print_op.connect_draw_page(move |_, context, page_nr| {
+            let cairo_context = context.cairo_context();
+            let width = context.width();
+            let height = context.height();
+
+            // Set up font
+            cairo_context.select_font_face(
+                &settings_for_draw.font_family,
+                cairo::FontSlant::Normal,
+                cairo::FontWeight::Normal,
+            );
+            cairo_context.set_font_size(settings_for_draw.font_size as f64);
+            cairo_context.set_source_rgb(0.0, 0.0, 0.0);
+
+            let line_height = settings_for_draw.font_size as f64 * 1.5;
+            let lines_per_page = (height / line_height) as usize;
+            let start_line = page_nr as usize * lines_per_page;
+
+            let lines: Vec<&str> = text_for_draw.lines().collect();
+            let end_line = (start_line + lines_per_page).min(lines.len());
+
+            for (i, line_idx) in (start_line..end_line).enumerate() {
+                let y = (i as f64 + 1.0) * line_height;
+                let _ = cairo_context.move_to(0.0, y);
+
+                // Truncate long lines
+                let line = lines[line_idx];
+                let max_chars = (width / (settings_for_draw.font_size as f64 * 0.6)) as usize;
+                let display_line = if line.len() > max_chars {
+                    &line[..max_chars]
+                } else {
+                    line
+                };
+
+                let _ = cairo_context.show_text(display_line);
+            }
+        });
+
+        if let Err(e) = print_op.run(gtk4::PrintOperationAction::PrintDialog, Some(self)) {
+            log::error!("Print operation failed: {}", e);
         }
     }
 
@@ -711,6 +959,24 @@ impl MainWindow {
         }
     }
 
+    fn unsplit_view(&self) {
+        if let Some(tab_view) = self.imp().tab_view.borrow().as_ref() {
+            tab_view.unsplit();
+        }
+    }
+
+    fn focus_other_pane(&self) {
+        if let Some(tab_view) = self.imp().tab_view.borrow().as_ref() {
+            tab_view.focus_other_pane();
+        }
+    }
+
+    fn move_to_other_pane(&self) {
+        if let Some(tab_view) = self.imp().tab_view.borrow().as_ref() {
+            tab_view.move_tab_to_other_pane();
+        }
+    }
+
     fn next_tab(&self) {
         if let Some(tab_view) = self.imp().tab_view.borrow().as_ref() {
             tab_view.next_tab();
@@ -834,6 +1100,7 @@ mod imp {
         pub content_paned: RefCell<Option<gtk4::Paned>>,
         pub editor_terminal_paned: RefCell<Option<gtk4::Paned>>,
         pub auto_save_source_id: RefCell<Option<glib::SourceId>>,
+        pub recent_files_menu: RefCell<Option<gio::Menu>>,
     }
 
     #[glib::object_subclass]

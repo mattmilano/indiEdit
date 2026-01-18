@@ -58,6 +58,7 @@ impl IndiTextApp {
         self.set_accels_for_action("win.open-file", &["<Control>o"]);
         self.set_accels_for_action("win.save-file", &["<Control>s"]);
         self.set_accels_for_action("win.save-file-as", &["<Control><Shift>s"]);
+        self.set_accels_for_action("win.print", &["<Control>p"]);
         self.set_accels_for_action("win.close-tab", &["<Control>w"]);
         self.set_accels_for_action("win.find", &["<Control>f"]);
         self.set_accels_for_action("win.find-replace", &["<Control>h"]);
@@ -67,6 +68,9 @@ impl IndiTextApp {
         self.set_accels_for_action("win.toggle-terminal", &["F4"]);
         self.set_accels_for_action("win.split-horizontal", &["<Control><Alt>Right"]);
         self.set_accels_for_action("win.split-vertical", &["<Control><Alt>Down"]);
+        self.set_accels_for_action("win.unsplit", &["<Control><Alt>u"]);
+        self.set_accels_for_action("win.focus-other-pane", &["<Control><Alt>o"]);
+        self.set_accels_for_action("win.move-to-other-pane", &["<Control><Alt>m"]);
         self.set_accels_for_action("win.next-tab", &["<Control>Page_Down"]);
         self.set_accels_for_action("win.prev-tab", &["<Control>Page_Up"]);
         self.set_accels_for_action("win.undo", &["<Control>z"]);

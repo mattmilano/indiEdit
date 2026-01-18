@@ -89,6 +89,9 @@ impl EditorView {
             );
         }
 
+        // Enable implicit unfold on cursor movement for code folding
+        source_view.set_enable_snippets(true);
+
         scrolled.set_child(Some(&source_view));
 
         // Create horizontal box to hold editor and minimap
@@ -110,8 +113,126 @@ impl EditorView {
         self.imp().css_provider.replace(Some(css_provider));
         self.imp().text_buffer.replace(Some(TextBuffer::new()));
         self.imp().minimap.replace(Some(minimap));
+        self.imp().auto_close_brackets.set(settings.auto_close_brackets);
 
         self.connect_buffer_signals();
+        self.setup_auto_close_brackets(&source_view);
+    }
+
+    fn setup_auto_close_brackets(&self, source_view: &sourceview5::View) {
+        let view = self.clone();
+        let key_controller = gtk4::EventControllerKey::new();
+
+        key_controller.connect_key_pressed(move |_, key, _keycode, _state| {
+            if !view.imp().auto_close_brackets.get() {
+                return glib::Propagation::Proceed;
+            }
+
+            let keyval = key.to_unicode();
+            if let Some(ch) = keyval {
+                let close_char = match ch {
+                    '(' => Some(')'),
+                    '[' => Some(']'),
+                    '{' => Some('}'),
+                    '"' => Some('"'),
+                    '\'' => Some('\''),
+                    '`' => Some('`'),
+                    _ => None,
+                };
+
+                if let Some(closing) = close_char {
+                    // Check if we should skip over closing bracket
+                    if ch == ')' || ch == ']' || ch == '}' || ch == '"' || ch == '\'' || ch == '`' {
+                        if view.should_skip_closing_bracket(ch) {
+                            view.skip_closing_bracket();
+                            return glib::Propagation::Stop;
+                        }
+                    }
+
+                    // For quotes, only auto-close if not already in a quote
+                    if ch == '"' || ch == '\'' || ch == '`' {
+                        if view.is_inside_string(ch) {
+                            return glib::Propagation::Proceed;
+                        }
+                    }
+
+                    // Insert opening and closing bracket
+                    view.insert_bracket_pair(ch, closing);
+                    return glib::Propagation::Stop;
+                }
+
+                // Handle closing bracket skip-over
+                if ch == ')' || ch == ']' || ch == '}' {
+                    if view.should_skip_closing_bracket(ch) {
+                        view.skip_closing_bracket();
+                        return glib::Propagation::Stop;
+                    }
+                }
+            }
+
+            glib::Propagation::Proceed
+        });
+
+        source_view.add_controller(key_controller);
+    }
+
+    fn insert_bracket_pair(&self, open: char, close: char) {
+        if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
+            let buffer = source_view.buffer();
+            buffer.begin_user_action();
+
+            let mut insert_iter = buffer.iter_at_offset(buffer.cursor_position());
+            buffer.insert(&mut insert_iter, &format!("{}{}", open, close));
+
+            // Move cursor between the brackets
+            let cursor_pos = buffer.cursor_position();
+            let new_iter = buffer.iter_at_offset(cursor_pos - 1);
+            buffer.place_cursor(&new_iter);
+
+            buffer.end_user_action();
+        }
+    }
+
+    fn should_skip_closing_bracket(&self, ch: char) -> bool {
+        if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
+            let buffer = source_view.buffer();
+            let cursor_pos = buffer.cursor_position();
+            let iter = buffer.iter_at_offset(cursor_pos);
+
+            // Check if the character at cursor is the closing bracket
+            if let Some(next_char) = iter.char() {
+                return next_char == ch;
+            }
+        }
+        false
+    }
+
+    fn skip_closing_bracket(&self) {
+        if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
+            let buffer = source_view.buffer();
+            let cursor_pos = buffer.cursor_position();
+            let new_iter = buffer.iter_at_offset(cursor_pos + 1);
+            buffer.place_cursor(&new_iter);
+        }
+    }
+
+    fn is_inside_string(&self, quote_char: char) -> bool {
+        if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
+            let buffer = source_view.buffer();
+            let cursor_pos = buffer.cursor_position();
+
+            // Simple heuristic: count quotes before cursor on the same line
+            let start = buffer.iter_at_offset(cursor_pos);
+            let mut line_start = start.clone();
+            line_start.set_line_offset(0);
+
+            let text = buffer.text(&line_start, &start, false);
+            let quote_count = text.matches(quote_char).count();
+
+            // If odd number of quotes, we're inside a string
+            return quote_count % 2 == 1;
+        }
+        false
     }
 
     fn connect_buffer_signals(&self) {
@@ -727,6 +848,7 @@ mod imp {
     use super::*;
     use glib::subclass::prelude::*;
     use gtk4::subclass::prelude::*;
+    use std::cell::Cell;
     use std::path::PathBuf;
 
     pub struct EditorView {
@@ -740,6 +862,7 @@ mod imp {
         pub modified_callback: RefCell<Option<Box<dyn Fn(bool)>>>,
         pub cursor_callback: RefCell<Option<Box<dyn Fn(i32, i32)>>>,
         pub minimap: RefCell<Option<sourceview5::Map>>,
+        pub auto_close_brackets: Cell<bool>,
     }
 
     impl Default for EditorView {
@@ -755,6 +878,7 @@ mod imp {
                 modified_callback: RefCell::new(None),
                 cursor_callback: RefCell::new(None),
                 minimap: RefCell::new(None),
+                auto_close_brackets: Cell::new(true),
             }
         }
     }

@@ -318,6 +318,8 @@ impl TabView {
     pub fn split(&self, orientation: gtk4::Orientation) {
         if let Some(paned) = self.imp().main_paned.borrow().as_ref() {
             if self.imp().secondary_notebook.borrow().is_some() {
+                // If already split, just change orientation
+                paned.set_orientation(orientation);
                 return;
             }
 
@@ -325,8 +327,99 @@ impl TabView {
 
             let notebook = self.create_notebook();
             paned.set_end_child(Some(&notebook));
+            paned.set_position(paned.allocated_width() / 2);
 
             self.imp().secondary_notebook.replace(Some(notebook));
+        }
+    }
+
+    pub fn unsplit(&self) {
+        // Move all tabs from secondary to primary, then remove secondary
+        let secondary = self.imp().secondary_notebook.borrow_mut().take();
+        if let Some(secondary_notebook) = secondary {
+            let primary = self.imp().primary_notebook.borrow();
+            if let Some(primary_notebook) = primary.as_ref() {
+                // Move all tabs from secondary to primary
+                while secondary_notebook.n_pages() > 0 {
+                    if let Some(page) = secondary_notebook.nth_page(Some(0)) {
+                        let label = secondary_notebook.tab_label(&page);
+                        secondary_notebook.detach_tab(&page);
+                        primary_notebook.append_page(&page, label.as_ref());
+                    }
+                }
+            }
+            drop(primary);
+
+            // Remove secondary from paned
+            if let Some(paned) = self.imp().main_paned.borrow().as_ref() {
+                paned.set_end_child(None::<&gtk4::Widget>);
+            }
+        }
+    }
+
+    pub fn is_split(&self) -> bool {
+        self.imp().secondary_notebook.borrow().is_some()
+    }
+
+    pub fn focus_other_pane(&self) {
+        let secondary = self.imp().secondary_notebook.borrow();
+        if secondary.is_none() {
+            return;
+        }
+
+        let primary = self.imp().primary_notebook.borrow();
+        let primary_ref = primary.as_ref();
+        let secondary_ref = secondary.as_ref();
+
+        if let (Some(primary_nb), Some(secondary_nb)) = (primary_ref, secondary_ref) {
+            // Check which notebook currently has focus
+            let primary_has_focus = primary_nb.has_focus() ||
+                primary_nb.current_page()
+                    .and_then(|n| primary_nb.nth_page(Some(n)))
+                    .map(|page| page.has_focus() || page.is_ancestor(primary_nb))
+                    .unwrap_or(false);
+
+            if primary_has_focus {
+                // Focus the secondary pane
+                if let Some(page) = secondary_nb.current_page().and_then(|n| secondary_nb.nth_page(Some(n))) {
+                    page.grab_focus();
+                    if let Some(editor) = page.downcast_ref::<EditorView>() {
+                        self.update_active_editor(editor);
+                    }
+                }
+            } else {
+                // Focus the primary pane
+                if let Some(page) = primary_nb.current_page().and_then(|n| primary_nb.nth_page(Some(n))) {
+                    page.grab_focus();
+                    if let Some(editor) = page.downcast_ref::<EditorView>() {
+                        self.update_active_editor(editor);
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn move_tab_to_other_pane(&self) {
+        let secondary = self.imp().secondary_notebook.borrow();
+        if secondary.is_none() {
+            return;
+        }
+
+        let primary = self.imp().primary_notebook.borrow();
+        let primary_ref = primary.as_ref();
+        let secondary_ref = secondary.as_ref();
+
+        if let (Some(primary_nb), Some(secondary_nb)) = (primary_ref, secondary_ref) {
+            // Determine which notebook has the current tab
+            if let Some(page_num) = primary_nb.current_page() {
+                if let Some(page) = primary_nb.nth_page(Some(page_num)) {
+                    let label = primary_nb.tab_label(&page);
+                    primary_nb.detach_tab(&page);
+                    secondary_nb.append_page(&page, label.as_ref());
+                    secondary_nb.set_current_page(Some(secondary_nb.n_pages() - 1));
+                    page.grab_focus();
+                }
+            }
         }
     }
 
