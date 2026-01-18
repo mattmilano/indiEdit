@@ -571,6 +571,7 @@ impl MainWindow {
         drop_target_list.connect_drop(move |_, value, _, _| {
             if let Ok(file_list) = value.get::<gtk4::gdk::FileList>() {
                 let files = file_list.files();
+                let has_files = !files.is_empty();
                 for file in files {
                     if let Some(path) = file.path() {
                         if path.is_file() {
@@ -578,7 +579,7 @@ impl MainWindow {
                         }
                     }
                 }
-                return !files.is_empty();
+                return has_files;
             }
             false
         });
