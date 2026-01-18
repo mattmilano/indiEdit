@@ -2,7 +2,6 @@ use crate::app::IndiTextApp;
 use crate::config::{RecentFiles, Session, Settings};
 use crate::editor::EditorView;
 use crate::ui::{PreferencesDialog, SearchBar, SearchDialog, Sidebar, StatusBar, TabView, TerminalPanel};
-use cairo;
 use glib::subclass::prelude::ObjectSubclassIsExt;
 use gtk4::prelude::*;
 use gtk4::{gio, glib};
@@ -792,18 +791,20 @@ impl MainWindow {
         let settings_for_draw = Settings::load();
 
         print_op.connect_draw_page(move |_, context, page_nr| {
-            let cairo_context = context.cairo_context();
+            let cr = context.cairo_context();
             let width = context.width();
             let height = context.height();
 
-            // Set up font
-            cairo_context.select_font_face(
-                &settings_for_draw.font_family,
-                cairo::FontSlant::Normal,
-                cairo::FontWeight::Normal,
+            // Set up font using Pango for proper text rendering
+            let pango_context = context.create_pango_context();
+            let font_desc = pango::FontDescription::from_string(
+                &format!("{} {}", settings_for_draw.font_family, settings_for_draw.font_size)
             );
-            cairo_context.set_font_size(settings_for_draw.font_size as f64);
-            cairo_context.set_source_rgb(0.0, 0.0, 0.0);
+
+            let layout = pango::Layout::new(&pango_context);
+            layout.set_font_description(Some(&font_desc));
+
+            cr.set_source_rgb(0.0, 0.0, 0.0);
 
             let line_height = settings_for_draw.font_size as f64 * 1.5;
             let lines_per_page = (height / line_height) as usize;
@@ -814,7 +815,7 @@ impl MainWindow {
 
             for (i, line_idx) in (start_line..end_line).enumerate() {
                 let y = (i as f64 + 1.0) * line_height;
-                let _ = cairo_context.move_to(0.0, y);
+                cr.move_to(0.0, y);
 
                 // Truncate long lines
                 let line = lines[line_idx];
@@ -825,7 +826,8 @@ impl MainWindow {
                     line
                 };
 
-                let _ = cairo_context.show_text(display_line);
+                layout.set_text(display_line);
+                pangocairo::show_layout(&cr, &layout);
             }
         });
 

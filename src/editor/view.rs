@@ -129,7 +129,7 @@ impl EditorView {
             }
 
             let keyval = key.to_unicode();
-            if let Some(ch) = keyval {
+            if let Some(ch) = char::from_u32(keyval) {
                 let close_char = match ch {
                     '(' => Some(')'),
                     '[' => Some(']'),
