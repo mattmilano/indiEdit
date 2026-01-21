@@ -2,6 +2,7 @@ use crate::app::IndiTextApp;
 use crate::config::{RecentFiles, Session, Settings};
 use crate::editor::EditorView;
 use crate::ui::{PreferencesDialog, SearchBar, SearchDialog, Sidebar, StatusBar, TabView, TerminalPanel};
+use crate::utils::WidgetMarginExt;
 use glib::subclass::prelude::ObjectSubclassIsExt;
 use gtk4::prelude::*;
 use gtk4::{gio, glib};
@@ -906,22 +907,6 @@ impl MainWindow {
             }
             if let Some(d) = dialog_weak.upgrade() {
                 d.close();
-            }
-        });
-
-        // Double-click on file opens it
-        let window = self.clone();
-        let dialog_weak = dialog.downgrade();
-        file_chooser.connect_file_activated(move |chooser| {
-            if let Some(file) = chooser.file() {
-                if let Some(path) = file.path() {
-                    if path.is_file() {
-                        window.open_file(&path);
-                        if let Some(d) = dialog_weak.upgrade() {
-                            d.close();
-                        }
-                    }
-                }
             }
         });
 
