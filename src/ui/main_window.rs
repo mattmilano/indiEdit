@@ -851,6 +851,7 @@ impl MainWindow {
         );
 
         dialog.set_modal(true);
+        dialog.set_transient_for(Some(self));
         dialog.set_select_multiple(true);
 
         // Set initial folder
@@ -877,7 +878,7 @@ impl MainWindow {
             dialog.close();
         });
 
-        dialog.show();
+        dialog.present();
     }
 
     fn save_current_file(&self) {
@@ -904,6 +905,7 @@ impl MainWindow {
         );
 
         dialog.set_modal(true);
+        dialog.set_transient_for(Some(self));
 
         // Set initial folder
         if let Some(sidebar) = self.imp().sidebar.borrow().as_ref() {
@@ -928,7 +930,7 @@ impl MainWindow {
             dialog.close();
         });
 
-        dialog.show();
+        dialog.present();
     }
 
     fn close_current_tab(&self) {

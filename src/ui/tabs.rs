@@ -57,11 +57,16 @@ impl TabView {
     }
 
     fn create_tab_label(&self, title: &str, page: &gtk4::Widget) -> gtk4::Box {
-        let label_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
+        let label_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+        label_box.set_margin_start(4);
+        label_box.set_margin_end(4);
 
         let label = gtk4::Label::new(Some(title));
-        label.set_ellipsize(pango::EllipsizeMode::Middle);
-        label.set_max_width_chars(20);
+        label.set_ellipsize(pango::EllipsizeMode::End);
+        label.set_max_width_chars(25);
+        label.set_width_chars(8);  // Minimum width to ensure filename is visible
+        label.set_hexpand(false);
+        label.set_tooltip_text(Some(title));
 
         let close_btn = gtk4::Button::from_icon_name("window-close-symbolic");
         close_btn.add_css_class("flat");
@@ -216,6 +221,13 @@ impl TabView {
             .resizable(false)
             .default_width(400)
             .build();
+
+        // Try to set transient parent for proper centering
+        if let Some(root) = self.root() {
+            if let Some(window) = root.downcast_ref::<gtk4::Window>() {
+                dialog.set_transient_for(Some(window));
+            }
+        }
 
         let content = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
         content.set_margin_all(16);
@@ -463,6 +475,10 @@ impl TabView {
     }
 
     pub fn update_settings(&self, settings: &Settings) {
+        // Update stored settings so new tabs get the current settings
+        self.imp().settings.replace(settings.clone());
+
+        // Update all existing editors
         for editor in self.imp().editors.borrow().iter() {
             editor.update_settings(settings);
         }
