@@ -837,66 +837,92 @@ impl MainWindow {
     }
 
     fn show_open_dialog(&self) {
-        // Use FileChooserDialog instead of FileDialog to avoid xdg-desktop-portal issues
-        // that cause files to be greyed out on some systems
+        // Build a custom file dialog using FileChooserWidget to bypass xdg-desktop-portal
+        // which incorrectly shows "Open Folder" instead of "Open File"
+        let dialog = gtk4::Window::builder()
+            .title("Open File")
+            .modal(true)
+            .transient_for(self)
+            .default_width(800)
+            .default_height(600)
+            .build();
+
+        let vbox = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+        dialog.set_child(Some(&vbox));
+
         #[allow(deprecated)]
-        let dialog = gtk4::FileChooserDialog::new(
-            Some("Open File"),
-            Some(self),
-            gtk4::FileChooserAction::Open,
-            &[
-                ("Cancel", gtk4::ResponseType::Cancel),
-                ("Open", gtk4::ResponseType::Accept),
-            ],
-        );
-
-        dialog.set_modal(true);
-        dialog.set_transient_for(Some(self));
-        dialog.set_select_multiple(true);
-
-        // Add an "All Files" filter to ensure all files are shown and selectable
-        let all_filter = gtk4::FileFilter::new();
-        all_filter.set_name(Some("All Files"));
-        all_filter.add_pattern("*");
-        dialog.add_filter(&all_filter);
+        let file_chooser = gtk4::FileChooserWidget::new(gtk4::FileChooserAction::Open);
+        file_chooser.set_select_multiple(true);
+        file_chooser.set_vexpand(true);
 
         // Set initial folder
         if let Some(sidebar) = self.imp().sidebar.borrow().as_ref() {
             if let Some(dir) = sidebar.current_directory() {
-                let _ = dialog.set_current_folder(Some(&gio::File::for_path(&dir)));
+                let _ = file_chooser.set_current_folder(Some(&gio::File::for_path(&dir)));
             }
         } else if let Some(home) = dirs::home_dir() {
-            let _ = dialog.set_current_folder(Some(&gio::File::for_path(&home)));
+            let _ = file_chooser.set_current_folder(Some(&gio::File::for_path(&home)));
         }
 
-        let window = self.clone();
-        dialog.connect_response(move |dialog, response| {
-            if response == gtk4::ResponseType::Accept {
-                let mut opened_any = false;
+        vbox.append(&file_chooser);
 
-                // Try files() first for multiple selection
-                let files = dialog.files();
-                for i in 0..files.n_items() {
-                    if let Some(obj) = files.item(i) {
-                        if let Ok(file) = obj.downcast::<gio::File>() {
-                            if let Some(path) = file.path() {
+        // Button bar
+        let button_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        button_box.set_margin_all(8);
+        button_box.set_halign(gtk4::Align::End);
+
+        let cancel_btn = gtk4::Button::with_label("Cancel");
+        let open_btn = gtk4::Button::with_label("Open");
+        open_btn.add_css_class("suggested-action");
+
+        button_box.append(&cancel_btn);
+        button_box.append(&open_btn);
+        vbox.append(&button_box);
+
+        // Cancel button closes dialog
+        let dialog_weak = dialog.downgrade();
+        cancel_btn.connect_clicked(move |_| {
+            if let Some(d) = dialog_weak.upgrade() {
+                d.close();
+            }
+        });
+
+        // Open button opens selected files
+        let window = self.clone();
+        let dialog_weak = dialog.downgrade();
+        let file_chooser_clone = file_chooser.clone();
+        open_btn.connect_clicked(move |_| {
+            let files = file_chooser_clone.files();
+            for i in 0..files.n_items() {
+                if let Some(obj) = files.item(i) {
+                    if let Ok(file) = obj.downcast::<gio::File>() {
+                        if let Some(path) = file.path() {
+                            if path.is_file() {
                                 window.open_file(&path);
-                                opened_any = true;
                             }
                         }
                     }
                 }
+            }
+            if let Some(d) = dialog_weak.upgrade() {
+                d.close();
+            }
+        });
 
-                // Fallback to file() for single selection if files() didn't work
-                if !opened_any {
-                    if let Some(file) = dialog.file() {
-                        if let Some(path) = file.path() {
-                            window.open_file(&path);
+        // Double-click on file opens it
+        let window = self.clone();
+        let dialog_weak = dialog.downgrade();
+        file_chooser.connect_file_activated(move |chooser| {
+            if let Some(file) = chooser.file() {
+                if let Some(path) = file.path() {
+                    if path.is_file() {
+                        window.open_file(&path);
+                        if let Some(d) = dialog_weak.upgrade() {
+                            d.close();
                         }
                     }
                 }
             }
-            dialog.close();
         });
 
         dialog.present();
@@ -913,42 +939,80 @@ impl MainWindow {
     }
 
     fn show_save_as_dialog(&self) {
-        // Use FileChooserDialog instead of FileDialog to avoid xdg-desktop-portal issues
-        #[allow(deprecated)]
-        let dialog = gtk4::FileChooserDialog::new(
-            Some("Save As"),
-            Some(self),
-            gtk4::FileChooserAction::Save,
-            &[
-                ("Cancel", gtk4::ResponseType::Cancel),
-                ("Save", gtk4::ResponseType::Accept),
-            ],
-        );
+        // Build a custom save dialog using FileChooserWidget to bypass xdg-desktop-portal
+        let dialog = gtk4::Window::builder()
+            .title("Save As")
+            .modal(true)
+            .transient_for(self)
+            .default_width(800)
+            .default_height(600)
+            .build();
 
-        dialog.set_modal(true);
-        dialog.set_transient_for(Some(self));
+        let vbox = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+        dialog.set_child(Some(&vbox));
+
+        #[allow(deprecated)]
+        let file_chooser = gtk4::FileChooserWidget::new(gtk4::FileChooserAction::Save);
+        file_chooser.set_vexpand(true);
 
         // Set initial folder
         if let Some(sidebar) = self.imp().sidebar.borrow().as_ref() {
             if let Some(dir) = sidebar.current_directory() {
-                let _ = dialog.set_current_folder(Some(&gio::File::for_path(&dir)));
+                let _ = file_chooser.set_current_folder(Some(&gio::File::for_path(&dir)));
             }
         } else if let Some(home) = dirs::home_dir() {
-            let _ = dialog.set_current_folder(Some(&gio::File::for_path(&home)));
+            let _ = file_chooser.set_current_folder(Some(&gio::File::for_path(&home)));
         }
 
+        // Set suggested filename from current tab
+        if let Some(tab_view) = self.imp().tab_view.borrow().as_ref() {
+            if let Some(path) = tab_view.current_file_path() {
+                if let Some(name) = path.file_name() {
+                    file_chooser.set_current_name(name.to_string_lossy().as_ref());
+                }
+            } else {
+                file_chooser.set_current_name("untitled.txt");
+            }
+        }
+
+        vbox.append(&file_chooser);
+
+        // Button bar
+        let button_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        button_box.set_margin_all(8);
+        button_box.set_halign(gtk4::Align::End);
+
+        let cancel_btn = gtk4::Button::with_label("Cancel");
+        let save_btn = gtk4::Button::with_label("Save");
+        save_btn.add_css_class("suggested-action");
+
+        button_box.append(&cancel_btn);
+        button_box.append(&save_btn);
+        vbox.append(&button_box);
+
+        // Cancel button closes dialog
+        let dialog_weak = dialog.downgrade();
+        cancel_btn.connect_clicked(move |_| {
+            if let Some(d) = dialog_weak.upgrade() {
+                d.close();
+            }
+        });
+
+        // Save button saves file
         let window = self.clone();
-        dialog.connect_response(move |dialog, response| {
-            if response == gtk4::ResponseType::Accept {
-                if let Some(file) = dialog.file() {
-                    if let Some(path) = file.path() {
-                        if let Some(tab_view) = window.imp().tab_view.borrow().as_ref() {
-                            tab_view.save_file_as(&path);
-                        }
+        let dialog_weak = dialog.downgrade();
+        let file_chooser_clone = file_chooser.clone();
+        save_btn.connect_clicked(move |_| {
+            if let Some(file) = file_chooser_clone.file() {
+                if let Some(path) = file.path() {
+                    if let Some(tab_view) = window.imp().tab_view.borrow().as_ref() {
+                        tab_view.save_file_as(&path);
                     }
                 }
             }
-            dialog.close();
+            if let Some(d) = dialog_weak.upgrade() {
+                d.close();
+            }
         });
 
         dialog.present();
