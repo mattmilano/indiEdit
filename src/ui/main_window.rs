@@ -915,6 +915,14 @@ impl MainWindow {
         dialog.connect_response(move |dialog, response| {
             if response == gtk4::ResponseType::Accept {
                 if let Some(file) = dialog.file() {
+                    if let Some(path) = file.path() {
+                        if let Some(tab_view) = window.imp().tab_view.borrow().as_ref() {
+                            tab_view.save_file_as(&path);
+                        }
+                    }
+                }
+            }
+            dialog.close();
         });
 
         dialog.show();
