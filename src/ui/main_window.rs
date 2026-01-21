@@ -827,7 +827,7 @@ impl MainWindow {
                 };
 
                 layout.set_text(display_line);
-                pangocairo::show_layout(&cr, &layout);
+                pangocairo::functions::show_layout(&cr, &layout);
             }
         });
 

@@ -128,8 +128,7 @@ impl EditorView {
                 return glib::Propagation::Proceed;
             }
 
-            let keyval = key.to_unicode();
-            if let Some(ch) = char::from_u32(keyval) {
+            if let Some(ch) = key.to_unicode() {
                 let close_char = match ch {
                     '(' => Some(')'),
                     '[' => Some(']'),
@@ -200,8 +199,9 @@ impl EditorView {
             let iter = buffer.iter_at_offset(cursor_pos);
 
             // Check if the character at cursor is the closing bracket
-            if let Some(next_char) = iter.char() {
-                return next_char == ch;
+            let next_char = iter.char();
+            if next_char != '\0' && next_char == ch {
+                return true;
             }
         }
         false
@@ -327,6 +327,15 @@ impl EditorView {
             .as_ref()
             .map(|v| v.buffer().is_modified())
             .unwrap_or(false)
+    }
+
+    pub fn text(&self) -> String {
+        if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
+            let buffer = source_view.buffer();
+            buffer.text(&buffer.start_iter(), &buffer.end_iter(), true).to_string()
+        } else {
+            String::new()
+        }
     }
 
     pub fn cursor_position(&self) -> (i32, i32) {

@@ -111,27 +111,38 @@ impl PreferencesDialog {
         });
 
         let scheme_row = Self::create_row("Color Scheme:");
-        let schemes = ["classic", "cobalt", "kate", "oblivion",
-                       "solarized-dark", "solarized-light", "tango"];
+        let schemes = ["Adwaita", "Adwaita-dark", "classic", "cobalt", "kate",
+                       "oblivion", "solarized-dark", "solarized-light", "tango"];
         let scheme_list = gtk4::StringList::new(&schemes);
         let scheme_dropdown = gtk4::DropDown::new(Some(scheme_list), gtk4::Expression::NONE);
 
+        let mut found_scheme = false;
         for (i, scheme) in schemes.iter().enumerate() {
             if *scheme == s.color_scheme {
                 scheme_dropdown.set_selected(i as u32);
+                found_scheme = true;
                 break;
             }
+        }
+        // Default to Adwaita-dark if current scheme not found
+        if !found_scheme {
+            scheme_dropdown.set_selected(1); // Adwaita-dark
         }
         scheme_row.append(&scheme_dropdown);
         content.append(&scheme_row);
 
+        // Only update settings when user explicitly changes the selection
         let settings_clone = settings.clone();
         scheme_dropdown.connect_selected_notify(move |dropdown| {
             let idx = dropdown.selected() as usize;
+            // Avoid saving on initial load by checking if selection actually changed
             if idx < schemes.len() {
                 let mut s = settings_clone.borrow_mut();
-                s.color_scheme = schemes[idx].to_string();
-                let _ = s.save();
+                let new_scheme = schemes[idx].to_string();
+                if s.color_scheme != new_scheme {
+                    s.color_scheme = new_scheme;
+                    let _ = s.save();
+                }
             }
         });
 
