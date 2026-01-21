@@ -837,41 +837,44 @@ impl MainWindow {
     }
 
     fn show_open_dialog(&self) {
-        // Get initial folder from sidebar or home directory
-        let initial_folder = if let Some(sidebar) = self.imp().sidebar.borrow().as_ref() {
+        // Use FileChooserDialog instead of FileDialog to avoid xdg-desktop-portal issues
+        // that cause files to be greyed out on some systems
+        #[allow(deprecated)]
+        let dialog = gtk4::FileChooserDialog::new(
+            Some("Open File"),
+            Some(self),
+            gtk4::FileChooserAction::Open,
+            &[
+                ("Cancel", gtk4::ResponseType::Cancel),
+                ("Open", gtk4::ResponseType::Accept),
+            ],
+        );
+
+        dialog.set_modal(true);
+        dialog.set_select_multiple(true);
+
+        // Set initial folder
+        if let Some(sidebar) = self.imp().sidebar.borrow().as_ref() {
             if let Some(dir) = sidebar.current_directory() {
-                Some(gio::File::for_path(&dir))
-            } else {
-                dirs::home_dir().map(|p| gio::File::for_path(&p))
+                let _ = dialog.set_current_folder(Some(&gio::File::for_path(&dir)));
             }
-        } else {
-            dirs::home_dir().map(|p| gio::File::for_path(&p))
-        };
-
-        // Note: FileDialog filters are intentionally omitted as they cause issues
-        // with xdg-desktop-portal on some systems, preventing file selection entirely.
-        let mut builder = gtk4::FileDialog::builder()
-            .title("Open File")
-            .modal(true);
-
-        if let Some(folder) = initial_folder {
-            builder = builder.initial_folder(&folder);
+        } else if let Some(home) = dirs::home_dir() {
+            let _ = dialog.set_current_folder(Some(&gio::File::for_path(&home)));
         }
 
-        let dialog = builder.build();
-
         let window = self.clone();
-        dialog.open_multiple(Some(&self.clone()), gio::Cancellable::NONE, move |result| {
-            if let Ok(files) = result {
-                for i in 0..files.n_items() {
-                    if let Some(file) = files.item(i).and_downcast::<gio::File>() {
-                        if let Some(path) = file.path() {
-                            window.open_file(&path);
-                        }
+        dialog.connect_response(move |dialog, response| {
+            if response == gtk4::ResponseType::Accept {
+                for file in dialog.files().iter::<gio::File>().flatten() {
+                    if let Some(path) = file.path() {
+                        window.open_file(&path);
                     }
                 }
             }
+            dialog.close();
         });
+
+        dialog.show();
     }
 
     fn save_current_file(&self) {
@@ -885,36 +888,36 @@ impl MainWindow {
     }
 
     fn show_save_as_dialog(&self) {
-        let initial_folder = if let Some(sidebar) = self.imp().sidebar.borrow().as_ref() {
+        // Use FileChooserDialog instead of FileDialog to avoid xdg-desktop-portal issues
+        #[allow(deprecated)]
+        let dialog = gtk4::FileChooserDialog::new(
+            Some("Save As"),
+            Some(self),
+            gtk4::FileChooserAction::Save,
+            &[
+                ("Cancel", gtk4::ResponseType::Cancel),
+                ("Save", gtk4::ResponseType::Accept),
+            ],
+        );
+
+        dialog.set_modal(true);
+
+        // Set initial folder
+        if let Some(sidebar) = self.imp().sidebar.borrow().as_ref() {
             if let Some(dir) = sidebar.current_directory() {
-                Some(gio::File::for_path(&dir))
-            } else {
-                dirs::home_dir().map(|p| gio::File::for_path(&p))
+                let _ = dialog.set_current_folder(Some(&gio::File::for_path(&dir)));
             }
-        } else {
-            dirs::home_dir().map(|p| gio::File::for_path(&p))
-        };
-
-        let mut builder = gtk4::FileDialog::builder()
-            .title("Save As")
-            .modal(true);
-
-        if let Some(folder) = initial_folder {
-            builder = builder.initial_folder(&folder);
+        } else if let Some(home) = dirs::home_dir() {
+            let _ = dialog.set_current_folder(Some(&gio::File::for_path(&home)));
         }
 
-        let dialog = builder.build();
-
         let window = self.clone();
-        dialog.save(Some(&self.clone()), gio::Cancellable::NONE, move |result| {
-            if let Ok(file) = result {
-                if let Some(path) = file.path() {
-                    if let Some(tab_view) = window.imp().tab_view.borrow().as_ref() {
-                        tab_view.save_file_as(&path);
-                    }
-                }
-            }
+        dialog.connect_response(move |dialog, response| {
+            if response == gtk4::ResponseType::Accept {
+                if let Some(file) = dialog.file() {
         });
+
+        dialog.show();
     }
 
     fn close_current_tab(&self) {

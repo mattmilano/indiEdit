@@ -67,14 +67,14 @@ impl PreferencesDialog {
         Self { window }
     }
 
-    fn build_editor_page(notebook: &gtk4::Notebook, settings: &Rc<RefCell<Settings>>, _main_window: &Rc<MainWindow>) {
+    fn build_editor_page(notebook: &gtk4::Notebook, settings: &Rc<RefCell<Settings>>, main_window: &Rc<MainWindow>) {
         let scrolled = gtk4::ScrolledWindow::new();
         scrolled.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
 
         let page = gtk4::Box::new(gtk4::Orientation::Vertical, 16);
         page.set_margin_all(16);
 
-        Self::build_appearance_section(&page, settings);
+        Self::build_appearance_section(&page, settings, main_window);
         Self::build_indentation_section(&page, settings);
         Self::build_text_section(&page, settings);
 
@@ -84,7 +84,7 @@ impl PreferencesDialog {
         notebook.append_page(&scrolled, Some(&label));
     }
 
-    fn build_appearance_section(page: &gtk4::Box, settings: &Rc<RefCell<Settings>>) {
+    fn build_appearance_section(page: &gtk4::Box, settings: &Rc<RefCell<Settings>>, main_window: &Rc<MainWindow>) {
         let frame = gtk4::Frame::new(Some("Appearance"));
         let content = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
         content.set_margin_all(12);
@@ -99,6 +99,7 @@ impl PreferencesDialog {
         content.append(&font_row);
 
         let settings_clone = settings.clone();
+        let main_window_clone = main_window.clone();
         font_btn.connect_font_desc_notify(move |btn| {
             if let Some(desc) = btn.font_desc() {
                 let mut s = settings_clone.borrow_mut();
@@ -107,6 +108,8 @@ impl PreferencesDialog {
                 }
                 s.font_size = (desc.size() / pango::SCALE) as u32;
                 let _ = s.save();
+                // Apply font change immediately
+                main_window_clone.apply_settings(&s);
             }
         });
 
@@ -131,17 +134,19 @@ impl PreferencesDialog {
         scheme_row.append(&scheme_dropdown);
         content.append(&scheme_row);
 
-        // Only update settings when user explicitly changes the selection
+        // Apply theme changes immediately
         let settings_clone = settings.clone();
+        let main_window_clone = main_window.clone();
         scheme_dropdown.connect_selected_notify(move |dropdown| {
             let idx = dropdown.selected() as usize;
-            // Avoid saving on initial load by checking if selection actually changed
             if idx < schemes.len() {
                 let mut s = settings_clone.borrow_mut();
                 let new_scheme = schemes[idx].to_string();
                 if s.color_scheme != new_scheme {
                     s.color_scheme = new_scheme;
                     let _ = s.save();
+                    // Apply theme change immediately
+                    main_window_clone.apply_settings(&s);
                 }
             }
         });
