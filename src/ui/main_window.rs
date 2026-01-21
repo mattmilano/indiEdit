@@ -854,6 +854,12 @@ impl MainWindow {
         dialog.set_transient_for(Some(self));
         dialog.set_select_multiple(true);
 
+        // Add an "All Files" filter to ensure all files are shown and selectable
+        let all_filter = gtk4::FileFilter::new();
+        all_filter.set_name(Some("All Files"));
+        all_filter.add_pattern("*");
+        dialog.add_filter(&all_filter);
+
         // Set initial folder
         if let Some(sidebar) = self.imp().sidebar.borrow().as_ref() {
             if let Some(dir) = sidebar.current_directory() {
@@ -866,9 +872,24 @@ impl MainWindow {
         let window = self.clone();
         dialog.connect_response(move |dialog, response| {
             if response == gtk4::ResponseType::Accept {
+                let mut opened_any = false;
+
+                // Try files() first for multiple selection
                 let files = dialog.files();
                 for i in 0..files.n_items() {
-                    if let Some(file) = files.item(i).and_then(|obj| obj.downcast::<gio::File>().ok()) {
+                    if let Some(obj) = files.item(i) {
+                        if let Ok(file) = obj.downcast::<gio::File>() {
+                            if let Some(path) = file.path() {
+                                window.open_file(&path);
+                                opened_any = true;
+                            }
+                        }
+                    }
+                }
+
+                // Fallback to file() for single selection if files() didn't work
+                if !opened_any {
+                    if let Some(file) = dialog.file() {
                         if let Some(path) = file.path() {
                             window.open_file(&path);
                         }
