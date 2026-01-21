@@ -865,9 +865,12 @@ impl MainWindow {
         let window = self.clone();
         dialog.connect_response(move |dialog, response| {
             if response == gtk4::ResponseType::Accept {
-                for file in dialog.files().iter::<gio::File>().flatten() {
-                    if let Some(path) = file.path() {
-                        window.open_file(&path);
+                let files = dialog.files();
+                for i in 0..files.n_items() {
+                    if let Some(file) = files.item(i).and_then(|obj| obj.downcast::<gio::File>().ok()) {
+                        if let Some(path) = file.path() {
+                            window.open_file(&path);
+                        }
                     }
                 }
             }
