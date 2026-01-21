@@ -114,22 +114,43 @@ impl PreferencesDialog {
         });
 
         let scheme_row = Self::create_row("Color Scheme:");
-        let schemes = ["Adwaita", "Adwaita-dark", "classic", "cobalt", "kate",
-                       "oblivion", "solarized-dark", "solarized-light", "tango"];
-        let scheme_list = gtk4::StringList::new(&schemes);
+        // Display names with light/dark indicators, and corresponding scheme IDs
+        let scheme_display_names = [
+            "Adwaita (Light)",
+            "Adwaita Dark",
+            "Cobalt (Dark)",
+            "Kate (Light)",
+            "Oblivion (Dark)",
+            "Solarized Dark",
+            "Solarized Light",
+            "Classic (Light)",
+            "Tango (Light)",
+        ];
+        let scheme_ids = [
+            "Adwaita",
+            "Adwaita-dark",
+            "cobalt",
+            "kate",
+            "oblivion",
+            "solarized-dark",
+            "solarized-light",
+            "classic",
+            "tango",
+        ];
+        let scheme_list = gtk4::StringList::new(&scheme_display_names);
         let scheme_dropdown = gtk4::DropDown::new(Some(scheme_list), gtk4::Expression::NONE);
 
         let mut found_scheme = false;
-        for (i, scheme) in schemes.iter().enumerate() {
-            if *scheme == s.color_scheme {
+        for (i, scheme_id) in scheme_ids.iter().enumerate() {
+            if *scheme_id == s.color_scheme {
                 scheme_dropdown.set_selected(i as u32);
                 found_scheme = true;
                 break;
             }
         }
-        // Default to Adwaita-dark if current scheme not found
+        // Default to Adwaita Dark if current scheme not found
         if !found_scheme {
-            scheme_dropdown.set_selected(1); // Adwaita-dark
+            scheme_dropdown.set_selected(1); // Adwaita Dark
         }
         scheme_row.append(&scheme_dropdown);
         content.append(&scheme_row);
@@ -139,9 +160,9 @@ impl PreferencesDialog {
         let main_window_clone = main_window.clone();
         scheme_dropdown.connect_selected_notify(move |dropdown| {
             let idx = dropdown.selected() as usize;
-            if idx < schemes.len() {
+            if idx < scheme_ids.len() {
                 let mut s = settings_clone.borrow_mut();
-                let new_scheme = schemes[idx].to_string();
+                let new_scheme = scheme_ids[idx].to_string();
                 if s.color_scheme != new_scheme {
                     s.color_scheme = new_scheme;
                     let _ = s.save();
