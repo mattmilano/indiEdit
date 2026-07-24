@@ -231,6 +231,8 @@ impl MainWindow {
         let lines_menu = gio::Menu::new();
         lines_menu.append(Some("Sort Lines"), Some("win.text-sort"));
         lines_menu.append(Some("Sort Lines (Descending)"), Some("win.text-sort-desc"));
+        lines_menu.append(Some("Sort Lines..."), Some("win.text-sort-dialog"));
+        lines_menu.append(Some("Process Lines..."), Some("win.text-process-lines"));
         lines_menu.append(Some("Remove Duplicate Lines"), Some("win.text-dedup"));
         lines_menu.append(Some("Reverse Lines"), Some("win.text-reverse"));
         lines_menu.append(Some("Add Line Numbers"), Some("win.text-add-line-numbers"));
@@ -251,6 +253,11 @@ impl MainWindow {
         quotes_menu.append(Some("Straighten Quotes"), Some("win.text-straighten-quotes"));
         quotes_menu.append(Some("Educate Quotes"), Some("win.text-educate-quotes"));
         text_menu.append_submenu(Some("Quotes"), &quotes_menu);
+
+        let text_tools_section = gio::Menu::new();
+        text_tools_section.append(Some("Columns..."), Some("win.text-columns"));
+        text_tools_section.append(Some("Text Factory..."), Some("win.text-factory"));
+        text_menu.append_section(None, &text_tools_section);
 
         menu.append_submenu(Some("Text"), &text_menu);
 
@@ -593,6 +600,19 @@ impl MainWindow {
             .activate(|win: &Self, _, _| win.editor_action(|e| e.apply_transform(false, tx::educate_quotes)))
             .build();
 
+        let action_text_sort_dialog = gio::ActionEntry::builder("text-sort-dialog")
+            .activate(|win: &Self, _, _| win.show_sort_dialog())
+            .build();
+        let action_text_process_lines = gio::ActionEntry::builder("text-process-lines")
+            .activate(|win: &Self, _, _| win.show_process_lines_dialog())
+            .build();
+        let action_text_columns = gio::ActionEntry::builder("text-columns")
+            .activate(|win: &Self, _, _| win.show_columns_dialog())
+            .build();
+        let action_text_factory = gio::ActionEntry::builder("text-factory")
+            .activate(|win: &Self, _, _| win.show_text_factory_dialog())
+            .build();
+
         self.add_action_entries([
             action_new,
             action_open,
@@ -650,6 +670,10 @@ impl MainWindow {
             action_text_zap_gremlins,
             action_text_straighten_quotes,
             action_text_educate_quotes,
+            action_text_sort_dialog,
+            action_text_process_lines,
+            action_text_columns,
+            action_text_factory,
         ]);
     }
 
@@ -1229,6 +1253,544 @@ impl MainWindow {
         prefix_entry.connect_activate(move |_| apply_btn_c.emit_clicked());
         let apply_btn_c = apply_btn.clone();
         suffix_entry.connect_activate(move |_| apply_btn_c.emit_clicked());
+
+        dialog.present();
+    }
+
+    /// Show a simple informational / error message.
+    fn show_message(&self, title: &str, message: &str) {
+        let dialog = gtk4::AlertDialog::builder()
+            .modal(true)
+            .message(title)
+            .detail(message)
+            .build();
+        dialog.show(Some(self));
+    }
+
+    fn factories_dir() -> PathBuf {
+        Settings::config_dir().join("factories")
+    }
+
+    fn list_factory_names() -> Vec<String> {
+        let mut names = Vec::new();
+        if let Ok(entries) = std::fs::read_dir(Self::factories_dir()) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|s| s.to_str()) == Some("json") {
+                    if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                        names.push(stem.to_string());
+                    }
+                }
+            }
+        }
+        names.sort();
+        names
+    }
+
+    fn show_sort_dialog(&self) {
+        use crate::editor::transforms as tx;
+        let dialog = gtk4::Window::builder()
+            .title("Sort Lines")
+            .modal(true)
+            .transient_for(self)
+            .default_width(320)
+            .build();
+        let vbox = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+        vbox.set_margin_all(12);
+        dialog.set_child(Some(&vbox));
+
+        let descending = gtk4::CheckButton::with_label("Descending");
+        let case_insensitive = gtk4::CheckButton::with_label("Case-insensitive");
+        let remove_dupes = gtk4::CheckButton::with_label("Remove duplicate lines");
+        vbox.append(&descending);
+        vbox.append(&case_insensitive);
+        vbox.append(&remove_dupes);
+
+        let button_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        button_box.set_halign(gtk4::Align::End);
+        button_box.set_margin_top(12);
+        let cancel_btn = gtk4::Button::with_label("Cancel");
+        let sort_btn = gtk4::Button::with_label("Sort");
+        sort_btn.add_css_class("suggested-action");
+        button_box.append(&cancel_btn);
+        button_box.append(&sort_btn);
+        vbox.append(&button_box);
+
+        let dialog_weak = dialog.downgrade();
+        cancel_btn.connect_clicked(move |_| {
+            if let Some(d) = dialog_weak.upgrade() {
+                d.close();
+            }
+        });
+
+        let window = self.clone();
+        let dialog_weak = dialog.downgrade();
+        sort_btn.connect_clicked(move |_| {
+            let desc = descending.is_active();
+            let ci = case_insensitive.is_active();
+            let dedup = remove_dupes.is_active();
+            let editor = {
+                let tv = window.imp().tab_view.borrow();
+                tv.as_ref().and_then(|t| t.current_editor())
+            };
+            if let Some(e) = editor {
+                e.apply_transform(true, move |t| tx::sort_lines(t, desc, ci, dedup));
+            }
+            if let Some(d) = dialog_weak.upgrade() {
+                d.close();
+            }
+        });
+
+        dialog.present();
+    }
+
+    fn show_process_lines_dialog(&self) {
+        use crate::editor::transforms as tx;
+        let dialog = gtk4::Window::builder()
+            .title("Process Lines Containing")
+            .modal(true)
+            .transient_for(self)
+            .default_width(430)
+            .build();
+        let vbox = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+        vbox.set_margin_all(12);
+        dialog.set_child(Some(&vbox));
+
+        let pattern_label = gtk4::Label::new(Some("Pattern:"));
+        pattern_label.set_halign(gtk4::Align::Start);
+        let pattern_entry = gtk4::Entry::new();
+        pattern_entry.set_hexpand(true);
+        vbox.append(&pattern_label);
+        vbox.append(&pattern_entry);
+
+        let regex_check = gtk4::CheckButton::with_label("Regular expression");
+        let case_check = gtk4::CheckButton::with_label("Case-insensitive");
+        vbox.append(&regex_check);
+        vbox.append(&case_check);
+
+        let action_label = gtk4::Label::new(Some("Action:"));
+        action_label.set_halign(gtk4::Align::Start);
+        action_label.set_margin_top(6);
+        let action_dropdown = gtk4::DropDown::from_strings(&[
+            "Remove matching lines",
+            "Keep only matching lines",
+            "Copy matching lines to a new document",
+        ]);
+        vbox.append(&action_label);
+        vbox.append(&action_dropdown);
+
+        let button_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        button_box.set_halign(gtk4::Align::End);
+        button_box.set_margin_top(12);
+        let cancel_btn = gtk4::Button::with_label("Cancel");
+        let apply_btn = gtk4::Button::with_label("Apply");
+        apply_btn.add_css_class("suggested-action");
+        button_box.append(&cancel_btn);
+        button_box.append(&apply_btn);
+        vbox.append(&button_box);
+
+        let dialog_weak = dialog.downgrade();
+        cancel_btn.connect_clicked(move |_| {
+            if let Some(d) = dialog_weak.upgrade() {
+                d.close();
+            }
+        });
+
+        let window = self.clone();
+        let dialog_weak = dialog.downgrade();
+        apply_btn.connect_clicked(move |_| {
+            let pattern = pattern_entry.text().to_string();
+            if pattern.is_empty() {
+                return;
+            }
+            let is_regex = regex_check.is_active();
+            let ci = case_check.is_active();
+            let action = action_dropdown.selected();
+
+            let editor = {
+                let tv = window.imp().tab_view.borrow();
+                tv.as_ref().and_then(|t| t.current_editor())
+            };
+            let editor = match editor {
+                Some(e) => e,
+                None => return,
+            };
+
+            match action {
+                0 | 1 => {
+                    let keep = action == 1;
+                    let pat = pattern.clone();
+                    let res = editor.try_apply_transform(true, move |t| {
+                        tx::filter_lines(t, &pat, is_regex, ci, keep)
+                    });
+                    if let Err(e) = res {
+                        window.show_message("Invalid pattern", &e);
+                        return;
+                    }
+                }
+                _ => match tx::extract_matching_lines(&editor.target_text(), &pattern, is_regex, ci) {
+                    Ok(extracted) => {
+                        if let Some(tv) = window.imp().tab_view.borrow().as_ref() {
+                            tv.add_new_file();
+                            if let Some(new_editor) = tv.current_editor() {
+                                new_editor.set_text(&extracted);
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        window.show_message("Invalid pattern", &e);
+                        return;
+                    }
+                },
+            }
+            if let Some(d) = dialog_weak.upgrade() {
+                d.close();
+            }
+        });
+
+        dialog.present();
+    }
+
+    fn show_columns_dialog(&self) {
+        use crate::editor::transforms as tx;
+        let dialog = gtk4::Window::builder()
+            .title("Columns")
+            .modal(true)
+            .transient_for(self)
+            .default_width(360)
+            .build();
+        let vbox = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+        vbox.set_margin_all(12);
+        dialog.set_child(Some(&vbox));
+
+        let delim_label = gtk4::Label::new(Some("Delimiter:"));
+        delim_label.set_halign(gtk4::Align::Start);
+        let delim_dropdown = gtk4::DropDown::from_strings(&["Comma", "Tab", "Semicolon", "Pipe", "Space"]);
+        vbox.append(&delim_label);
+        vbox.append(&delim_dropdown);
+
+        let col_label = gtk4::Label::new(Some("Column number (1-based):"));
+        col_label.set_halign(gtk4::Align::Start);
+        col_label.set_margin_top(6);
+        let col_entry = gtk4::Entry::new();
+        col_entry.set_text("1");
+        vbox.append(&col_label);
+        vbox.append(&col_entry);
+
+        let action_label = gtk4::Label::new(Some("Action:"));
+        action_label.set_halign(gtk4::Align::Start);
+        action_label.set_margin_top(6);
+        let action_dropdown = gtk4::DropDown::from_strings(&[
+            "Copy column to clipboard",
+            "Cut column (copy and remove)",
+            "Delete column",
+        ]);
+        vbox.append(&action_label);
+        vbox.append(&action_dropdown);
+
+        let button_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        button_box.set_halign(gtk4::Align::End);
+        button_box.set_margin_top(12);
+        let cancel_btn = gtk4::Button::with_label("Cancel");
+        let apply_btn = gtk4::Button::with_label("Apply");
+        apply_btn.add_css_class("suggested-action");
+        button_box.append(&cancel_btn);
+        button_box.append(&apply_btn);
+        vbox.append(&button_box);
+
+        let dialog_weak = dialog.downgrade();
+        cancel_btn.connect_clicked(move |_| {
+            if let Some(d) = dialog_weak.upgrade() {
+                d.close();
+            }
+        });
+
+        let window = self.clone();
+        let dialog_weak = dialog.downgrade();
+        apply_btn.connect_clicked(move |_| {
+            let delim = match delim_dropdown.selected() {
+                1 => '\t',
+                2 => ';',
+                3 => '|',
+                4 => ' ',
+                _ => ',',
+            };
+            let col_num: usize = col_entry.text().trim().parse().unwrap_or(1);
+            let index = col_num.saturating_sub(1);
+            let action = action_dropdown.selected();
+
+            let editor = {
+                let tv = window.imp().tab_view.borrow();
+                tv.as_ref().and_then(|t| t.current_editor())
+            };
+            let editor = match editor {
+                Some(e) => e,
+                None => return,
+            };
+
+            if action == 0 || action == 1 {
+                let col = tx::extract_column(&editor.target_text(), delim, index);
+                window.clipboard().set_text(&col);
+            }
+            if action == 1 || action == 2 {
+                editor.apply_transform(true, move |t| tx::remove_column(t, delim, index));
+            }
+            if let Some(d) = dialog_weak.upgrade() {
+                d.close();
+            }
+        });
+
+        dialog.present();
+    }
+
+    fn show_text_factory_dialog(&self) {
+        use crate::editor::transforms as tx;
+        use std::rc::Rc;
+
+        let steps: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+
+        let dialog = gtk4::Window::builder()
+            .title("Text Factory")
+            .modal(true)
+            .transient_for(self)
+            .default_width(470)
+            .default_height(430)
+            .build();
+        let vbox = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+        vbox.set_margin_all(12);
+        dialog.set_child(Some(&vbox));
+
+        let intro = gtk4::Label::new(Some(
+            "Build an ordered chain of transformations, then apply it to the selection or document.",
+        ));
+        intro.set_wrap(true);
+        intro.set_halign(gtk4::Align::Start);
+        vbox.append(&intro);
+
+        // Add-step row.
+        let add_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+        let step_labels: Vec<&str> = tx::factory_steps().iter().map(|(_, label)| *label).collect();
+        let step_dropdown = gtk4::DropDown::from_strings(&step_labels);
+        step_dropdown.set_hexpand(true);
+        let add_btn = gtk4::Button::with_label("Add Step");
+        add_row.append(&step_dropdown);
+        add_row.append(&add_btn);
+        vbox.append(&add_row);
+
+        // The current chain.
+        let scrolled = gtk4::ScrolledWindow::new();
+        scrolled.set_vexpand(true);
+        scrolled.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
+        let listbox = gtk4::ListBox::new();
+        scrolled.set_child(Some(&listbox));
+        vbox.append(&scrolled);
+
+        let manage_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+        let up_btn = gtk4::Button::with_label("Move Up");
+        let down_btn = gtk4::Button::with_label("Move Down");
+        let remove_btn = gtk4::Button::with_label("Remove");
+        manage_row.append(&up_btn);
+        manage_row.append(&down_btn);
+        manage_row.append(&remove_btn);
+        vbox.append(&manage_row);
+
+        // Save / load row.
+        let io_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+        let name_entry = gtk4::Entry::new();
+        name_entry.set_placeholder_text(Some("Factory name"));
+        name_entry.set_hexpand(true);
+        let save_btn = gtk4::Button::with_label("Save");
+        let names = Self::list_factory_names();
+        let name_refs: Vec<&str> = names.iter().map(|s| s.as_str()).collect();
+        let load_dropdown = gtk4::DropDown::from_strings(&name_refs);
+        let load_btn = gtk4::Button::with_label("Load");
+        io_row.append(&name_entry);
+        io_row.append(&save_btn);
+        io_row.append(&load_dropdown);
+        io_row.append(&load_btn);
+        vbox.append(&io_row);
+
+        let button_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        button_box.set_halign(gtk4::Align::End);
+        let close_btn = gtk4::Button::with_label("Close");
+        let apply_btn = gtk4::Button::with_label("Apply");
+        apply_btn.add_css_class("suggested-action");
+        button_box.append(&close_btn);
+        button_box.append(&apply_btn);
+        vbox.append(&button_box);
+
+        // Repaint the chain list from `steps`.
+        let refresh = {
+            let listbox = listbox.clone();
+            let steps = steps.clone();
+            move || {
+                listbox.remove_all();
+                for id in steps.borrow().iter() {
+                    let row_label = gtk4::Label::new(Some(tx::factory_step_label(id)));
+                    row_label.set_halign(gtk4::Align::Start);
+                    row_label.set_margin_top(4);
+                    row_label.set_margin_bottom(4);
+                    row_label.set_margin_start(6);
+                    listbox.append(&row_label);
+                }
+            }
+        };
+
+        // Rebuild the "load" dropdown from the factories directory.
+        let reload_list = {
+            let load_dropdown = load_dropdown.clone();
+            move || {
+                let names = Self::list_factory_names();
+                let refs: Vec<&str> = names.iter().map(|s| s.as_str()).collect();
+                load_dropdown.set_model(Some(&gtk4::StringList::new(&refs)));
+            }
+        };
+
+        {
+            let steps = steps.clone();
+            let refresh = refresh.clone();
+            add_btn.connect_clicked(move |_| {
+                let idx = step_dropdown.selected() as usize;
+                if let Some((id, _)) = tx::factory_steps().get(idx) {
+                    steps.borrow_mut().push((*id).to_string());
+                    refresh();
+                }
+            });
+        }
+        {
+            let steps = steps.clone();
+            let refresh = refresh.clone();
+            let listbox = listbox.clone();
+            remove_btn.connect_clicked(move |_| {
+                if let Some(row) = listbox.selected_row() {
+                    let i = row.index();
+                    if i >= 0 && (i as usize) < steps.borrow().len() {
+                        steps.borrow_mut().remove(i as usize);
+                        refresh();
+                    }
+                }
+            });
+        }
+        {
+            let steps = steps.clone();
+            let refresh = refresh.clone();
+            let listbox = listbox.clone();
+            up_btn.connect_clicked(move |_| {
+                if let Some(row) = listbox.selected_row() {
+                    let i = row.index();
+                    if i > 0 {
+                        steps.borrow_mut().swap(i as usize, (i - 1) as usize);
+                        refresh();
+                        if let Some(r) = listbox.row_at_index(i - 1) {
+                            listbox.select_row(Some(&r));
+                        }
+                    }
+                }
+            });
+        }
+        {
+            let steps = steps.clone();
+            let refresh = refresh.clone();
+            let listbox = listbox.clone();
+            down_btn.connect_clicked(move |_| {
+                if let Some(row) = listbox.selected_row() {
+                    let i = row.index();
+                    let len = steps.borrow().len() as i32;
+                    if i >= 0 && i + 1 < len {
+                        steps.borrow_mut().swap(i as usize, (i + 1) as usize);
+                        refresh();
+                        if let Some(r) = listbox.row_at_index(i + 1) {
+                            listbox.select_row(Some(&r));
+                        }
+                    }
+                }
+            });
+        }
+        {
+            let steps = steps.clone();
+            let name_entry = name_entry.clone();
+            let window = self.clone();
+            let reload_list = reload_list.clone();
+            save_btn.connect_clicked(move |_| {
+                let name = name_entry.text().to_string();
+                let name = name.trim();
+                if name.is_empty() {
+                    window.show_message("Save Text Factory", "Please enter a name for the factory.");
+                    return;
+                }
+                let dir = Self::factories_dir();
+                if let Err(e) = std::fs::create_dir_all(&dir) {
+                    window.show_message("Save failed", &e.to_string());
+                    return;
+                }
+                let path = dir.join(format!("{}.json", name));
+                match serde_json::to_string_pretty(&*steps.borrow()) {
+                    Ok(json) => {
+                        if let Err(e) = std::fs::write(&path, json) {
+                            window.show_message("Save failed", &e.to_string());
+                        } else {
+                            reload_list();
+                        }
+                    }
+                    Err(e) => window.show_message("Save failed", &e.to_string()),
+                }
+            });
+        }
+        {
+            let steps = steps.clone();
+            let refresh = refresh.clone();
+            let load_dropdown = load_dropdown.clone();
+            let window = self.clone();
+            load_btn.connect_clicked(move |_| {
+                let idx = load_dropdown.selected();
+                let name = load_dropdown
+                    .model()
+                    .and_then(|m| m.downcast::<gtk4::StringList>().ok())
+                    .and_then(|sl| sl.string(idx))
+                    .map(|g| g.to_string());
+                if let Some(name) = name {
+                    let path = Self::factories_dir().join(format!("{}.json", name));
+                    match std::fs::read_to_string(&path) {
+                        Ok(content) => match serde_json::from_str::<Vec<String>>(&content) {
+                            Ok(loaded) => {
+                                *steps.borrow_mut() = loaded;
+                                refresh();
+                            }
+                            Err(e) => window.show_message("Load failed", &e.to_string()),
+                        },
+                        Err(e) => window.show_message("Load failed", &e.to_string()),
+                    }
+                }
+            });
+        }
+        {
+            let steps = steps.clone();
+            let window = self.clone();
+            let dialog_weak = dialog.downgrade();
+            apply_btn.connect_clicked(move |_| {
+                let chain = steps.borrow().clone();
+                if !chain.is_empty() {
+                    let editor = {
+                        let tv = window.imp().tab_view.borrow();
+                        tv.as_ref().and_then(|t| t.current_editor())
+                    };
+                    if let Some(e) = editor {
+                        e.apply_transform(true, move |t| tx::apply_factory(&chain, t));
+                    }
+                }
+                if let Some(d) = dialog_weak.upgrade() {
+                    d.close();
+                }
+            });
+        }
+        {
+            let dialog_weak = dialog.downgrade();
+            close_btn.connect_clicked(move |_| {
+                if let Some(d) = dialog_weak.upgrade() {
+                    d.close();
+                }
+            });
+        }
 
         dialog.present();
     }

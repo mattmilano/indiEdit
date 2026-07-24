@@ -417,6 +417,191 @@ fn wrap_paragraph(paragraph: &[&str], width: usize, out: &mut Vec<String>) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Process lines containing (grep)
+// ---------------------------------------------------------------------------
+
+/// A compiled line matcher backing "Process Lines Containing". Supports literal
+/// substring matching or full regular expressions, each optionally case-folded.
+struct LineMatcher {
+    regex: Option<regex::Regex>,
+    literal: Option<String>,
+    case_insensitive: bool,
+}
+
+impl LineMatcher {
+    fn new(pattern: &str, is_regex: bool, case_insensitive: bool) -> Result<Self, String> {
+        if is_regex {
+            let re = regex::RegexBuilder::new(pattern)
+                .case_insensitive(case_insensitive)
+                .build()
+                .map_err(|e| e.to_string())?;
+            Ok(Self { regex: Some(re), literal: None, case_insensitive })
+        } else {
+            let literal = if case_insensitive {
+                pattern.to_lowercase()
+            } else {
+                pattern.to_string()
+            };
+            Ok(Self { regex: None, literal: Some(literal), case_insensitive })
+        }
+    }
+
+    fn is_match(&self, line: &str) -> bool {
+        if let Some(re) = &self.regex {
+            re.is_match(line)
+        } else if let Some(lit) = &self.literal {
+            if self.case_insensitive {
+                line.to_lowercase().contains(lit)
+            } else {
+                line.contains(lit)
+            }
+        } else {
+            false
+        }
+    }
+}
+
+/// Keep or remove lines depending on whether they match `pattern`. When
+/// `keep_matching` is true, only matching lines survive; otherwise matching
+/// lines are removed. Returns an error string if a regex pattern is invalid.
+pub fn filter_lines(
+    text: &str,
+    pattern: &str,
+    is_regex: bool,
+    case_insensitive: bool,
+    keep_matching: bool,
+) -> Result<String, String> {
+    let (lines, trailing) = split_lines(text);
+    let matcher = LineMatcher::new(pattern, is_regex, case_insensitive)?;
+    let kept: Vec<&str> = lines
+        .into_iter()
+        .filter(|line| matcher.is_match(line) == keep_matching)
+        .collect();
+    Ok(rejoin(kept, trailing))
+}
+
+/// Return only the lines that match `pattern` (for "copy matching lines to a
+/// new document"). The result always ends with a newline when non-empty.
+pub fn extract_matching_lines(
+    text: &str,
+    pattern: &str,
+    is_regex: bool,
+    case_insensitive: bool,
+) -> Result<String, String> {
+    let (lines, _) = split_lines(text);
+    let matcher = LineMatcher::new(pattern, is_regex, case_insensitive)?;
+    let matched: Vec<&str> = lines
+        .into_iter()
+        .filter(|line| matcher.is_match(line))
+        .collect();
+    let mut out = matched.join("\n");
+    if !out.is_empty() {
+        out.push('\n');
+    }
+    Ok(out)
+}
+
+// ---------------------------------------------------------------------------
+// Columns (delimited text)
+// ---------------------------------------------------------------------------
+
+/// Extract a single 0-based column from delimited text (one value per line).
+/// Rows without that column contribute an empty line.
+pub fn extract_column(text: &str, delimiter: char, index: usize) -> String {
+    let (lines, trailing) = split_lines(text);
+    let col: Vec<String> = lines
+        .iter()
+        .map(|line| line.split(delimiter).nth(index).unwrap_or("").to_string())
+        .collect();
+    rejoin(col, trailing)
+}
+
+/// Remove a single 0-based column from delimited text, re-joining the remaining
+/// fields with `delimiter`. Rows without that column are left unchanged.
+pub fn remove_column(text: &str, delimiter: char, index: usize) -> String {
+    let (lines, trailing) = split_lines(text);
+    let delim = delimiter.to_string();
+    let out: Vec<String> = lines
+        .iter()
+        .map(|line| {
+            let mut fields: Vec<&str> = line.split(delimiter).collect();
+            if index < fields.len() {
+                fields.remove(index);
+            }
+            fields.join(&delim)
+        })
+        .collect();
+    rejoin(out, trailing)
+}
+
+// ---------------------------------------------------------------------------
+// Text Factory (chained transforms)
+// ---------------------------------------------------------------------------
+
+/// The no-argument transforms that can be chained in a Text Factory, as
+/// `(stable id, human label)` pairs. The id is what gets serialized to disk.
+pub fn factory_steps() -> &'static [(&'static str, &'static str)] {
+    &[
+        ("uppercase", "UPPERCASE"),
+        ("lowercase", "lowercase"),
+        ("title-case", "Title Case"),
+        ("toggle-case", "Toggle Case"),
+        ("sort", "Sort Lines"),
+        ("sort-desc", "Sort Lines (Descending)"),
+        ("dedup", "Remove Duplicate Lines"),
+        ("reverse", "Reverse Lines"),
+        ("trim-trailing", "Trim Trailing Whitespace"),
+        ("entab", "Entab"),
+        ("detab", "Detab"),
+        ("zap-gremlins", "Zap Gremlins"),
+        ("straighten-quotes", "Straighten Quotes"),
+        ("educate-quotes", "Educate Quotes"),
+        ("remove-line-breaks", "Remove Line Breaks"),
+        ("hard-wrap-80", "Hard Wrap at 80"),
+    ]
+}
+
+/// Human label for a factory step id (falls back to the id itself).
+pub fn factory_step_label(id: &str) -> &str {
+    factory_steps()
+        .iter()
+        .find(|(step_id, _)| *step_id == id)
+        .map(|(_, label)| *label)
+        .unwrap_or(id)
+}
+
+/// Apply a single named Text Factory step. Steps that would normally take a
+/// parameter use sensible fixed defaults (tab width 4, wrap column 80).
+pub fn apply_step(id: &str, text: &str) -> String {
+    match id {
+        "uppercase" => to_uppercase(text),
+        "lowercase" => to_lowercase(text),
+        "title-case" => to_title_case(text),
+        "toggle-case" => toggle_case(text),
+        "sort" => sort_lines(text, false, false, false),
+        "sort-desc" => sort_lines(text, true, false, false),
+        "dedup" => remove_duplicate_lines(text, false),
+        "reverse" => reverse_lines(text),
+        "trim-trailing" => trim_trailing_whitespace(text),
+        "entab" => entab(text, 4),
+        "detab" => detab(text, 4),
+        "zap-gremlins" => zap_gremlins(text),
+        "straighten-quotes" => straighten_quotes(text),
+        "educate-quotes" => educate_quotes(text),
+        "remove-line-breaks" => remove_line_breaks(text),
+        "hard-wrap-80" => hard_wrap(text, 80),
+        _ => text.to_string(),
+    }
+}
+
+/// Apply an ordered chain of factory steps to `text`.
+pub fn apply_factory(steps: &[String], text: &str) -> String {
+    steps
+        .iter()
+        .fold(text.to_string(), |acc, id| apply_step(id, &acc))
+}
+
 // ===========================================================================
 // Tests
 // ===========================================================================
@@ -564,5 +749,50 @@ mod tests {
         }
         assert_eq!(sort_lines("", false, false, false), "");
         assert_eq!(hard_wrap("", 10), "");
+    }
+
+    #[test]
+    fn filter_lines_literal() {
+        let text = "error: bad\ninfo: ok\nerror: worse\n";
+        assert_eq!(filter_lines(text, "error", false, false, false).unwrap(), "info: ok\n");
+        assert_eq!(filter_lines(text, "error", false, false, true).unwrap(), "error: bad\nerror: worse\n");
+    }
+
+    #[test]
+    fn filter_lines_regex_and_case() {
+        let text = "Apple\nbanana\nAPRICOT\n";
+        assert_eq!(filter_lines(text, "^a", true, true, true).unwrap(), "Apple\nAPRICOT\n");
+        assert!(filter_lines(text, "(", true, false, true).is_err()); // invalid regex
+    }
+
+    #[test]
+    fn extract_matching() {
+        let text = "keep 1\ndrop\nkeep 2\n";
+        assert_eq!(extract_matching_lines(text, "keep", false, false).unwrap(), "keep 1\nkeep 2\n");
+        assert_eq!(extract_matching_lines(text, "zzz", false, false).unwrap(), "");
+    }
+
+    #[test]
+    fn column_extract_and_remove() {
+        let csv = "a,b,c\nd,e,f\n";
+        assert_eq!(extract_column(csv, ',', 1), "b\ne\n");
+        assert_eq!(remove_column(csv, ',', 1), "a,c\nd,f\n");
+        // Out-of-range column: extract yields blanks, remove is a no-op.
+        assert_eq!(extract_column(csv, ',', 9), "\n\n");
+        assert_eq!(remove_column(csv, ',', 9), csv);
+    }
+
+    #[test]
+    fn factory_chains_steps() {
+        let steps = vec!["dedup".to_string(), "sort".to_string(), "uppercase".to_string()];
+        assert_eq!(apply_factory(&steps, "b\na\nb\n"), "A\nB\n");
+        // Unknown step ids are skipped (no-op).
+        assert_eq!(apply_factory(&["bogus".to_string()], "x"), "x");
+    }
+
+    #[test]
+    fn factory_step_labels_resolve() {
+        assert_eq!(factory_step_label("uppercase"), "UPPERCASE");
+        assert_eq!(factory_step_label("unknown-id"), "unknown-id");
     }
 }

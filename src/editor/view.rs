@@ -863,13 +863,24 @@ impl EditorView {
     }
 
     /// Apply a pure text transformation to the current selection, or to the
-    /// whole document when nothing is selected. When `line_based` is true the
-    /// selection is first expanded to cover whole lines (for line-oriented
-    /// operations such as sorting or prefixing). The edit is wrapped in a
-    /// single undo group and the result is re-selected.
+    /// whole document when nothing is selected. Convenience wrapper over
+    /// [`Self::try_apply_transform`] for infallible transforms.
     pub fn apply_transform<F>(&self, line_based: bool, f: F)
     where
         F: Fn(&str) -> String,
+    {
+        let _ = self.try_apply_transform(line_based, |t| Ok::<String, String>(f(t)));
+    }
+
+    /// Apply a fallible transformation (e.g. one driven by a regular
+    /// expression) to the current selection, or the whole document when nothing
+    /// is selected. When `line_based` is true the selection is first expanded to
+    /// cover whole lines. The edit is wrapped in a single undo group and the
+    /// result re-selected. On error the buffer is left untouched and the error
+    /// is returned so the caller can surface it.
+    pub fn try_apply_transform<F>(&self, line_based: bool, f: F) -> Result<(), String>
+    where
+        F: Fn(&str) -> Result<String, String>,
     {
         if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
             let buffer = source_view.buffer();
@@ -892,9 +903,9 @@ impl EditorView {
             }
 
             let original = buffer.text(&start, &end, true).to_string();
-            let transformed = f(&original);
+            let transformed = f(&original)?;
             if transformed == original {
-                return;
+                return Ok(());
             }
 
             let start_offset = start.offset();
@@ -913,6 +924,23 @@ impl EditorView {
                 buffer.place_cursor(&new_start);
             }
         }
+        Ok(())
+    }
+
+    /// The current selection's text, or the whole document when nothing is
+    /// selected. Used by operations that read without modifying, such as copying
+    /// a column or extracting matching lines into a new document.
+    pub fn target_text(&self) -> String {
+        if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
+            let buffer = source_view.buffer();
+            if let Some((start, end)) = buffer.selection_bounds() {
+                return buffer.text(&start, &end, true).to_string();
+            }
+            return buffer
+                .text(&buffer.start_iter(), &buffer.end_iter(), true)
+                .to_string();
+        }
+        String::new()
     }
 }
 
