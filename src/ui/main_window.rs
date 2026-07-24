@@ -23,6 +23,7 @@ impl MainWindow {
 
         window.setup_ui(settings);
         window.setup_actions();
+        window.wire_search_bar();
         window.setup_drag_and_drop();
         window.restore_state(settings);
         window.restore_session(settings);
@@ -266,6 +267,7 @@ impl MainWindow {
         search_menu.append(Some("Find..."), Some("win.find"));
         search_menu.append(Some("Find and Replace..."), Some("win.find-replace"));
         search_menu.append(Some("Find in Files..."), Some("win.find-in-files"));
+        search_menu.append(Some("Find Differences..."), Some("win.find-differences"));
 
         let search_nav = gio::Menu::new();
         search_nav.append(Some("Go to Line..."), Some("win.goto-line"));
@@ -622,6 +624,9 @@ impl MainWindow {
         let action_goto_symbol = gio::ActionEntry::builder("goto-symbol")
             .activate(|win: &Self, _, _| win.show_symbols_dialog())
             .build();
+        let action_find_differences = gio::ActionEntry::builder("find-differences")
+            .activate(|win: &Self, _, _| win.show_diff_dialog())
+            .build();
         let action_fold_current = gio::ActionEntry::builder("fold-current")
             .activate(|win: &Self, _, _| win.editor_action(|e| e.fold_current()))
             .build();
@@ -691,6 +696,7 @@ impl MainWindow {
             action_text_columns,
             action_text_factory,
             action_goto_symbol,
+            action_find_differences,
             action_fold_current,
             action_unfold_all,
         ]);
@@ -702,6 +708,92 @@ impl MainWindow {
                 f(&editor);
             }
         }
+    }
+
+    fn current_editor(&self) -> Option<EditorView> {
+        self.imp()
+            .tab_view
+            .borrow()
+            .as_ref()
+            .and_then(|t| t.current_editor())
+    }
+
+    /// Connect the find/replace bar to the current editor. Without this the bar
+    /// is inert; wiring it here gives live match highlighting (GtkSourceView
+    /// highlights every occurrence when a search is set), match counts, and
+    /// working replace.
+    fn wire_search_bar(&self) {
+        let search_bar = match self.imp().search_bar.borrow().as_ref() {
+            Some(s) => s.clone(),
+            None => return,
+        };
+
+        // Refresh the match count shortly after a search changes, once
+        // GtkSourceView has finished counting occurrences asynchronously.
+        let schedule_count = {
+            let window = self.clone();
+            let bar = search_bar.clone();
+            move || {
+                let window = window.clone();
+                let bar = bar.clone();
+                glib::timeout_add_local_once(std::time::Duration::from_millis(60), move || {
+                    if let Some(e) = window.current_editor() {
+                        let (pos, total) = e.search_match_info();
+                        bar.update_match_count(pos.max(0) as usize, total.max(0) as usize);
+                    }
+                });
+            }
+        };
+
+        let window = self.clone();
+        let sched = schedule_count.clone();
+        search_bar.set_search_callback(move |query, case, regex, word| {
+            if let Some(e) = window.current_editor() {
+                e.find_text(&query, case, regex, word);
+            }
+            sched();
+        });
+
+        let window = self.clone();
+        let sched = schedule_count.clone();
+        search_bar.set_find_next_callback(move || {
+            if let Some(e) = window.current_editor() {
+                e.find_next();
+            }
+            sched();
+        });
+
+        let window = self.clone();
+        let sched = schedule_count.clone();
+        search_bar.set_find_prev_callback(move || {
+            if let Some(e) = window.current_editor() {
+                e.find_prev();
+            }
+            sched();
+        });
+
+        let window = self.clone();
+        search_bar.set_replace_callback(move |text| {
+            if let Some(e) = window.current_editor() {
+                e.replace_current(&text);
+            }
+        });
+
+        let window = self.clone();
+        let bar = search_bar.clone();
+        search_bar.set_replace_all_callback(move |text| {
+            if let Some(e) = window.current_editor() {
+                e.replace_all(&text);
+            }
+            bar.update_match_count(0, 0);
+        });
+
+        let window = self.clone();
+        search_bar.set_clear_callback(move || {
+            if let Some(e) = window.current_editor() {
+                e.clear_search();
+            }
+        });
     }
 
     fn connect_sidebar_signals(&self) {
@@ -1927,6 +2019,105 @@ impl MainWindow {
 
         dialog.present();
         search.grab_focus();
+    }
+
+    #[allow(deprecated)] // FileChooserWidget is used deliberately to bypass portal issues
+    fn show_diff_dialog(&self) {
+        let editor = match self.current_editor() {
+            Some(e) => e,
+            None => {
+                self.show_message("Find Differences", "Open a document to compare first.");
+                return;
+            }
+        };
+
+        let dialog = gtk4::Window::builder()
+            .title("Find Differences \u{2014} choose a file to compare against")
+            .modal(true)
+            .transient_for(self)
+            .default_width(800)
+            .default_height(600)
+            .build();
+        let vbox = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+        dialog.set_child(Some(&vbox));
+
+        let file_chooser = gtk4::FileChooserWidget::new(gtk4::FileChooserAction::Open);
+        file_chooser.set_vexpand(true);
+        if let Some(sidebar) = self.imp().sidebar.borrow().as_ref() {
+            if let Some(dir) = sidebar.current_directory() {
+                let _ = file_chooser.set_current_folder(Some(&gio::File::for_path(&dir)));
+            }
+        }
+        vbox.append(&file_chooser);
+
+        let button_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        button_box.set_margin_all(8);
+        button_box.set_halign(gtk4::Align::End);
+        let cancel_btn = gtk4::Button::with_label("Cancel");
+        let compare_btn = gtk4::Button::with_label("Compare");
+        compare_btn.add_css_class("suggested-action");
+        button_box.append(&cancel_btn);
+        button_box.append(&compare_btn);
+        vbox.append(&button_box);
+
+        let dialog_weak = dialog.downgrade();
+        cancel_btn.connect_clicked(move |_| {
+            if let Some(d) = dialog_weak.upgrade() {
+                d.close();
+            }
+        });
+
+        let window = self.clone();
+        let dialog_weak = dialog.downgrade();
+        let file_chooser_clone = file_chooser.clone();
+        compare_btn.connect_clicked(move |_| {
+            if let Some(file) = file_chooser_clone.file() {
+                if let Some(path) = file.path() {
+                    window.run_diff(&editor, &path);
+                }
+            }
+            if let Some(d) = dialog_weak.upgrade() {
+                d.close();
+            }
+        });
+
+        dialog.present();
+    }
+
+    fn run_diff(&self, editor: &EditorView, other: &Path) {
+        let other_text = match std::fs::read_to_string(other) {
+            Ok(t) => t,
+            Err(e) => {
+                self.show_message("Find Differences", &format!("Could not read file: {}", e));
+                return;
+            }
+        };
+
+        let a_label = {
+            let tv = self.imp().tab_view.borrow();
+            tv.as_ref()
+                .and_then(|t| t.current_file_path())
+                .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
+                .unwrap_or_else(|| "current document".to_string())
+        };
+        let b_label = other
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "selected file".to_string());
+
+        let diff = crate::editor::diff::unified_diff(&editor.text(), &other_text, &a_label, &b_label, 3);
+        if diff.is_empty() {
+            self.show_message("Find Differences", "The documents are identical.");
+            return;
+        }
+
+        if let Some(tab_view) = self.imp().tab_view.borrow().as_ref() {
+            tab_view.add_new_file();
+            if let Some(new_editor) = tab_view.current_editor() {
+                new_editor.set_text(&diff);
+                new_editor.set_language("diff");
+            }
+        }
     }
 
     fn toggle_sidebar(&self) {

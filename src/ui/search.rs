@@ -128,7 +128,8 @@ impl SearchBar {
         });
 
         let bar = self.clone();
-        search_entry.connect_activate(move |_| {
+        search_entry.connect_activate(move |entry| {
+            bar.push_history(entry.text().as_str());
             bar.find_next();
         });
 
@@ -168,6 +169,14 @@ impl SearchBar {
                 bar.find_prev();
                 return glib::Propagation::Stop;
             }
+            if key == gdk4::Key::Up {
+                bar.recall_history(true);
+                return glib::Propagation::Stop;
+            }
+            if key == gdk4::Key::Down {
+                bar.recall_history(false);
+                return glib::Propagation::Stop;
+            }
             glib::Propagation::Proceed
         });
         search_entry.add_controller(key_controller);
@@ -175,6 +184,7 @@ impl SearchBar {
 
     pub fn show_search(&self, with_replace: bool) {
         self.set_visible(true);
+        *self.imp().history_index.borrow_mut() = None;
 
         if let Some(replace_row) = self.imp().replace_row.borrow().as_ref() {
             replace_row.set_visible(with_replace);
@@ -188,6 +198,66 @@ impl SearchBar {
     fn hide_search(&self) {
         self.set_visible(false);
         self.clear_highlights();
+    }
+
+    /// Record a committed search query at the top of the history (most recent
+    /// last), de-duplicated and capped.
+    fn push_history(&self, query: &str) {
+        if query.is_empty() {
+            return;
+        }
+        {
+            let mut hist = self.imp().history.borrow_mut();
+            hist.retain(|q| q != query);
+            hist.push(query.to_string());
+            let len = hist.len();
+            if len > 50 {
+                hist.drain(0..len - 50);
+            }
+        }
+        *self.imp().history_index.borrow_mut() = None;
+    }
+
+    /// Recall a previous (`older`) or more recent search into the entry, cycling
+    /// with the Up/Down arrow keys. Recalling past the newest clears the entry.
+    fn recall_history(&self, older: bool) {
+        let text = {
+            let hist = self.imp().history.borrow();
+            if hist.is_empty() {
+                return;
+            }
+            let mut index = self.imp().history_index.borrow_mut();
+            let new_index = match *index {
+                None => {
+                    if older {
+                        Some(hist.len() - 1)
+                    } else {
+                        None
+                    }
+                }
+                Some(i) => {
+                    if older {
+                        Some(i.saturating_sub(1))
+                    } else if i + 1 < hist.len() {
+                        Some(i + 1)
+                    } else {
+                        None
+                    }
+                }
+            };
+            *index = new_index;
+            new_index.map(|i| hist[i].clone())
+        };
+
+        if let Some(entry) = self.imp().search_entry.borrow().as_ref() {
+            match text {
+                Some(t) => {
+                    entry.set_text(&t);
+                    entry.set_position(-1);
+                }
+                None => entry.set_text(""),
+            }
+        }
     }
 
     fn search_changed(&self, query: &str) {
@@ -323,6 +393,8 @@ mod imp {
         pub replace_callback: RefCell<Option<Box<dyn Fn(String)>>>,
         pub replace_all_callback: RefCell<Option<Box<dyn Fn(String)>>>,
         pub clear_callback: RefCell<Option<Box<dyn Fn()>>>,
+        pub history: RefCell<Vec<String>>,
+        pub history_index: RefCell<Option<usize>>,
     }
 
     impl Default for SearchBar {
@@ -341,6 +413,8 @@ mod imp {
                 replace_callback: RefCell::new(None),
                 replace_all_callback: RefCell::new(None),
                 clear_callback: RefCell::new(None),
+                history: RefCell::new(Vec::new()),
+                history_index: RefCell::new(None),
             }
         }
     }

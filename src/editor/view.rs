@@ -546,6 +546,41 @@ impl EditorView {
         self.imp().search_context.replace(None);
     }
 
+    /// Current match position and total occurrence count for the active search,
+    /// as reported by GtkSourceView. Either value may be 0 when unknown (the
+    /// total is computed asynchronously after a search is set).
+    pub fn search_match_info(&self) -> (i32, i32) {
+        if let (Some(source_view), Some(ctx)) = (
+            self.imp().source_view.borrow().as_ref(),
+            self.imp().search_context.borrow().as_ref(),
+        ) {
+            let total = ctx.occurrences_count();
+            let buffer = source_view.buffer();
+            let pos = if let Some((start, end)) = buffer.selection_bounds() {
+                ctx.occurrence_position(&start, &end)
+            } else {
+                0
+            };
+            return (pos.max(0), total.max(0));
+        }
+        (0, 0)
+    }
+
+    /// Force a specific GtkSourceView language by id (e.g. "diff"), enabling
+    /// syntax highlighting. Used when opening generated documents.
+    pub fn set_language(&self, id: &str) {
+        if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
+            if let Some(buffer) = source_view.buffer().downcast_ref::<sourceview5::Buffer>() {
+                let lang_manager = sourceview5::LanguageManager::default();
+                if let Some(language) = lang_manager.language(id) {
+                    buffer.set_language(Some(&language));
+                    buffer.set_highlight_syntax(true);
+                    self.imp().language_name.replace(language.name().to_string());
+                }
+            }
+        }
+    }
+
     pub fn duplicate_line(&self) {
         if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
             let buffer = source_view.buffer();
