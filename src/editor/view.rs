@@ -942,6 +942,51 @@ impl EditorView {
         }
         String::new()
     }
+
+    /// Fold (hide) the body of the brace-delimited block that opens on the
+    /// cursor's line. GtkSourceView 5 has no native folding, so this hides the
+    /// interior lines with an invisible text tag; the text itself is untouched.
+    pub fn fold_current(&self) {
+        if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
+            let buffer = source_view.buffer();
+            let text = buffer
+                .text(&buffer.start_iter(), &buffer.end_iter(), true)
+                .to_string();
+            let cursor_line = buffer.iter_at_offset(buffer.cursor_position()).line() as usize;
+
+            if let Some((start_line, end_line)) = crate::editor::folding::fold_region(&text, cursor_line) {
+                let tag = self.fold_tag(&buffer);
+                if let (Some(start), Some(end)) = (
+                    buffer.iter_at_line((start_line + 1) as i32),
+                    buffer.iter_at_line(end_line as i32),
+                ) {
+                    buffer.apply_tag(&tag, &start, &end);
+                }
+            }
+        }
+    }
+
+    /// Remove every fold, making all lines visible again.
+    pub fn unfold_all(&self) {
+        if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
+            let buffer = source_view.buffer();
+            if let Some(tag) = buffer.tag_table().lookup("fold-hidden") {
+                buffer.remove_tag(&tag, &buffer.start_iter(), &buffer.end_iter());
+            }
+        }
+    }
+
+    fn fold_tag(&self, buffer: &gtk4::TextBuffer) -> gtk4::TextTag {
+        let table = buffer.tag_table();
+        table.lookup("fold-hidden").unwrap_or_else(|| {
+            let tag = gtk4::TextTag::builder()
+                .name("fold-hidden")
+                .invisible(true)
+                .build();
+            table.add(&tag);
+            tag
+        })
+    }
 }
 
 mod imp {

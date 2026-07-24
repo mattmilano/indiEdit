@@ -1,4 +1,6 @@
 mod buffer;
+pub mod folding;
+pub mod symbols;
 pub mod transforms;
 mod view;
 

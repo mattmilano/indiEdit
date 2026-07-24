@@ -269,6 +269,7 @@ impl MainWindow {
 
         let search_nav = gio::Menu::new();
         search_nav.append(Some("Go to Line..."), Some("win.goto-line"));
+        search_nav.append(Some("Go to Symbol..."), Some("win.goto-symbol"));
         search_menu.append_section(None, &search_nav);
 
         menu.append_submenu(Some("Search"), &search_menu);
@@ -291,6 +292,11 @@ impl MainWindow {
         view_zoom.append(Some("Zoom Out"), Some("win.zoom-out"));
         view_zoom.append(Some("Reset Zoom"), Some("win.zoom-reset"));
         view_menu.append_section(None, &view_zoom);
+
+        let view_fold = gio::Menu::new();
+        view_fold.append(Some("Fold Current Block"), Some("win.fold-current"));
+        view_fold.append(Some("Unfold All"), Some("win.unfold-all"));
+        view_menu.append_section(None, &view_fold);
 
         menu.append_submenu(Some("View"), &view_menu);
 
@@ -613,6 +619,16 @@ impl MainWindow {
             .activate(|win: &Self, _, _| win.show_text_factory_dialog())
             .build();
 
+        let action_goto_symbol = gio::ActionEntry::builder("goto-symbol")
+            .activate(|win: &Self, _, _| win.show_symbols_dialog())
+            .build();
+        let action_fold_current = gio::ActionEntry::builder("fold-current")
+            .activate(|win: &Self, _, _| win.editor_action(|e| e.fold_current()))
+            .build();
+        let action_unfold_all = gio::ActionEntry::builder("unfold-all")
+            .activate(|win: &Self, _, _| win.editor_action(|e| e.unfold_all()))
+            .build();
+
         self.add_action_entries([
             action_new,
             action_open,
@@ -674,6 +690,9 @@ impl MainWindow {
             action_text_process_lines,
             action_text_columns,
             action_text_factory,
+            action_goto_symbol,
+            action_fold_current,
+            action_unfold_all,
         ]);
     }
 
@@ -1793,6 +1812,121 @@ impl MainWindow {
         }
 
         dialog.present();
+    }
+
+    fn show_symbols_dialog(&self) {
+        use crate::editor::symbols::{scan_symbols, Symbol};
+        use std::rc::Rc;
+
+        let editor = {
+            let tv = self.imp().tab_view.borrow();
+            tv.as_ref().and_then(|t| t.current_editor())
+        };
+        let editor = match editor {
+            Some(e) => e,
+            None => return,
+        };
+        let symbols: Rc<Vec<Symbol>> = Rc::new(scan_symbols(&editor.text(), &editor.language_name()));
+
+        let dialog = gtk4::Window::builder()
+            .title("Go to Symbol")
+            .modal(true)
+            .transient_for(self)
+            .default_width(440)
+            .default_height(480)
+            .build();
+        let vbox = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+        vbox.set_margin_all(12);
+        dialog.set_child(Some(&vbox));
+
+        let search = gtk4::SearchEntry::new();
+        vbox.append(&search);
+
+        let scrolled = gtk4::ScrolledWindow::new();
+        scrolled.set_vexpand(true);
+        scrolled.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
+        let listbox = gtk4::ListBox::new();
+        scrolled.set_child(Some(&listbox));
+        vbox.append(&scrolled);
+
+        // Row index -> document line, kept in sync with the filtered list.
+        let visible_lines: Rc<RefCell<Vec<i32>>> = Rc::new(RefCell::new(Vec::new()));
+
+        let populate = {
+            let listbox = listbox.clone();
+            let symbols = symbols.clone();
+            let visible_lines = visible_lines.clone();
+            move |filter: &str| {
+                listbox.remove_all();
+                let needle = filter.to_lowercase();
+                let mut lines = Vec::new();
+                for sym in symbols.iter() {
+                    if needle.is_empty() || sym.name.to_lowercase().contains(&needle) {
+                        let label = gtk4::Label::new(Some(&format!(
+                            "{}  {}   (line {})",
+                            sym.kind.icon(),
+                            sym.name,
+                            sym.line
+                        )));
+                        label.set_halign(gtk4::Align::Start);
+                        label.set_margin_top(3);
+                        label.set_margin_bottom(3);
+                        label.set_margin_start(6);
+                        listbox.append(&label);
+                        lines.push(sym.line);
+                    }
+                }
+                if lines.is_empty() {
+                    let empty = gtk4::Label::new(Some("No symbols found."));
+                    empty.set_halign(gtk4::Align::Start);
+                    empty.set_margin_all(6);
+                    empty.set_sensitive(false);
+                    listbox.append(&empty);
+                }
+                *visible_lines.borrow_mut() = lines;
+            }
+        };
+        populate("");
+
+        let jump = {
+            let window = self.clone();
+            let visible_lines = visible_lines.clone();
+            let dialog_weak = dialog.downgrade();
+            move |index: i32| {
+                if index < 0 {
+                    return;
+                }
+                let line = visible_lines.borrow().get(index as usize).copied();
+                if let Some(line) = line {
+                    let editor = {
+                        let tv = window.imp().tab_view.borrow();
+                        tv.as_ref().and_then(|t| t.current_editor())
+                    };
+                    if let Some(e) = editor {
+                        e.goto_line(line);
+                    }
+                    if let Some(d) = dialog_weak.upgrade() {
+                        d.close();
+                    }
+                }
+            }
+        };
+
+        {
+            let populate = populate.clone();
+            search.connect_search_changed(move |entry| populate(entry.text().as_str()));
+        }
+        {
+            let jump = jump.clone();
+            listbox.connect_row_activated(move |_, row| jump(row.index()));
+        }
+        {
+            let jump = jump.clone();
+            search.connect_activate(move |_| jump(0));
+        }
+
+        dialog.present();
+        search.grab_focus();
     }
 
     fn toggle_sidebar(&self) {
