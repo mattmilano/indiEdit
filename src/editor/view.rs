@@ -581,6 +581,59 @@ impl EditorView {
         }
     }
 
+    /// Wrap the current selection in `open`/`close`, or insert the pair at the
+    /// cursor (placing the caret between them) when there is no selection.
+    pub fn wrap_selection(&self, open: &str, close: &str) {
+        if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
+            let buffer = source_view.buffer();
+            buffer.begin_user_action();
+            if let Some((mut start, mut end)) = buffer.selection_bounds() {
+                let inner = buffer.text(&start, &end, true).to_string();
+                let start_offset = start.offset();
+                buffer.delete(&mut start, &mut end);
+                let mut iter = buffer.iter_at_offset(start_offset);
+                buffer.insert(&mut iter, &format!("{}{}{}", open, inner, close));
+            } else {
+                let pos = buffer.cursor_position();
+                let mut iter = buffer.iter_at_offset(pos);
+                buffer.insert(&mut iter, &format!("{}{}", open, close));
+                let caret = buffer.iter_at_offset(pos + open.chars().count() as i32);
+                buffer.place_cursor(&caret);
+            }
+            buffer.end_user_action();
+        }
+    }
+
+    /// Insert text at the cursor within a single undo group.
+    pub fn insert_text(&self, text: &str) {
+        if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
+            let buffer = source_view.buffer();
+            buffer.begin_user_action();
+            let mut iter = buffer.iter_at_offset(buffer.cursor_position());
+            buffer.insert(&mut iter, text);
+            buffer.end_user_action();
+        }
+    }
+
+    /// Insert a closing tag for the nearest still-open HTML tag before the cursor.
+    pub fn close_current_tag(&self) {
+        let before = {
+            let borrow = self.imp().source_view.borrow();
+            let source_view = match borrow.as_ref() {
+                Some(v) => v,
+                None => return,
+            };
+            let buffer = source_view.buffer();
+            let pos = buffer.cursor_position();
+            buffer
+                .text(&buffer.start_iter(), &buffer.iter_at_offset(pos), true)
+                .to_string()
+        };
+        if let Some(tag) = crate::editor::markup::find_unclosed_tag(&before) {
+            self.insert_text(&format!("</{}>", tag));
+        }
+    }
+
     pub fn duplicate_line(&self) {
         if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
             let buffer = source_view.buffer();

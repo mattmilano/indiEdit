@@ -73,9 +73,30 @@ impl MainWindow {
         let search_bar = SearchBar::new();
         editor_box.append(&search_bar);
 
+        let preview_paned = gtk4::Paned::new(gtk4::Orientation::Horizontal);
+        preview_paned.set_vexpand(true);
+
         let tab_view = TabView::new(settings);
         tab_view.set_vexpand(true);
-        editor_box.append(&tab_view);
+        preview_paned.set_start_child(Some(&tab_view));
+        preview_paned.set_resize_start_child(true);
+        preview_paned.set_shrink_start_child(false);
+
+        let preview_scrolled = gtk4::ScrolledWindow::new();
+        preview_scrolled.set_policy(gtk4::PolicyType::Automatic, gtk4::PolicyType::Automatic);
+        preview_scrolled.set_visible(false);
+        let preview_label = gtk4::Label::new(None);
+        preview_label.set_wrap(true);
+        preview_label.set_xalign(0.0);
+        preview_label.set_yalign(0.0);
+        preview_label.set_selectable(true);
+        preview_label.set_margin_all(12);
+        preview_scrolled.set_child(Some(&preview_label));
+        preview_paned.set_end_child(Some(&preview_scrolled));
+        preview_paned.set_resize_end_child(false);
+        preview_paned.set_shrink_end_child(false);
+
+        editor_box.append(&preview_paned);
 
         editor_terminal_paned.set_start_child(Some(&editor_box));
 
@@ -92,6 +113,9 @@ impl MainWindow {
         self.imp().tab_view.replace(Some(tab_view));
         self.imp().terminal.replace(Some(terminal));
         self.imp().search_bar.replace(Some(search_bar));
+        self.imp().preview_scrolled.replace(Some(preview_scrolled));
+        self.imp().preview_label.replace(Some(preview_label));
+        self.imp().preview_paned.replace(Some(preview_paned));
         self.imp().status_bar.replace(Some(status_bar));
         self.imp().content_paned.replace(Some(content_paned));
         self.imp().editor_terminal_paned.replace(Some(editor_terminal_paned));
@@ -262,6 +286,36 @@ impl MainWindow {
 
         menu.append_submenu(Some("Text"), &text_menu);
 
+        // Markup menu (HTML/web authoring)
+        let markup_menu = gio::Menu::new();
+
+        let markup_inline = gio::Menu::new();
+        markup_inline.append(Some("Bold"), Some("win.markup-bold"));
+        markup_inline.append(Some("Italic"), Some("win.markup-italic"));
+        markup_inline.append(Some("Code"), Some("win.markup-code"));
+        markup_inline.append(Some("Anchor (Link)"), Some("win.markup-anchor"));
+        markup_menu.append_section(None, &markup_inline);
+
+        let markup_block = gio::Menu::new();
+        markup_block.append(Some("Paragraph"), Some("win.markup-p"));
+        markup_block.append(Some("Heading 1"), Some("win.markup-h1"));
+        markup_block.append(Some("Heading 2"), Some("win.markup-h2"));
+        markup_block.append(Some("Heading 3"), Some("win.markup-h3"));
+        markup_block.append(Some("Unordered List"), Some("win.markup-ul"));
+        markup_block.append(Some("List Item"), Some("win.markup-li"));
+        markup_block.append(Some("Blockquote"), Some("win.markup-blockquote"));
+        markup_block.append(Some("Preformatted"), Some("win.markup-pre"));
+        markup_menu.append_section(None, &markup_block);
+
+        let markup_insert = gio::Menu::new();
+        markup_insert.append(Some("Line Break"), Some("win.markup-br"));
+        markup_insert.append(Some("Horizontal Rule"), Some("win.markup-hr"));
+        markup_insert.append(Some("Close Current Tag"), Some("win.markup-close-tag"));
+        markup_insert.append(Some("HTML Entities..."), Some("win.markup-entities"));
+        markup_menu.append_section(None, &markup_insert);
+
+        menu.append_submenu(Some("Markup"), &markup_menu);
+
         // Search menu
         let search_menu = gio::Menu::new();
         search_menu.append(Some("Find..."), Some("win.find"));
@@ -280,6 +334,7 @@ impl MainWindow {
         let view_menu = gio::Menu::new();
         view_menu.append(Some("Toggle Sidebar"), Some("win.toggle-sidebar"));
         view_menu.append(Some("Toggle Terminal"), Some("win.toggle-terminal"));
+        view_menu.append(Some("Toggle Preview"), Some("win.toggle-preview"));
 
         let view_split = gio::Menu::new();
         view_split.append(Some("Split Horizontally"), Some("win.split-horizontal"));
@@ -634,6 +689,60 @@ impl MainWindow {
             .activate(|win: &Self, _, _| win.editor_action(|e| e.unfold_all()))
             .build();
 
+        let action_toggle_preview = gio::ActionEntry::builder("toggle-preview")
+            .activate(|win: &Self, _, _| win.toggle_preview())
+            .build();
+
+        // Markup (web authoring) actions.
+        let action_markup_bold = gio::ActionEntry::builder("markup-bold")
+            .activate(|win: &Self, _, _| win.editor_action(|e| e.wrap_selection("<strong>", "</strong>")))
+            .build();
+        let action_markup_italic = gio::ActionEntry::builder("markup-italic")
+            .activate(|win: &Self, _, _| win.editor_action(|e| e.wrap_selection("<em>", "</em>")))
+            .build();
+        let action_markup_code = gio::ActionEntry::builder("markup-code")
+            .activate(|win: &Self, _, _| win.editor_action(|e| e.wrap_selection("<code>", "</code>")))
+            .build();
+        let action_markup_anchor = gio::ActionEntry::builder("markup-anchor")
+            .activate(|win: &Self, _, _| win.editor_action(|e| e.wrap_selection("<a href=\"\">", "</a>")))
+            .build();
+        let action_markup_p = gio::ActionEntry::builder("markup-p")
+            .activate(|win: &Self, _, _| win.editor_action(|e| e.wrap_selection("<p>", "</p>")))
+            .build();
+        let action_markup_h1 = gio::ActionEntry::builder("markup-h1")
+            .activate(|win: &Self, _, _| win.editor_action(|e| e.wrap_selection("<h1>", "</h1>")))
+            .build();
+        let action_markup_h2 = gio::ActionEntry::builder("markup-h2")
+            .activate(|win: &Self, _, _| win.editor_action(|e| e.wrap_selection("<h2>", "</h2>")))
+            .build();
+        let action_markup_h3 = gio::ActionEntry::builder("markup-h3")
+            .activate(|win: &Self, _, _| win.editor_action(|e| e.wrap_selection("<h3>", "</h3>")))
+            .build();
+        let action_markup_ul = gio::ActionEntry::builder("markup-ul")
+            .activate(|win: &Self, _, _| win.editor_action(|e| e.wrap_selection("<ul>\n", "\n</ul>")))
+            .build();
+        let action_markup_li = gio::ActionEntry::builder("markup-li")
+            .activate(|win: &Self, _, _| win.editor_action(|e| e.wrap_selection("<li>", "</li>")))
+            .build();
+        let action_markup_blockquote = gio::ActionEntry::builder("markup-blockquote")
+            .activate(|win: &Self, _, _| win.editor_action(|e| e.wrap_selection("<blockquote>", "</blockquote>")))
+            .build();
+        let action_markup_pre = gio::ActionEntry::builder("markup-pre")
+            .activate(|win: &Self, _, _| win.editor_action(|e| e.wrap_selection("<pre>", "</pre>")))
+            .build();
+        let action_markup_br = gio::ActionEntry::builder("markup-br")
+            .activate(|win: &Self, _, _| win.editor_action(|e| e.insert_text("<br>\n")))
+            .build();
+        let action_markup_hr = gio::ActionEntry::builder("markup-hr")
+            .activate(|win: &Self, _, _| win.editor_action(|e| e.insert_text("<hr>\n")))
+            .build();
+        let action_markup_close_tag = gio::ActionEntry::builder("markup-close-tag")
+            .activate(|win: &Self, _, _| win.editor_action(|e| e.close_current_tag()))
+            .build();
+        let action_markup_entities = gio::ActionEntry::builder("markup-entities")
+            .activate(|win: &Self, _, _| win.show_entities_dialog())
+            .build();
+
         self.add_action_entries([
             action_new,
             action_open,
@@ -699,6 +808,23 @@ impl MainWindow {
             action_find_differences,
             action_fold_current,
             action_unfold_all,
+            action_toggle_preview,
+            action_markup_bold,
+            action_markup_italic,
+            action_markup_code,
+            action_markup_anchor,
+            action_markup_p,
+            action_markup_h1,
+            action_markup_h2,
+            action_markup_h3,
+            action_markup_ul,
+            action_markup_li,
+            action_markup_blockquote,
+            action_markup_pre,
+            action_markup_br,
+            action_markup_hr,
+            action_markup_close_tag,
+            action_markup_entities,
         ]);
     }
 
@@ -2120,6 +2246,98 @@ impl MainWindow {
         }
     }
 
+    fn show_entities_dialog(&self) {
+        use crate::editor::markup::common_entities;
+        use std::rc::Rc;
+
+        let dialog = gtk4::Window::builder()
+            .title("HTML Entities")
+            .modal(true)
+            .transient_for(self)
+            .default_width(380)
+            .default_height(460)
+            .build();
+        let vbox = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+        vbox.set_margin_all(12);
+        dialog.set_child(Some(&vbox));
+
+        let search = gtk4::SearchEntry::new();
+        vbox.append(&search);
+
+        let scrolled = gtk4::ScrolledWindow::new();
+        scrolled.set_vexpand(true);
+        scrolled.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
+        let listbox = gtk4::ListBox::new();
+        scrolled.set_child(Some(&listbox));
+        vbox.append(&scrolled);
+
+        let entities: Rc<Vec<(&'static str, &'static str)>> = Rc::new(common_entities().to_vec());
+        let visible: Rc<RefCell<Vec<String>>> = Rc::new(RefCell::new(Vec::new()));
+
+        let populate = {
+            let listbox = listbox.clone();
+            let entities = entities.clone();
+            let visible = visible.clone();
+            move |filter: &str| {
+                listbox.remove_all();
+                let needle = filter.to_lowercase();
+                let mut vis = Vec::new();
+                for (desc, ent) in entities.iter() {
+                    if needle.is_empty()
+                        || desc.to_lowercase().contains(&needle)
+                        || ent.to_lowercase().contains(&needle)
+                    {
+                        let label = gtk4::Label::new(Some(&format!("{}    {}", ent, desc)));
+                        label.set_halign(gtk4::Align::Start);
+                        label.set_margin_top(3);
+                        label.set_margin_bottom(3);
+                        label.set_margin_start(6);
+                        listbox.append(&label);
+                        vis.push(ent.to_string());
+                    }
+                }
+                *visible.borrow_mut() = vis;
+            }
+        };
+        populate("");
+
+        let insert = {
+            let window = self.clone();
+            let visible = visible.clone();
+            let dialog_weak = dialog.downgrade();
+            move |index: i32| {
+                if index < 0 {
+                    return;
+                }
+                let ent = visible.borrow().get(index as usize).cloned();
+                if let Some(ent) = ent {
+                    if let Some(e) = window.current_editor() {
+                        e.insert_text(&ent);
+                    }
+                    if let Some(d) = dialog_weak.upgrade() {
+                        d.close();
+                    }
+                }
+            }
+        };
+
+        {
+            let populate = populate.clone();
+            search.connect_search_changed(move |entry| populate(entry.text().as_str()));
+        }
+        {
+            let insert = insert.clone();
+            listbox.connect_row_activated(move |_, row| insert(row.index()));
+        }
+        {
+            let insert = insert.clone();
+            search.connect_activate(move |_| insert(0));
+        }
+
+        dialog.present();
+        search.grab_focus();
+    }
+
     fn toggle_sidebar(&self) {
         if let Some(sidebar) = self.imp().sidebar.borrow().as_ref() {
             sidebar.set_visible(!sidebar.is_visible());
@@ -2133,6 +2351,52 @@ impl MainWindow {
             if visible {
                 terminal.grab_focus();
             }
+        }
+    }
+
+    fn toggle_preview(&self) {
+        let scrolled = match self.imp().preview_scrolled.borrow().as_ref() {
+            Some(s) => s.clone(),
+            None => return,
+        };
+        let visible = !scrolled.is_visible();
+        scrolled.set_visible(visible);
+        if visible {
+            scrolled.set_width_request(420);
+            self.imp().preview_last.replace(String::new()); // force a render
+            self.refresh_preview();
+            if self.imp().preview_source_id.borrow().is_none() {
+                let window = self.clone();
+                let id = glib::timeout_add_local(std::time::Duration::from_millis(400), move || {
+                    window.refresh_preview();
+                    glib::ControlFlow::Continue
+                });
+                self.imp().preview_source_id.replace(Some(id));
+            }
+        } else if let Some(id) = self.imp().preview_source_id.borrow_mut().take() {
+            id.remove();
+        }
+    }
+
+    fn refresh_preview(&self) {
+        let (label, scrolled) = match (
+            self.imp().preview_label.borrow().as_ref().cloned(),
+            self.imp().preview_scrolled.borrow().as_ref().cloned(),
+        ) {
+            (Some(l), Some(s)) => (l, s),
+            _ => return,
+        };
+        if !scrolled.is_visible() {
+            return;
+        }
+        if let Some(editor) = self.current_editor() {
+            let text = editor.text();
+            if *self.imp().preview_last.borrow() == text {
+                return; // unchanged since last render
+            }
+            self.imp().preview_last.replace(text.clone());
+            let markup = crate::editor::markup::render_preview(&text, &editor.language_name());
+            label.set_markup(&markup);
         }
     }
 
@@ -2284,6 +2548,11 @@ mod imp {
         pub editor_terminal_paned: RefCell<Option<gtk4::Paned>>,
         pub auto_save_source_id: RefCell<Option<glib::SourceId>>,
         pub recent_files_menu: RefCell<Option<gio::Menu>>,
+        pub preview_scrolled: RefCell<Option<gtk4::ScrolledWindow>>,
+        pub preview_label: RefCell<Option<gtk4::Label>>,
+        pub preview_paned: RefCell<Option<gtk4::Paned>>,
+        pub preview_source_id: RefCell<Option<glib::SourceId>>,
+        pub preview_last: RefCell<String>,
     }
 
     #[glib::object_subclass]
