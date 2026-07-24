@@ -1,0 +1,568 @@
+//! Pure text-transformation functions used by the Text menu.
+//!
+//! These are deliberately free of any GTK / UI dependency so that they can be
+//! unit-tested without a display. Each function takes the source text and
+//! returns the transformed text; the editor layer is responsible for grabbing
+//! the selection (or whole document), applying one of these, and writing the
+//! result back inside a single undo group.
+//!
+//! The GtkTextBuffer always stores text with `\n` line endings internally
+//! (the file's original line ending is only re-applied on save), so these
+//! helpers only ever need to reason about `\n`.
+
+/// Split `text` into logical lines, remembering whether it ended with a
+/// trailing newline so it can be faithfully reconstructed.
+fn split_lines(text: &str) -> (Vec<&str>, bool) {
+    let trailing = text.ends_with('\n');
+    let body = if trailing { &text[..text.len() - 1] } else { text };
+    let lines = if body.is_empty() && !trailing {
+        Vec::new()
+    } else {
+        body.split('\n').collect()
+    };
+    (lines, trailing)
+}
+
+/// Re-join lines produced by [`split_lines`], restoring the trailing newline.
+fn rejoin<I, S>(lines: I, trailing: bool) -> String
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let mut out = String::new();
+    for (i, line) in lines.into_iter().enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        out.push_str(line.as_ref());
+    }
+    if trailing {
+        out.push('\n');
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Case
+// ---------------------------------------------------------------------------
+
+pub fn to_uppercase(text: &str) -> String {
+    text.to_uppercase()
+}
+
+pub fn to_lowercase(text: &str) -> String {
+    text.to_lowercase()
+}
+
+/// Capitalize the first letter of each word and lowercase the remainder.
+/// Apostrophes are treated as intra-word so contractions ("don't") survive.
+pub fn to_title_case(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut at_word_start = true;
+    for ch in text.chars() {
+        if ch.is_alphabetic() {
+            if at_word_start {
+                out.extend(ch.to_uppercase());
+            } else {
+                out.extend(ch.to_lowercase());
+            }
+            at_word_start = false;
+        } else {
+            out.push(ch);
+            // Keep apostrophes inside words; every other non-letter is a boundary.
+            at_word_start = !matches!(ch, '\'' | '\u{2019}');
+        }
+    }
+    out
+}
+
+/// Swap the case of every letter.
+pub fn toggle_case(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        if ch.is_uppercase() {
+            out.extend(ch.to_lowercase());
+        } else if ch.is_lowercase() {
+            out.extend(ch.to_uppercase());
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Line operations
+// ---------------------------------------------------------------------------
+
+/// Sort lines. `descending` reverses order, `case_insensitive` folds case for
+/// comparison, `remove_duplicates` drops repeated lines after sorting.
+pub fn sort_lines(text: &str, descending: bool, case_insensitive: bool, remove_duplicates: bool) -> String {
+    let (lines, trailing) = split_lines(text);
+    let mut owned: Vec<String> = lines.iter().map(|s| s.to_string()).collect();
+
+    owned.sort_by(|a, b| {
+        let ord = if case_insensitive {
+            a.to_lowercase().cmp(&b.to_lowercase())
+        } else {
+            a.cmp(b)
+        };
+        if descending {
+            ord.reverse()
+        } else {
+            ord
+        }
+    });
+
+    if remove_duplicates {
+        let mut seen = std::collections::HashSet::new();
+        owned.retain(|l| {
+            let key = if case_insensitive { l.to_lowercase() } else { l.clone() };
+            seen.insert(key)
+        });
+    }
+
+    rejoin(owned, trailing)
+}
+
+/// Remove duplicate lines while preserving the original order (keeps the first
+/// occurrence of each line).
+pub fn remove_duplicate_lines(text: &str, case_insensitive: bool) -> String {
+    let (lines, trailing) = split_lines(text);
+    let mut seen = std::collections::HashSet::new();
+    let kept: Vec<&str> = lines
+        .into_iter()
+        .filter(|l| {
+            let key = if case_insensitive {
+                l.to_lowercase()
+            } else {
+                l.to_string()
+            };
+            seen.insert(key)
+        })
+        .collect();
+    rejoin(kept, trailing)
+}
+
+/// Reverse the order of lines.
+pub fn reverse_lines(text: &str) -> String {
+    let (lines, trailing) = split_lines(text);
+    rejoin(lines.into_iter().rev(), trailing)
+}
+
+/// Prefix a right-aligned line number ("`  1: `") to each line.
+pub fn add_line_numbers(text: &str) -> String {
+    let (lines, trailing) = split_lines(text);
+    let width = lines.len().to_string().len();
+    let numbered: Vec<String> = lines
+        .iter()
+        .enumerate()
+        .map(|(i, line)| format!("{:>width$}: {}", i + 1, line, width = width))
+        .collect();
+    rejoin(numbered, trailing)
+}
+
+/// Remove a leading line number (optionally followed by `:`, `.` or `)` and a
+/// space) from each line. Lines without a leading number are left untouched.
+pub fn remove_line_numbers(text: &str) -> String {
+    let (lines, trailing) = split_lines(text);
+    let stripped: Vec<String> = lines
+        .iter()
+        .map(|line| {
+            let bytes = line.as_bytes();
+            let mut i = 0;
+            while i < bytes.len() && (bytes[i] == b' ' || bytes[i] == b'\t') {
+                i += 1;
+            }
+            let digits_start = i;
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+            if i == digits_start {
+                return line.to_string(); // no leading number
+            }
+            if i < bytes.len() && matches!(bytes[i], b':' | b'.' | b')') {
+                i += 1;
+            }
+            if i < bytes.len() && (bytes[i] == b' ' || bytes[i] == b'\t') {
+                i += 1;
+            }
+            line[i..].to_string()
+        })
+        .collect();
+    rejoin(stripped, trailing)
+}
+
+/// Wrap each line in `prefix` and `suffix`.
+pub fn prefix_suffix_lines(text: &str, prefix: &str, suffix: &str) -> String {
+    let (lines, trailing) = split_lines(text);
+    let out: Vec<String> = lines
+        .iter()
+        .map(|line| format!("{}{}{}", prefix, line, suffix))
+        .collect();
+    rejoin(out, trailing)
+}
+
+// ---------------------------------------------------------------------------
+// Whitespace / cleanup
+// ---------------------------------------------------------------------------
+
+/// Remove trailing spaces and tabs from every line.
+pub fn trim_trailing_whitespace(text: &str) -> String {
+    let (lines, trailing) = split_lines(text);
+    let out: Vec<&str> = lines
+        .iter()
+        .map(|line| line.trim_end_matches([' ', '\t']))
+        .collect();
+    rejoin(out, trailing)
+}
+
+/// Remove "gremlins": control characters other than tab and newline (NUL, bell,
+/// form feed, DEL, C1 controls, etc.).
+pub fn zap_gremlins(text: &str) -> String {
+    text.chars()
+        .filter(|&c| c == '\n' || c == '\t' || !c.is_control())
+        .collect()
+}
+
+/// Expand every tab into spaces up to the next multiple of `tab_width`,
+/// tracking the visual column and resetting at each newline.
+pub fn detab(text: &str, tab_width: usize) -> String {
+    let tw = tab_width.max(1);
+    let mut out = String::with_capacity(text.len());
+    let mut col = 0;
+    for ch in text.chars() {
+        match ch {
+            '\t' => {
+                let spaces = tw - (col % tw);
+                for _ in 0..spaces {
+                    out.push(' ');
+                }
+                col += spaces;
+            }
+            '\n' => {
+                out.push('\n');
+                col = 0;
+            }
+            _ => {
+                out.push(ch);
+                col += 1;
+            }
+        }
+    }
+    out
+}
+
+/// Convert the *leading* whitespace of each line into tabs where a tab stop is
+/// reached, preserving visual indentation. Only indentation is touched so that
+/// spaces inside prose or code are never disturbed.
+pub fn entab(text: &str, tab_width: usize) -> String {
+    let tw = tab_width.max(1);
+    let (lines, trailing) = split_lines(text);
+    let out: Vec<String> = lines.iter().map(|line| entab_leading(line, tw)).collect();
+    rejoin(out, trailing)
+}
+
+fn entab_leading(line: &str, tw: usize) -> String {
+    let indent_end = line
+        .find(|c: char| c != ' ' && c != '\t')
+        .unwrap_or(line.len());
+    let (indent, rest) = line.split_at(indent_end);
+
+    // Visual width of the existing indentation.
+    let mut end_col = 0;
+    for ch in indent.chars() {
+        if ch == '\t' {
+            end_col += tw - (end_col % tw);
+        } else {
+            end_col += 1;
+        }
+    }
+
+    let mut out = String::with_capacity(line.len());
+    let mut col = 0;
+    loop {
+        let next_stop = col + (tw - (col % tw));
+        if next_stop <= end_col {
+            out.push('\t');
+            col = next_stop;
+        } else {
+            break;
+        }
+    }
+    while col < end_col {
+        out.push(' ');
+        col += 1;
+    }
+    out.push_str(rest);
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Quotes
+// ---------------------------------------------------------------------------
+
+/// Convert curly/smart quotes back to straight ASCII quotes.
+pub fn straighten_quotes(text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            '\u{201C}' | '\u{201D}' | '\u{201E}' | '\u{201F}' => '"',
+            '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}' => '\'',
+            other => other,
+        })
+        .collect()
+}
+
+/// Convert straight quotes into typographic ("smart") quotes based on context.
+pub fn educate_quotes(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    for i in 0..chars.len() {
+        let prev = if i > 0 { Some(chars[i - 1]) } else { None };
+        match chars[i] {
+            '"' => out.push(if is_opening_context(prev) {
+                '\u{201C}' // “
+            } else {
+                '\u{201D}' // ”
+            }),
+            '\'' => {
+                if prev.is_some_and(|p| p.is_alphanumeric()) {
+                    out.push('\u{2019}'); // ’ apostrophe / closing
+                } else if is_opening_context(prev) {
+                    out.push('\u{2018}'); // ‘ opening
+                } else {
+                    out.push('\u{2019}'); // ’ closing
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn is_opening_context(prev: Option<char>) -> bool {
+    match prev {
+        None => true,
+        Some(p) => p.is_whitespace() || matches!(p, '(' | '[' | '{' | '<' | '\u{2014}' | '\u{2013}'),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Wrapping
+// ---------------------------------------------------------------------------
+
+/// Join all lines of the selection into paragraphs separated by blank lines,
+/// collapsing internal runs of whitespace to a single space. Useful for undoing
+/// hard-wrapped text ("Remove Line Breaks").
+pub fn remove_line_breaks(text: &str) -> String {
+    let (lines, trailing) = split_lines(text);
+    let mut out: Vec<String> = Vec::new();
+    let mut current: Vec<&str> = Vec::new();
+    for line in &lines {
+        if line.trim().is_empty() {
+            if !current.is_empty() {
+                out.push(current.join(" "));
+                current.clear();
+            }
+            out.push(String::new());
+        } else {
+            current.push(line.trim());
+        }
+    }
+    if !current.is_empty() {
+        out.push(current.join(" "));
+    }
+    rejoin(out, trailing)
+}
+
+/// Greedily hard-wrap text to `width` columns, reflowing paragraphs (runs of
+/// non-blank lines) and preserving blank lines as paragraph separators.
+pub fn hard_wrap(text: &str, width: usize) -> String {
+    let width = width.max(1);
+    let (lines, trailing) = split_lines(text);
+    let mut out: Vec<String> = Vec::new();
+    let mut paragraph: Vec<&str> = Vec::new();
+    for line in &lines {
+        if line.trim().is_empty() {
+            wrap_paragraph(&paragraph, width, &mut out);
+            paragraph.clear();
+            out.push(String::new());
+        } else {
+            paragraph.push(line);
+        }
+    }
+    wrap_paragraph(&paragraph, width, &mut out);
+    rejoin(out, trailing)
+}
+
+fn wrap_paragraph(paragraph: &[&str], width: usize, out: &mut Vec<String>) {
+    if paragraph.is_empty() {
+        return;
+    }
+    let joined = paragraph.join(" ");
+    let mut current = String::new();
+    for word in joined.split_whitespace() {
+        if current.is_empty() {
+            current.push_str(word);
+        } else if current.chars().count() + 1 + word.chars().count() <= width {
+            current.push(' ');
+            current.push_str(word);
+        } else {
+            out.push(std::mem::take(&mut current));
+            current.push_str(word);
+        }
+    }
+    if !current.is_empty() {
+        out.push(current);
+    }
+}
+
+// ===========================================================================
+// Tests
+// ===========================================================================
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn case_transforms() {
+        assert_eq!(to_uppercase("Hello, World"), "HELLO, WORLD");
+        assert_eq!(to_lowercase("Hello, World"), "hello, world");
+        assert_eq!(to_title_case("hello world"), "Hello World");
+        assert_eq!(to_title_case("don't stop"), "Don't Stop");
+        assert_eq!(to_title_case("HELLO-world"), "Hello-World");
+        assert_eq!(toggle_case("Hello"), "hELLO");
+    }
+
+    #[test]
+    fn title_case_is_unicode_aware() {
+        assert_eq!(to_title_case("étude café"), "Étude Café");
+    }
+
+    #[test]
+    fn sort_basic_ascending() {
+        assert_eq!(sort_lines("banana\napple\ncherry\n", false, false, false), "apple\nbanana\ncherry\n");
+    }
+
+    #[test]
+    fn sort_descending() {
+        assert_eq!(sort_lines("apple\nbanana\ncherry", true, false, false), "cherry\nbanana\napple");
+    }
+
+    #[test]
+    fn sort_case_insensitive() {
+        assert_eq!(sort_lines("Banana\napple\nCherry\n", false, true, false), "apple\nBanana\nCherry\n");
+    }
+
+    #[test]
+    fn sort_with_dedup() {
+        assert_eq!(sort_lines("b\na\nb\na\n", false, false, true), "a\nb\n");
+    }
+
+    #[test]
+    fn dedup_preserves_order() {
+        assert_eq!(remove_duplicate_lines("b\na\nb\nc\na\n", false), "b\na\nc\n");
+        assert_eq!(remove_duplicate_lines("A\na\nB\n", true), "A\nB\n");
+    }
+
+    #[test]
+    fn reverse() {
+        assert_eq!(reverse_lines("one\ntwo\nthree\n"), "three\ntwo\none\n");
+    }
+
+    #[test]
+    fn line_numbers_roundtrip() {
+        let numbered = add_line_numbers("alpha\nbeta\ngamma\n");
+        assert_eq!(numbered, "1: alpha\n2: beta\n3: gamma\n");
+        assert_eq!(remove_line_numbers(&numbered), "alpha\nbeta\ngamma\n");
+    }
+
+    #[test]
+    fn line_numbers_alignment() {
+        let text = (1..=10).map(|_| "x").collect::<Vec<_>>().join("\n");
+        let numbered = add_line_numbers(&text);
+        assert!(numbered.starts_with(" 1: x\n"));
+        assert!(numbered.contains("10: x"));
+    }
+
+    #[test]
+    fn remove_line_numbers_leaves_plain_lines() {
+        assert_eq!(remove_line_numbers("hello\n42 answers\n"), "hello\nanswers\n");
+    }
+
+    #[test]
+    fn prefix_suffix() {
+        assert_eq!(prefix_suffix_lines("a\nb\n", "<", ">"), "<a>\n<b>\n");
+        assert_eq!(prefix_suffix_lines("x", "// ", ""), "// x");
+    }
+
+    #[test]
+    fn trim_trailing() {
+        assert_eq!(trim_trailing_whitespace("a  \nb\t\nc\n"), "a\nb\nc\n");
+    }
+
+    #[test]
+    fn zap() {
+        assert_eq!(zap_gremlins("a\u{0}b\u{7}c\td\n"), "abc\td\n");
+    }
+
+    #[test]
+    fn detab_respects_tab_stops() {
+        assert_eq!(detab("\tx", 4), "    x");
+        assert_eq!(detab("a\tb", 4), "a   b");
+        assert_eq!(detab("ab\tc", 4), "ab  c");
+    }
+
+    #[test]
+    fn entab_leading_only() {
+        assert_eq!(entab("    x", 4), "\tx");
+        assert_eq!(entab("        x", 4), "\t\tx");
+        // Interior spaces are preserved (prose is never mangled).
+        assert_eq!(entab("the quick", 4), "the quick");
+    }
+
+    #[test]
+    fn entab_detab_indentation_roundtrip() {
+        assert_eq!(detab(&entab("        code", 4), 4), "        code");
+    }
+
+    #[test]
+    fn straighten() {
+        assert_eq!(straighten_quotes("\u{201C}hi\u{201D} \u{2018}yo\u{2019}"), "\"hi\" 'yo'");
+    }
+
+    #[test]
+    fn educate() {
+        assert_eq!(educate_quotes("\"hi\""), "\u{201C}hi\u{201D}");
+        assert_eq!(educate_quotes("don't"), "don\u{2019}t");
+        assert_eq!(educate_quotes("'quoted'"), "\u{2018}quoted\u{2019}");
+    }
+
+    #[test]
+    fn wrap_reflows_paragraph() {
+        let input = "the quick brown\nfox jumps\n";
+        // width 9 -> "the quick" (9) then "brown fox" (9) then "jumps"
+        assert_eq!(hard_wrap(input, 9), "the quick\nbrown fox\njumps\n");
+    }
+
+    #[test]
+    fn wrap_preserves_blank_lines() {
+        let input = "a b c\n\nd e f\n";
+        assert_eq!(hard_wrap(input, 3), "a b\nc\n\nd e\nf\n");
+    }
+
+    #[test]
+    fn remove_breaks_joins_paragraphs() {
+        assert_eq!(remove_line_breaks("one\ntwo\n\nthree\nfour\n"), "one two\n\nthree four\n");
+    }
+
+    #[test]
+    fn empty_input_is_stable() {
+        for f in [to_uppercase, to_lowercase, to_title_case, reverse_lines, zap_gremlins] {
+            assert_eq!(f(""), "");
+        }
+        assert_eq!(sort_lines("", false, false, false), "");
+        assert_eq!(hard_wrap("", 10), "");
+    }
+}

@@ -851,6 +851,69 @@ impl EditorView {
             buffer.end_user_action();
         }
     }
+
+    /// The editor's configured tab width, used by column-aware transforms.
+    pub fn tab_width(&self) -> usize {
+        self.imp()
+            .source_view
+            .borrow()
+            .as_ref()
+            .map(|v| v.tab_width() as usize)
+            .unwrap_or(4)
+    }
+
+    /// Apply a pure text transformation to the current selection, or to the
+    /// whole document when nothing is selected. When `line_based` is true the
+    /// selection is first expanded to cover whole lines (for line-oriented
+    /// operations such as sorting or prefixing). The edit is wrapped in a
+    /// single undo group and the result is re-selected.
+    pub fn apply_transform<F>(&self, line_based: bool, f: F)
+    where
+        F: Fn(&str) -> String,
+    {
+        if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
+            let buffer = source_view.buffer();
+
+            let (mut start, mut end, had_selection) = match buffer.selection_bounds() {
+                Some((s, e)) => (s, e, true),
+                None => (buffer.start_iter(), buffer.end_iter(), false),
+            };
+
+            if line_based && had_selection {
+                start.set_line_offset(0);
+                // If the selection ends exactly at the start of a line, don't
+                // pull in that following line.
+                if end.line_offset() == 0 && end.offset() > start.offset() {
+                    end.backward_char();
+                }
+                if !end.ends_line() {
+                    end.forward_to_line_end();
+                }
+            }
+
+            let original = buffer.text(&start, &end, true).to_string();
+            let transformed = f(&original);
+            if transformed == original {
+                return;
+            }
+
+            let start_offset = start.offset();
+
+            buffer.begin_user_action();
+            buffer.delete(&mut start, &mut end);
+            let mut insert_iter = buffer.iter_at_offset(start_offset);
+            buffer.insert(&mut insert_iter, &transformed);
+            buffer.end_user_action();
+
+            let new_start = buffer.iter_at_offset(start_offset);
+            let new_end = buffer.iter_at_offset(start_offset + transformed.chars().count() as i32);
+            if had_selection {
+                buffer.select_range(&new_start, &new_end);
+            } else {
+                buffer.place_cursor(&new_start);
+            }
+        }
+    }
 }
 
 mod imp {

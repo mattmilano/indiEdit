@@ -218,6 +218,42 @@ impl MainWindow {
 
         menu.append_submenu(Some("Edit"), &edit_menu);
 
+        // Text menu (BBEdit-style text transformations)
+        let text_menu = gio::Menu::new();
+
+        let case_menu = gio::Menu::new();
+        case_menu.append(Some("UPPERCASE"), Some("win.text-uppercase"));
+        case_menu.append(Some("lowercase"), Some("win.text-lowercase"));
+        case_menu.append(Some("Title Case"), Some("win.text-title-case"));
+        case_menu.append(Some("Toggle Case"), Some("win.text-toggle-case"));
+        text_menu.append_submenu(Some("Change Case"), &case_menu);
+
+        let lines_menu = gio::Menu::new();
+        lines_menu.append(Some("Sort Lines"), Some("win.text-sort"));
+        lines_menu.append(Some("Sort Lines (Descending)"), Some("win.text-sort-desc"));
+        lines_menu.append(Some("Remove Duplicate Lines"), Some("win.text-dedup"));
+        lines_menu.append(Some("Reverse Lines"), Some("win.text-reverse"));
+        lines_menu.append(Some("Add Line Numbers"), Some("win.text-add-line-numbers"));
+        lines_menu.append(Some("Remove Line Numbers"), Some("win.text-remove-line-numbers"));
+        lines_menu.append(Some("Prefix/Suffix Lines..."), Some("win.text-prefix-suffix"));
+        text_menu.append_submenu(Some("Lines"), &lines_menu);
+
+        let whitespace_menu = gio::Menu::new();
+        whitespace_menu.append(Some("Hard Wrap"), Some("win.text-hard-wrap"));
+        whitespace_menu.append(Some("Remove Line Breaks"), Some("win.text-remove-line-breaks"));
+        whitespace_menu.append(Some("Trim Trailing Whitespace"), Some("win.text-trim-trailing"));
+        whitespace_menu.append(Some("Entab (Spaces to Tabs)"), Some("win.text-entab"));
+        whitespace_menu.append(Some("Detab (Tabs to Spaces)"), Some("win.text-detab"));
+        whitespace_menu.append(Some("Zap Gremlins"), Some("win.text-zap-gremlins"));
+        text_menu.append_submenu(Some("Whitespace"), &whitespace_menu);
+
+        let quotes_menu = gio::Menu::new();
+        quotes_menu.append(Some("Straighten Quotes"), Some("win.text-straighten-quotes"));
+        quotes_menu.append(Some("Educate Quotes"), Some("win.text-educate-quotes"));
+        text_menu.append_submenu(Some("Quotes"), &quotes_menu);
+
+        menu.append_submenu(Some("Text"), &text_menu);
+
         // Search menu
         let search_menu = gio::Menu::new();
         search_menu.append(Some("Find..."), Some("win.find"));
@@ -484,6 +520,79 @@ impl MainWindow {
             })
             .build();
 
+        // Text transformation actions (BBEdit-style Text menu)
+        use crate::editor::transforms as tx;
+
+        let action_text_uppercase = gio::ActionEntry::builder("text-uppercase")
+            .activate(|win: &Self, _, _| win.editor_action(|e| e.apply_transform(false, tx::to_uppercase)))
+            .build();
+        let action_text_lowercase = gio::ActionEntry::builder("text-lowercase")
+            .activate(|win: &Self, _, _| win.editor_action(|e| e.apply_transform(false, tx::to_lowercase)))
+            .build();
+        let action_text_title_case = gio::ActionEntry::builder("text-title-case")
+            .activate(|win: &Self, _, _| win.editor_action(|e| e.apply_transform(false, tx::to_title_case)))
+            .build();
+        let action_text_toggle_case = gio::ActionEntry::builder("text-toggle-case")
+            .activate(|win: &Self, _, _| win.editor_action(|e| e.apply_transform(false, tx::toggle_case)))
+            .build();
+
+        let action_text_sort = gio::ActionEntry::builder("text-sort")
+            .activate(|win: &Self, _, _| win.editor_action(|e| e.apply_transform(true, |t| tx::sort_lines(t, false, false, false))))
+            .build();
+        let action_text_sort_desc = gio::ActionEntry::builder("text-sort-desc")
+            .activate(|win: &Self, _, _| win.editor_action(|e| e.apply_transform(true, |t| tx::sort_lines(t, true, false, false))))
+            .build();
+        let action_text_dedup = gio::ActionEntry::builder("text-dedup")
+            .activate(|win: &Self, _, _| win.editor_action(|e| e.apply_transform(true, |t| tx::remove_duplicate_lines(t, false))))
+            .build();
+        let action_text_reverse = gio::ActionEntry::builder("text-reverse")
+            .activate(|win: &Self, _, _| win.editor_action(|e| e.apply_transform(true, tx::reverse_lines)))
+            .build();
+        let action_text_add_line_numbers = gio::ActionEntry::builder("text-add-line-numbers")
+            .activate(|win: &Self, _, _| win.editor_action(|e| e.apply_transform(true, tx::add_line_numbers)))
+            .build();
+        let action_text_remove_line_numbers = gio::ActionEntry::builder("text-remove-line-numbers")
+            .activate(|win: &Self, _, _| win.editor_action(|e| e.apply_transform(true, tx::remove_line_numbers)))
+            .build();
+        let action_text_prefix_suffix = gio::ActionEntry::builder("text-prefix-suffix")
+            .activate(|win: &Self, _, _| win.show_prefix_suffix_dialog())
+            .build();
+
+        let action_text_hard_wrap = gio::ActionEntry::builder("text-hard-wrap")
+            .activate(|win: &Self, _, _| win.editor_action(|e| {
+                let width = Settings::load().right_margin_position as usize;
+                e.apply_transform(true, move |t| tx::hard_wrap(t, width));
+            }))
+            .build();
+        let action_text_remove_line_breaks = gio::ActionEntry::builder("text-remove-line-breaks")
+            .activate(|win: &Self, _, _| win.editor_action(|e| e.apply_transform(true, tx::remove_line_breaks)))
+            .build();
+        let action_text_trim_trailing = gio::ActionEntry::builder("text-trim-trailing")
+            .activate(|win: &Self, _, _| win.editor_action(|e| e.apply_transform(true, tx::trim_trailing_whitespace)))
+            .build();
+        let action_text_entab = gio::ActionEntry::builder("text-entab")
+            .activate(|win: &Self, _, _| win.editor_action(|e| {
+                let tw = e.tab_width();
+                e.apply_transform(true, move |t| tx::entab(t, tw));
+            }))
+            .build();
+        let action_text_detab = gio::ActionEntry::builder("text-detab")
+            .activate(|win: &Self, _, _| win.editor_action(|e| {
+                let tw = e.tab_width();
+                e.apply_transform(true, move |t| tx::detab(t, tw));
+            }))
+            .build();
+        let action_text_zap_gremlins = gio::ActionEntry::builder("text-zap-gremlins")
+            .activate(|win: &Self, _, _| win.editor_action(|e| e.apply_transform(false, tx::zap_gremlins)))
+            .build();
+
+        let action_text_straighten_quotes = gio::ActionEntry::builder("text-straighten-quotes")
+            .activate(|win: &Self, _, _| win.editor_action(|e| e.apply_transform(false, tx::straighten_quotes)))
+            .build();
+        let action_text_educate_quotes = gio::ActionEntry::builder("text-educate-quotes")
+            .activate(|win: &Self, _, _| win.editor_action(|e| e.apply_transform(false, tx::educate_quotes)))
+            .build();
+
         self.add_action_entries([
             action_new,
             action_open,
@@ -522,6 +631,25 @@ impl MainWindow {
             action_unindent,
             action_clear_recent,
             action_print,
+            action_text_uppercase,
+            action_text_lowercase,
+            action_text_title_case,
+            action_text_toggle_case,
+            action_text_sort,
+            action_text_sort_desc,
+            action_text_dedup,
+            action_text_reverse,
+            action_text_add_line_numbers,
+            action_text_remove_line_numbers,
+            action_text_prefix_suffix,
+            action_text_hard_wrap,
+            action_text_remove_line_breaks,
+            action_text_trim_trailing,
+            action_text_entab,
+            action_text_detab,
+            action_text_zap_gremlins,
+            action_text_straighten_quotes,
+            action_text_educate_quotes,
         ]);
     }
 
@@ -1024,6 +1152,85 @@ impl MainWindow {
         if let Some(tab_view) = self.imp().tab_view.borrow().as_ref() {
             tab_view.show_goto_line_dialog(self);
         }
+    }
+
+    fn show_prefix_suffix_dialog(&self) {
+        let dialog = gtk4::Window::builder()
+            .title("Prefix/Suffix Lines")
+            .modal(true)
+            .transient_for(self)
+            .default_width(380)
+            .build();
+
+        let vbox = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+        vbox.set_margin_all(12);
+        dialog.set_child(Some(&vbox));
+
+        let prefix_label = gtk4::Label::new(Some("Prefix (added to the start of each line):"));
+        prefix_label.set_halign(gtk4::Align::Start);
+        let prefix_entry = gtk4::Entry::new();
+        prefix_entry.set_hexpand(true);
+
+        let suffix_label = gtk4::Label::new(Some("Suffix (added to the end of each line):"));
+        suffix_label.set_halign(gtk4::Align::Start);
+        suffix_label.set_margin_top(6);
+        let suffix_entry = gtk4::Entry::new();
+        suffix_entry.set_hexpand(true);
+
+        vbox.append(&prefix_label);
+        vbox.append(&prefix_entry);
+        vbox.append(&suffix_label);
+        vbox.append(&suffix_entry);
+
+        let button_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        button_box.set_halign(gtk4::Align::End);
+        button_box.set_margin_top(12);
+        let cancel_btn = gtk4::Button::with_label("Cancel");
+        let apply_btn = gtk4::Button::with_label("Apply");
+        apply_btn.add_css_class("suggested-action");
+        button_box.append(&cancel_btn);
+        button_box.append(&apply_btn);
+        vbox.append(&button_box);
+
+        let dialog_weak = dialog.downgrade();
+        cancel_btn.connect_clicked(move |_| {
+            if let Some(d) = dialog_weak.upgrade() {
+                d.close();
+            }
+        });
+
+        let window = self.clone();
+        let dialog_weak = dialog.downgrade();
+        let prefix_entry_c = prefix_entry.clone();
+        let suffix_entry_c = suffix_entry.clone();
+        apply_btn.connect_clicked(move |_| {
+            let prefix = prefix_entry_c.text().to_string();
+            let suffix = suffix_entry_c.text().to_string();
+            if prefix.is_empty() && suffix.is_empty() {
+                if let Some(d) = dialog_weak.upgrade() {
+                    d.close();
+                }
+                return;
+            }
+            if let Some(tab_view) = window.imp().tab_view.borrow().as_ref() {
+                if let Some(editor) = tab_view.current_editor() {
+                    editor.apply_transform(true, move |t| {
+                        crate::editor::transforms::prefix_suffix_lines(t, &prefix, &suffix)
+                    });
+                }
+            }
+            if let Some(d) = dialog_weak.upgrade() {
+                d.close();
+            }
+        });
+
+        // Apply when Enter is pressed in either field.
+        let apply_btn_c = apply_btn.clone();
+        prefix_entry.connect_activate(move |_| apply_btn_c.emit_clicked());
+        let apply_btn_c = apply_btn.clone();
+        suffix_entry.connect_activate(move |_| apply_btn_c.emit_clicked());
+
+        dialog.present();
     }
 
     fn toggle_sidebar(&self) {
