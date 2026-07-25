@@ -14,6 +14,50 @@ A high-performance text editor for Linux, built with GTK4 and Rust.
 - **Session Management**: Optionally restore previous session on startup
 - **Keyboard-Driven**: Extensive keyboard shortcuts for efficient editing
 
+### Text Transformations
+
+A BBEdit-inspired **Text** menu for working on the selection, or the whole
+document when nothing is selected. Every transformation is a single undo step.
+
+- **Change Case**: UPPERCASE, lowercase, Title Case, Toggle Case
+- **Lines**: sort (ascending/descending, with a dialog for case-insensitive
+  and de-duplicating sorts), remove duplicate lines, reverse lines,
+  add/remove line numbers, prefix/suffix lines
+- **Whitespace**: hard wrap, remove line breaks, trim trailing whitespace,
+  entab, detab, zap gremlins
+- **Quotes**: straighten quotes, educate (smart) quotes
+- **Process Lines**: grep-style line processing (literal or regular
+  expression) to remove matching lines, keep only matching lines, or copy
+  matching lines into a new document
+- **Columns**: extract, cut, or delete a column of delimited text (CSV, TSV,
+  and similar formats)
+- **Text Factory**: chain transformations into a reusable pipeline, apply it in
+  one step, and save or load named factories
+
+### Code Navigation
+
+- **Go to Symbol**: a filterable list of functions, classes, and Markdown
+  headings in the current document, with click-to-jump. Recognises Rust,
+  Python, Go, JavaScript/TypeScript, C-family languages, Ruby, and Markdown,
+  with a generic fallback for everything else.
+- **Code Folding**: collapse and expand brace-delimited blocks
+
+### Search and Compare
+
+- **Live Highlighting**: every match highlights as you type, with a match count
+- **Search History**: recall previous searches with the Up and Down arrows in
+  the find field
+- **Find Differences**: compare the current document against another file and
+  open the result as a syntax-highlighted unified diff
+
+### Web Authoring
+
+- **Live Preview**: a side pane that renders Markdown and HTML as you type
+- **Markup Menu**: wrap the selection in common HTML tags (bold, italic, code,
+  anchor, paragraph, headings, lists, blockquote, preformatted), insert line
+  breaks and horizontal rules, and close the current tag
+- **HTML Entities**: a filterable palette for inserting entities
+
 ## Requirements
 
 ### Build Dependencies
@@ -49,6 +93,14 @@ meson setup build
 meson compile -C build
 ```
 
+For day-to-day development you can skip Meson and build with Cargo directly.
+The binary has no runtime dependency on installed schemas or resources, so it
+runs straight from the target directory:
+
+```bash
+cargo run
+```
+
 ## Running
 
 ```bash
@@ -60,6 +112,18 @@ Or after installation:
 ```bash
 inditext
 ```
+
+## Testing
+
+```bash
+cargo test --bin inditext
+```
+
+The text transformations, symbol scanner, folding, diff engine, and markup
+renderer are implemented as UI-free modules under `src/editor/` so they can be
+tested without a display. The suite also checks that every shortcut advertised
+in the keyboard-shortcuts window is actually bound to an action, and that no
+accelerator is bound twice.
 
 ## Installation
 
@@ -109,14 +173,42 @@ flatpak-builder --user --install build-dir flatpak/org.inditext.IndiText.json
 | Ctrl+H | Find and replace |
 | Ctrl+Shift+F | Find in files |
 | Ctrl+G | Go to line |
+| Ctrl+Shift+O | Go to symbol |
+| Ctrl+Shift+D | Find differences |
+
+In the find field, Up and Down recall previous searches.
+
+### Text
+| Shortcut | Action |
+|----------|--------|
+| Ctrl+Shift+U | UPPERCASE |
+| Ctrl+Shift+L | lowercase |
+| Ctrl+Shift+T | Title Case |
+| Ctrl+Alt+S | Sort lines |
+| Ctrl+Alt+P | Process lines |
+| Ctrl+Alt+C | Columns |
+| Ctrl+Alt+T | Text factory |
+| Ctrl+Alt+W | Trim trailing whitespace |
+| Ctrl+Alt+Q | Hard wrap |
+
+### Markup
+| Shortcut | Action |
+|----------|--------|
+| Ctrl+B | Bold |
+| Ctrl+I | Italic |
+| Ctrl+Shift+. | Close current tag |
+| Ctrl+Shift+E | HTML entities |
 
 ### View
 | Shortcut | Action |
 |----------|--------|
 | F9 | Toggle sidebar |
 | F4 | Toggle terminal |
+| F7 | Toggle preview |
 | Ctrl+Alt+Right | Split horizontally |
 | Ctrl+Alt+Down | Split vertically |
+| Ctrl+Shift+[ | Fold current block |
+| Ctrl+Shift+] | Unfold all |
 | Ctrl++ | Zoom in |
 | Ctrl+- | Zoom out |
 | Ctrl+0 | Reset zoom |

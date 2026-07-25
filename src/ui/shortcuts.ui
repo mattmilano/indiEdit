@@ -145,6 +145,106 @@
                 <property name="accelerator">&lt;Control&gt;g</property>
               </object>
             </child>
+            <child>
+              <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">Go to symbol</property>
+                <property name="accelerator">&lt;Control&gt;&lt;Shift&gt;o</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">Find differences</property>
+                <property name="accelerator">&lt;Control&gt;&lt;Shift&gt;d</property>
+              </object>
+            </child>
+          </object>
+        </child>
+        <child>
+          <object class="GtkShortcutsGroup">
+            <property name="title" translatable="yes">Text</property>
+            <child>
+              <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">UPPERCASE</property>
+                <property name="accelerator">&lt;Control&gt;&lt;Shift&gt;u</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">lowercase</property>
+                <property name="accelerator">&lt;Control&gt;&lt;Shift&gt;l</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">Title Case</property>
+                <property name="accelerator">&lt;Control&gt;&lt;Shift&gt;t</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">Sort lines</property>
+                <property name="accelerator">&lt;Control&gt;&lt;Alt&gt;s</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">Process lines</property>
+                <property name="accelerator">&lt;Control&gt;&lt;Alt&gt;p</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">Columns</property>
+                <property name="accelerator">&lt;Control&gt;&lt;Alt&gt;c</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">Text factory</property>
+                <property name="accelerator">&lt;Control&gt;&lt;Alt&gt;t</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">Trim trailing whitespace</property>
+                <property name="accelerator">&lt;Control&gt;&lt;Alt&gt;w</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">Hard wrap</property>
+                <property name="accelerator">&lt;Control&gt;&lt;Alt&gt;q</property>
+              </object>
+            </child>
+          </object>
+        </child>
+        <child>
+          <object class="GtkShortcutsGroup">
+            <property name="title" translatable="yes">Markup</property>
+            <child>
+              <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">Bold</property>
+                <property name="accelerator">&lt;Control&gt;b</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">Italic</property>
+                <property name="accelerator">&lt;Control&gt;i</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">Close current tag</property>
+                <property name="accelerator">&lt;Control&gt;&lt;Shift&gt;period</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">HTML entities</property>
+                <property name="accelerator">&lt;Control&gt;&lt;Shift&gt;e</property>
+              </object>
+            </child>
           </object>
         </child>
         <child>
@@ -160,6 +260,24 @@
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Toggle terminal</property>
                 <property name="accelerator">F4</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">Toggle preview</property>
+                <property name="accelerator">F7</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">Fold current block</property>
+                <property name="accelerator">&lt;Control&gt;&lt;Shift&gt;bracketleft</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">Unfold all</property>
+                <property name="accelerator">&lt;Control&gt;&lt;Shift&gt;bracketright</property>
               </object>
             </child>
             <child>

@@ -89,6 +89,35 @@ impl IndiTextApp {
         self.set_accels_for_action("win.zoom-in", &["<Control>plus", "<Control>equal"]);
         self.set_accels_for_action("win.zoom-out", &["<Control>minus"]);
         self.set_accels_for_action("win.zoom-reset", &["<Control>0"]);
+
+        // Text transformations. Case changes get Control+Shift; the option
+        // dialogs and less frequent cleanups get Control+Alt.
+        self.set_accels_for_action("win.text-uppercase", &["<Control><Shift>u"]);
+        self.set_accels_for_action("win.text-lowercase", &["<Control><Shift>l"]);
+        self.set_accels_for_action("win.text-title-case", &["<Control><Shift>t"]);
+        self.set_accels_for_action("win.text-sort-dialog", &["<Control><Alt>s"]);
+        self.set_accels_for_action("win.text-process-lines", &["<Control><Alt>p"]);
+        self.set_accels_for_action("win.text-columns", &["<Control><Alt>c"]);
+        self.set_accels_for_action("win.text-factory", &["<Control><Alt>t"]);
+        self.set_accels_for_action("win.text-trim-trailing", &["<Control><Alt>w"]);
+        self.set_accels_for_action("win.text-hard-wrap", &["<Control><Alt>q"]);
+
+        // Navigation and folding.
+        self.set_accels_for_action("win.goto-symbol", &["<Control><Shift>o"]);
+        self.set_accels_for_action("win.fold-current", &["<Control><Shift>bracketleft"]);
+        self.set_accels_for_action("win.unfold-all", &["<Control><Shift>bracketright"]);
+
+        // Search and compare.
+        self.set_accels_for_action("win.find-differences", &["<Control><Shift>d"]);
+
+        // Preview joins the F4/F9 panel-toggle family.
+        self.set_accels_for_action("win.toggle-preview", &["F7"]);
+
+        // Markup (web authoring).
+        self.set_accels_for_action("win.markup-bold", &["<Control>b"]);
+        self.set_accels_for_action("win.markup-italic", &["<Control>i"]);
+        self.set_accels_for_action("win.markup-close-tag", &["<Control><Shift>period"]);
+        self.set_accels_for_action("win.markup-entities", &["<Control><Shift>e"]);
     }
 
     fn create_window(&self) -> MainWindow {
@@ -129,6 +158,73 @@ impl IndiTextApp {
 
     pub fn settings(&self) -> Settings {
         self.imp().settings.borrow().clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// Accelerators registered via `set_accels_for_action`, parsed out of this
+    /// source file. Each call sits on one line: the first string literal is the
+    /// action name and the rest are its accelerators.
+    fn registered_accels() -> Vec<String> {
+        let source = include_str!("app.rs");
+        let literal = regex::Regex::new(r#""([^"]*)""#).unwrap();
+        let mut accels = Vec::new();
+        for line in source.lines() {
+            if !line.contains("set_accels_for_action(") {
+                continue;
+            }
+            for cap in literal.captures_iter(line).skip(1) {
+                accels.push(cap[1].to_string());
+            }
+        }
+        accels
+    }
+
+    /// Accelerators advertised by the keyboard-shortcuts help window.
+    fn documented_accels() -> Vec<String> {
+        let ui = include_str!("ui/shortcuts.ui");
+        let re = regex::Regex::new(
+            r#"<property name="accelerator">([^<]*(?:&[a-z]+;[^<]*)*)</property>"#,
+        )
+        .unwrap();
+        re.captures_iter(ui)
+            .map(|c| {
+                c[1].replace("&lt;", "<")
+                    .replace("&gt;", ">")
+                    .replace("&amp;", "&")
+            })
+            .collect()
+    }
+
+    #[test]
+    fn shortcuts_window_matches_registered_accelerators() {
+        let registered = registered_accels();
+        assert!(!registered.is_empty(), "no accelerators parsed from app.rs");
+
+        let documented = documented_accels();
+        assert!(!documented.is_empty(), "no accelerators parsed from shortcuts.ui");
+
+        // Every shortcut shown in the help window must actually be bound,
+        // otherwise the window advertises keys that do nothing.
+        for accel in &documented {
+            assert!(
+                registered.contains(accel),
+                "shortcuts.ui documents `{}` but no action registers it",
+                accel
+            );
+        }
+    }
+
+    #[test]
+    fn no_accelerator_is_bound_twice() {
+        let registered = registered_accels();
+        let mut seen = std::collections::HashMap::new();
+        for accel in &registered {
+            *seen.entry(accel.clone()).or_insert(0) += 1;
+        }
+        let dupes: Vec<_> = seen.iter().filter(|(_, &n)| n > 1).map(|(a, _)| a).collect();
+        assert!(dupes.is_empty(), "accelerators bound more than once: {:?}", dupes);
     }
 }
 
