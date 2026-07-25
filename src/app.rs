@@ -130,7 +130,7 @@ impl IndiEditApp {
     fn show_about_dialog(&self) {
         let dialog = gtk4::AboutDialog::builder()
             .program_name("indiEdit")
-            .logo_icon_name("org.indiedit.IndiEdit")
+            .logo_icon_name("com.indomitusgroup.indiedit")
             .version(env!("CARGO_PKG_VERSION"))
             .license_type(gtk4::License::Gpl30)
             .website("https://github.com/mattmilano/indiEdit")

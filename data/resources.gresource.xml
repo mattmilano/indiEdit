@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <gresources>
-  <gresource prefix="/org/indiedit/IndiEdit">
-    <file compressed="true" preprocess="xml-stripblanks">icons/scalable/apps/org.indiedit.IndiEdit.svg</file>
-    <file compressed="true" preprocess="xml-stripblanks">icons/symbolic/apps/org.indiedit.IndiEdit-symbolic.svg</file>
+  <gresource prefix="/com/indomitusgroup/indiedit">
+    <file compressed="true" preprocess="xml-stripblanks">icons/hicolor/scalable/apps/com.indomitusgroup.indiedit.svg</file>
+    <file compressed="true" preprocess="xml-stripblanks">icons/hicolor/symbolic/apps/com.indomitusgroup.indiedit-symbolic.svg</file>
   </gresource>
 </gresources>

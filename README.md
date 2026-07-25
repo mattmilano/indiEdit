@@ -153,7 +153,7 @@ sudo meson install -C build
 ## Flatpak
 
 ```bash
-flatpak-builder --user --install build-dir flatpak/org.indiedit.IndiEdit.json
+flatpak-builder --user --install build-dir flatpak/com.indomitusgroup.indiedit.json
 ```
 
 ## Keyboard Shortcuts
