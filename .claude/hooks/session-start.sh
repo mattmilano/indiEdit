@@ -20,8 +20,11 @@ if [ "$(id -u)" -ne 0 ]; then
 fi
 
 # Build dependencies from the README, plus xvfb so the GUI can be launched
-# headlessly to smoke-test changes.
-PACKAGES="libgtk-4-dev libgtksourceview-5-dev libvte-2.91-gtk4-dev meson xvfb"
+# headlessly to smoke-test changes. gettext and desktop-file-utils are only
+# needed by `meson setup`, which configures the translations and the desktop
+# entry, but a cargo-only build works without them.
+PACKAGES="libgtk-4-dev libgtksourceview-5-dev libvte-2.91-gtk4-dev meson xvfb \
+  gettext desktop-file-utils"
 
 # Idempotent: skip the apt work entirely when everything is already present, so
 # resume/clear/compact sessions start immediately.
@@ -29,8 +32,9 @@ needs_install=0
 for module in gtk4 gtksourceview-5 vte-2.91-gtk4; do
   pkg-config --exists "$module" 2>/dev/null || needs_install=1
 done
-command -v meson >/dev/null 2>&1 || needs_install=1
-command -v xvfb-run >/dev/null 2>&1 || needs_install=1
+for tool in meson xvfb-run msgfmt update-desktop-database; do
+  command -v "$tool" >/dev/null 2>&1 || needs_install=1
+done
 
 if [ "$needs_install" -eq 1 ]; then
   echo "Installing GTK4 build dependencies..."

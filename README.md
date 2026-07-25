@@ -67,23 +67,30 @@ document when nothing is selected. Every transformation is a single undo step.
 - GTK 4.14+
 - GtkSourceView 5.10+
 - VTE 0.74+ (GTK4 version)
+- gettext (`msgfmt`, for translations)
+- desktop-file-utils (`update-desktop-database`, for the desktop entry)
+
+The last two are needed by `meson setup`, which configures the translations
+and the desktop entry. They are not needed for a plain `cargo build`.
 
 ### Fedora
 
 ```bash
-sudo dnf install gtk4-devel gtksourceview5-devel vte291-gtk4-devel meson cargo
+sudo dnf install gtk4-devel gtksourceview5-devel vte291-gtk4-devel meson cargo \
+  gettext desktop-file-utils
 ```
 
 ### Ubuntu/Debian
 
 ```bash
-sudo apt install libgtk-4-dev libgtksourceview-5-dev libvte-2.91-gtk4-dev meson cargo
+sudo apt install libgtk-4-dev libgtksourceview-5-dev libvte-2.91-gtk4-dev meson cargo \
+  gettext desktop-file-utils
 ```
 
 ### Arch Linux
 
 ```bash
-sudo pacman -S gtk4 gtksourceview5 vte4 meson rust
+sudo pacman -S gtk4 gtksourceview5 vte4 meson rust gettext desktop-file-utils
 ```
 
 ## Building
@@ -91,6 +98,16 @@ sudo pacman -S gtk4 gtksourceview5 vte4 meson rust
 ```bash
 meson setup build
 meson compile -C build
+```
+
+If `meson compile` reports `Current directory is not a meson build directory`,
+it means `meson setup` did not finish, so no build directory was produced. The
+real error is in the output of `meson setup` itself; scroll back to the first
+`ERROR:` line, which usually names a missing dependency. Start over with:
+
+```bash
+rm -rf build
+meson setup build
 ```
 
 For day-to-day development you can skip Meson and build with Cargo directly.
