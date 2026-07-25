@@ -1,11 +1,11 @@
 [package]
-name = "inditext"
+name = "indiedit"
 version = "0.1.0"
 edition = "2021"
 authors = ["Matt Milano"]
 description = "A high-performance text editor for Linux"
 license = "GPL-3.0-or-later"
-repository = "https://github.com/mattmilano/indiText"
+repository = "https://github.com/mattmilano/indiEdit"
 
 [dependencies]
 gtk4 = { version = "0.9", features = ["v4_14"] }

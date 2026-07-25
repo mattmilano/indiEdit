@@ -1,4 +1,4 @@
-# indiText
+# indiEdit
 
 A high-performance text editor for Linux, built with GTK4 and Rust.
 
@@ -121,19 +121,19 @@ cargo run
 ## Running
 
 ```bash
-./build/inditext
+./build/indiedit
 ```
 
 Or after installation:
 
 ```bash
-inditext
+indiedit
 ```
 
 ## Testing
 
 ```bash
-cargo test --bin inditext
+cargo test --bin indiedit
 ```
 
 The text transformations, symbol scanner, folding, diff engine, and markup
@@ -153,7 +153,7 @@ sudo meson install -C build
 ## Flatpak
 
 ```bash
-flatpak-builder --user --install build-dir flatpak/org.inditext.IndiText.json
+flatpak-builder --user --install build-dir flatpak/org.indiedit.IndiEdit.json
 ```
 
 ## Keyboard Shortcuts

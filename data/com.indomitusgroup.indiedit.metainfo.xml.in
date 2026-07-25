@@ -1,13 +1,13 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <component type="desktop-application">
-  <id>com.indomitusgroup.inditext</id>
+  <id>com.indomitusgroup.indiedit</id>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>GPL-3.0-or-later</project_license>
-  <name>indiText</name>
+  <name>indiEdit</name>
   <summary>High-performance text editor</summary>
   <description>
     <p>
-      indiText is a lightweight yet powerful text editor designed for developers
+      indiEdit is a lightweight yet powerful text editor designed for developers
       and power users. It combines simplicity with advanced features to provide
       an efficient editing experience.
     </p>
@@ -26,17 +26,17 @@
   <screenshots>
     <screenshot type="default">
       <caption>Main editor window</caption>
-      <image>https://raw.githubusercontent.com/mattmilano/indiText/main/data/screenshots/main.png</image>
+      <image>https://raw.githubusercontent.com/mattmilano/indiEdit/main/data/screenshots/main.png</image>
     </screenshot>
   </screenshots>
-  <url type="homepage">https://github.com/mattmilano/indiText</url>
-  <url type="bugtracker">https://github.com/mattmilano/indiText/issues</url>
-  <url type="vcs-browser">https://github.com/mattmilano/indiText</url>
+  <url type="homepage">https://github.com/mattmilano/indiEdit</url>
+  <url type="bugtracker">https://github.com/mattmilano/indiEdit/issues</url>
+  <url type="vcs-browser">https://github.com/mattmilano/indiEdit</url>
   <developer id="com.indomitusgroup">
     <name>Matt Milano</name>
   </developer>
-  <launchable type="desktop-id">com.indomitusgroup.inditext.desktop</launchable>
-  <translation type="gettext">inditext</translation>
+  <launchable type="desktop-id">com.indomitusgroup.indiedit.desktop</launchable>
+  <translation type="gettext">indiedit</translation>
   <content_rating type="oars-1.1"/>
   <requires>
     <display_length compare="ge">360</display_length>
@@ -52,7 +52,7 @@
   <releases>
     <release version="0.1.0" date="2026-01-10">
       <description>
-        <p>Initial release of indiText.</p>
+        <p>Initial release of indiEdit.</p>
       </description>
     </release>
   </releases>

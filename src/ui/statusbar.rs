@@ -152,7 +152,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for StatusBar {
-        const NAME: &'static str = "IndiTextStatusBar";
+        const NAME: &'static str = "IndiEditStatusBar";
         type Type = super::StatusBar;
         type ParentType = gtk4::Box;
     }

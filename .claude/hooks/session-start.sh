@@ -2,7 +2,7 @@
 #
 # SessionStart hook for Claude Code on the web.
 #
-# indiText is a GTK4 application, so it cannot be compiled without the GTK
+# indiEdit is a GTK4 application, so it cannot be compiled without the GTK
 # development libraries. Remote containers start from a fresh clone with none of
 # them installed, which means `cargo build`, `cargo test`, and `cargo clippy`
 # all fail until they are. This hook installs them and warms the build.
@@ -63,8 +63,8 @@ echo "Warming the cargo build..."
 # not stop the session from starting. Keep the (very noisy) output in a log and
 # surface only what matters.
 build_log="$(mktemp)"
-if cargo build --bin inditext >"$build_log" 2>&1; then
-  echo "Build ready. Run tests with: cargo test --bin inditext"
+if cargo build --bin indiedit >"$build_log" 2>&1; then
+  echo "Build ready. Run tests with: cargo test --bin indiedit"
 else
   echo "warning: initial cargo build failed; last lines follow"
   tail -20 "$build_log"

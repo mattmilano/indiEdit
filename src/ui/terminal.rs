@@ -137,7 +137,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for TerminalPanel {
-        const NAME: &'static str = "IndiTextTerminalPanel";
+        const NAME: &'static str = "IndiEditTerminalPanel";
         type Type = super::TerminalPanel;
         type ParentType = gtk4::Box;
     }

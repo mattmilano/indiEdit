@@ -341,7 +341,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for Sidebar {
-        const NAME: &'static str = "IndiTextSidebar";
+        const NAME: &'static str = "IndiEditSidebar";
         type Type = super::Sidebar;
         type ParentType = gtk4::Box;
     }

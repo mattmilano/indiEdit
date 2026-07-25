@@ -1118,7 +1118,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for EditorView {
-        const NAME: &'static str = "IndiTextEditorView";
+        const NAME: &'static str = "IndiEditEditorView";
         type Type = super::EditorView;
         type ParentType = gtk4::Box;
     }

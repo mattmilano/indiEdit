@@ -6,12 +6,12 @@ use gtk4::{gio, glib};
 use std::cell::RefCell;
 
 glib::wrapper! {
-    pub struct IndiTextApp(ObjectSubclass<imp::IndiTextApp>)
+    pub struct IndiEditApp(ObjectSubclass<imp::IndiEditApp>)
         @extends gtk4::Application, gio::Application,
         @implements gio::ActionGroup, gio::ActionMap;
 }
 
-impl IndiTextApp {
+impl IndiEditApp {
     pub fn new(app_id: &str) -> Self {
         glib::Object::builder()
             .property("application-id", app_id)
@@ -129,11 +129,11 @@ impl IndiTextApp {
 
     fn show_about_dialog(&self) {
         let dialog = gtk4::AboutDialog::builder()
-            .program_name("indiText")
-            .logo_icon_name("org.inditext.IndiText")
+            .program_name("indiEdit")
+            .logo_icon_name("org.indiedit.IndiEdit")
             .version(env!("CARGO_PKG_VERSION"))
             .license_type(gtk4::License::Gpl30)
-            .website("https://github.com/mattmilano/indiText")
+            .website("https://github.com/mattmilano/indiEdit")
             .website_label("GitHub Repository")
             .authors(vec!["Matt Milano"])
             .copyright("© 2026 Matt Milano")
@@ -235,18 +235,18 @@ mod imp {
     use std::cell::RefCell;
 
     #[derive(Default)]
-    pub struct IndiTextApp {
+    pub struct IndiEditApp {
         pub settings: RefCell<Settings>,
     }
 
     #[glib::object_subclass]
-    impl ObjectSubclass for IndiTextApp {
-        const NAME: &'static str = "IndiTextApp";
-        type Type = super::IndiTextApp;
+    impl ObjectSubclass for IndiEditApp {
+        const NAME: &'static str = "IndiEditApp";
+        type Type = super::IndiEditApp;
         type ParentType = gtk4::Application;
     }
 
-    impl ObjectImpl for IndiTextApp {
+    impl ObjectImpl for IndiEditApp {
         fn constructed(&self) {
             self.parent_constructed();
             let obj = self.obj();
@@ -255,7 +255,7 @@ mod imp {
         }
     }
 
-    impl ApplicationImpl for IndiTextApp {
+    impl ApplicationImpl for IndiEditApp {
         fn activate(&self) {
             self.parent_activate();
             let app = self.obj();
@@ -290,5 +290,5 @@ mod imp {
         }
     }
 
-    impl GtkApplicationImpl for IndiTextApp {}
+    impl GtkApplicationImpl for IndiEditApp {}
 }

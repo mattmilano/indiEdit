@@ -613,7 +613,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for TabView {
-        const NAME: &'static str = "IndiTextTabView";
+        const NAME: &'static str = "IndiEditTabView";
         type Type = super::TabView;
         type ParentType = gtk4::Box;
     }

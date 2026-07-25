@@ -1,5 +1,5 @@
 project(
-  'inditext',
+  'indiedit',
   'rust',
   version: '0.1.0',
   license: 'GPL-3.0-or-later',
@@ -9,7 +9,7 @@ project(
 i18n = import('i18n')
 gnome = import('gnome')
 
-base_id = 'com.indomitusgroup.inditext'
+base_id = 'com.indomitusgroup.indiedit'
 version = meson.project_version()
 
 dependency('gtk4', version: '>= 4.14')
@@ -37,12 +37,12 @@ cargo_build = custom_target(
   'cargo-build',
   build_by_default: true,
   build_always_stale: true,
-  output: 'inditext',
+  output: 'indiedit',
   console: true,
   env: {'CARGO_HOME': meson.project_build_root() / 'cargo-home'},
   command: [
     find_program('sh'), '-c',
-    'cargo build ' + cargo_args + ' --manifest-path "$1" --target-dir "$2" && cp "$2"/' + rust_target + '/inditext "$3"',
+    'cargo build ' + cargo_args + ' --manifest-path "$1" --target-dir "$2" && cp "$2"/' + rust_target + '/indiedit "$3"',
     '--',
     meson.project_source_root() / 'Cargo.toml',
     meson.project_build_root() / 'target',
@@ -52,9 +52,9 @@ cargo_build = custom_target(
 
 meson.add_install_script(
   'sh', '-c',
-  'install -Dm755 "$1" "$2/inditext"',
+  'install -Dm755 "$1" "$2/indiedit"',
   '--',
-  meson.project_build_root() / 'inditext',
+  meson.project_build_root() / 'indiedit',
   bindir,
 )
 

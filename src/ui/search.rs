@@ -421,7 +421,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for SearchBar {
-        const NAME: &'static str = "IndiTextSearchBar";
+        const NAME: &'static str = "IndiEditSearchBar";
         type Type = super::SearchBar;
         type ParentType = gtk4::Box;
     }

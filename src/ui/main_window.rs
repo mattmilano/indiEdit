@@ -1,4 +1,4 @@
-use crate::app::IndiTextApp;
+use crate::app::IndiEditApp;
 use crate::config::{RecentFiles, Session, Settings};
 use crate::editor::EditorView;
 use crate::ui::{PreferencesDialog, SearchBar, SearchDialog, Sidebar, StatusBar, TabView, TerminalPanel};
@@ -16,7 +16,7 @@ glib::wrapper! {
 }
 
 impl MainWindow {
-    pub fn new(app: &IndiTextApp, settings: &Settings) -> Self {
+    pub fn new(app: &IndiEditApp, settings: &Settings) -> Self {
         let window: Self = glib::Object::builder()
             .property("application", app)
             .build();
@@ -33,7 +33,7 @@ impl MainWindow {
     }
 
     fn setup_ui(&self, settings: &Settings) {
-        self.set_title(Some("indiText"));
+        self.set_title(Some("indiEdit"));
         self.set_default_size(settings.window_width, settings.window_height);
 
         if settings.window_maximized {
@@ -169,7 +169,7 @@ impl MainWindow {
         let app_section = gio::Menu::new();
         app_section.append(Some("Preferences"), Some("app.preferences"));
         app_section.append(Some("Keyboard Shortcuts"), Some("win.show-shortcuts"));
-        app_section.append(Some("About indiText"), Some("app.about"));
+        app_section.append(Some("About indiEdit"), Some("app.about"));
         menu.append_section(None, &app_section);
 
         menu_btn.set_menu_model(Some(&menu));
@@ -360,7 +360,7 @@ impl MainWindow {
         // Help menu
         let help_menu = gio::Menu::new();
         help_menu.append(Some("Keyboard Shortcuts"), Some("win.show-shortcuts"));
-        help_menu.append(Some("About indiText"), Some("app.about"));
+        help_menu.append(Some("About indiEdit"), Some("app.about"));
         menu.append_submenu(Some("Help"), &help_menu);
 
         gtk4::PopoverMenuBar::from_model(Some(&menu))
@@ -2557,7 +2557,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for MainWindow {
-        const NAME: &'static str = "IndiTextMainWindow";
+        const NAME: &'static str = "IndiEditMainWindow";
         type Type = super::MainWindow;
         type ParentType = gtk4::ApplicationWindow;
     }
