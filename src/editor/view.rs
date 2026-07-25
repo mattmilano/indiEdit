@@ -1,3 +1,8 @@
+// Per-widget CSS providers (style_context().add_provider()) were deprecated in
+// GTK 4.10, but the replacement applies to a whole display, while each editor
+// view needs its own provider for per-view font updates.
+#![allow(deprecated)]
+
 use crate::config::Settings;
 use crate::editor::TextBuffer;
 use glib::subclass::prelude::ObjectSubclassIsExt;
@@ -6,7 +11,6 @@ use gtk4::glib;
 use sourceview5::prelude::*;
 use std::cell::RefCell;
 use std::path::Path;
-use std::rc::Rc;
 
 glib::wrapper! {
     pub struct EditorView(ObjectSubclass<imp::EditorView>)
@@ -53,7 +57,7 @@ impl EditorView {
 
         source_view.set_monospace(true);
 
-        let font = pango::FontDescription::from_string(&settings.font_description());
+        let _font = pango::FontDescription::from_string(&settings.font_description());
         let css_provider = gtk4::CssProvider::new();
         let font_family = settings.font_family.replace("'", "\\'");
         let css = format!(

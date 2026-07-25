@@ -3,11 +3,10 @@ use crate::editor::EditorView;
 use crate::utils::WidgetMarginExt;
 use glib::subclass::prelude::ObjectSubclassIsExt;
 use gtk4::prelude::*;
-use gtk4::{gio, glib};
+use gtk4::glib;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 
 glib::wrapper! {
     pub struct TabView(ObjectSubclass<imp::TabView>)
@@ -339,7 +338,7 @@ impl TabView {
 
             let notebook = self.create_notebook();
             paned.set_end_child(Some(&notebook));
-            paned.set_position(paned.allocated_width() / 2);
+            paned.set_position(paned.width() / 2);
 
             self.imp().secondary_notebook.replace(Some(notebook));
         }

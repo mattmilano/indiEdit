@@ -114,7 +114,7 @@ impl TextBuffer {
     }
 
     fn load_small_file(file: &File) -> io::Result<String> {
-        let reader = BufReader::new(file);
+        let _reader = BufReader::new(file);
         let mut content = String::new();
         std::io::Read::read_to_string(&mut BufReader::new(std::fs::File::try_clone(file)?), &mut content)?;
         Ok(content)

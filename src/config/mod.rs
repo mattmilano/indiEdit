@@ -4,4 +4,4 @@ mod session;
 
 pub use recent_files::RecentFiles;
 pub use settings::Settings;
-pub use session::{Session, SessionFile};
+pub use session::Session;

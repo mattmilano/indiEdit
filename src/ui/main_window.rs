@@ -1227,79 +1227,47 @@ impl MainWindow {
     }
 
     fn show_open_dialog(&self) {
-        // Build a custom file dialog using FileChooserWidget to bypass xdg-desktop-portal
-        // which incorrectly shows "Open Folder" instead of "Open File"
-        let dialog = gtk4::Window::builder()
+        // GTK4's FileDialog is the supported chooser API since 4.10. The older
+        // FileChooserWidget this replaced is deprecated and its embedded form
+        // no longer reliably allows selecting files on newer GTK versions.
+        let dialog = gtk4::FileDialog::builder()
             .title("Open File")
             .modal(true)
-            .transient_for(self)
-            .default_width(800)
-            .default_height(600)
             .build();
 
-        let vbox = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
-        dialog.set_child(Some(&vbox));
-
-        #[allow(deprecated)]
-        let file_chooser = gtk4::FileChooserWidget::new(gtk4::FileChooserAction::Open);
-        file_chooser.set_select_multiple(true);
-        file_chooser.set_vexpand(true);
-
-        // Set initial folder
-        if let Some(sidebar) = self.imp().sidebar.borrow().as_ref() {
-            if let Some(dir) = sidebar.current_directory() {
-                let _ = file_chooser.set_current_folder(Some(&gio::File::for_path(&dir)));
-            }
-        } else if let Some(home) = dirs::home_dir() {
-            let _ = file_chooser.set_current_folder(Some(&gio::File::for_path(&home)));
+        if let Some(dir) = self.start_folder() {
+            dialog.set_initial_folder(Some(&gio::File::for_path(&dir)));
         }
 
-        vbox.append(&file_chooser);
-
-        // Button bar
-        let button_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-        button_box.set_margin_all(8);
-        button_box.set_halign(gtk4::Align::End);
-
-        let cancel_btn = gtk4::Button::with_label("Cancel");
-        let open_btn = gtk4::Button::with_label("Open");
-        open_btn.add_css_class("suggested-action");
-
-        button_box.append(&cancel_btn);
-        button_box.append(&open_btn);
-        vbox.append(&button_box);
-
-        // Cancel button closes dialog
-        let dialog_weak = dialog.downgrade();
-        cancel_btn.connect_clicked(move |_| {
-            if let Some(d) = dialog_weak.upgrade() {
-                d.close();
-            }
-        });
-
-        // Open button opens selected files
         let window = self.clone();
-        let dialog_weak = dialog.downgrade();
-        let file_chooser_clone = file_chooser.clone();
-        open_btn.connect_clicked(move |_| {
-            let files = file_chooser_clone.files();
-            for i in 0..files.n_items() {
-                if let Some(obj) = files.item(i) {
-                    if let Ok(file) = obj.downcast::<gio::File>() {
-                        if let Some(path) = file.path() {
-                            if path.is_file() {
-                                window.open_file(&path);
+        dialog.open_multiple(Some(self), gio::Cancellable::NONE, move |result| {
+            match result {
+                Ok(files) => {
+                    for i in 0..files.n_items() {
+                        if let Some(file) = files.item(i).and_downcast::<gio::File>() {
+                            if let Some(path) = file.path() {
+                                if path.is_file() {
+                                    window.open_file(&path);
+                                }
                             }
                         }
                     }
                 }
-            }
-            if let Some(d) = dialog_weak.upgrade() {
-                d.close();
+                // An error here is normally just the user dismissing the dialog.
+                Err(e) => log::debug!("Open dialog dismissed: {}", e),
             }
         });
+    }
 
-        dialog.present();
+    /// The folder a file dialog should start in: the sidebar's current
+    /// directory when there is one, otherwise the home directory.
+    fn start_folder(&self) -> Option<PathBuf> {
+        if let Some(sidebar) = self.imp().sidebar.borrow().as_ref() {
+            if let Some(dir) = sidebar.current_directory() {
+                return Some(dir);
+            }
+        }
+        dirs::home_dir()
     }
 
     fn save_current_file(&self) {
@@ -1313,83 +1281,38 @@ impl MainWindow {
     }
 
     fn show_save_as_dialog(&self) {
-        // Build a custom save dialog using FileChooserWidget to bypass xdg-desktop-portal
-        let dialog = gtk4::Window::builder()
+        let dialog = gtk4::FileDialog::builder()
             .title("Save As")
             .modal(true)
-            .transient_for(self)
-            .default_width(800)
-            .default_height(600)
             .build();
 
-        let vbox = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
-        dialog.set_child(Some(&vbox));
-
-        #[allow(deprecated)]
-        let file_chooser = gtk4::FileChooserWidget::new(gtk4::FileChooserAction::Save);
-        file_chooser.set_vexpand(true);
-
-        // Set initial folder
-        if let Some(sidebar) = self.imp().sidebar.borrow().as_ref() {
-            if let Some(dir) = sidebar.current_directory() {
-                let _ = file_chooser.set_current_folder(Some(&gio::File::for_path(&dir)));
-            }
-        } else if let Some(home) = dirs::home_dir() {
-            let _ = file_chooser.set_current_folder(Some(&gio::File::for_path(&home)));
+        if let Some(dir) = self.start_folder() {
+            dialog.set_initial_folder(Some(&gio::File::for_path(&dir)));
         }
 
-        // Set suggested filename from current tab
-        if let Some(tab_view) = self.imp().tab_view.borrow().as_ref() {
-            if let Some(path) = tab_view.current_file_path() {
-                if let Some(name) = path.file_name() {
-                    file_chooser.set_current_name(name.to_string_lossy().as_ref());
-                }
-            } else {
-                file_chooser.set_current_name("untitled.txt");
-            }
-        }
+        let suggested = self
+            .imp()
+            .tab_view
+            .borrow()
+            .as_ref()
+            .and_then(|t| t.current_file_path())
+            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
+            .unwrap_or_else(|| "untitled.txt".to_string());
+        dialog.set_initial_name(Some(suggested.as_str()));
 
-        vbox.append(&file_chooser);
-
-        // Button bar
-        let button_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-        button_box.set_margin_all(8);
-        button_box.set_halign(gtk4::Align::End);
-
-        let cancel_btn = gtk4::Button::with_label("Cancel");
-        let save_btn = gtk4::Button::with_label("Save");
-        save_btn.add_css_class("suggested-action");
-
-        button_box.append(&cancel_btn);
-        button_box.append(&save_btn);
-        vbox.append(&button_box);
-
-        // Cancel button closes dialog
-        let dialog_weak = dialog.downgrade();
-        cancel_btn.connect_clicked(move |_| {
-            if let Some(d) = dialog_weak.upgrade() {
-                d.close();
-            }
-        });
-
-        // Save button saves file
         let window = self.clone();
-        let dialog_weak = dialog.downgrade();
-        let file_chooser_clone = file_chooser.clone();
-        save_btn.connect_clicked(move |_| {
-            if let Some(file) = file_chooser_clone.file() {
-                if let Some(path) = file.path() {
-                    if let Some(tab_view) = window.imp().tab_view.borrow().as_ref() {
-                        tab_view.save_file_as(&path);
+        dialog.save(Some(self), gio::Cancellable::NONE, move |result| {
+            match result {
+                Ok(file) => {
+                    if let Some(path) = file.path() {
+                        if let Some(tab_view) = window.imp().tab_view.borrow().as_ref() {
+                            tab_view.save_file_as(&path);
+                        }
                     }
                 }
-            }
-            if let Some(d) = dialog_weak.upgrade() {
-                d.close();
+                Err(e) => log::debug!("Save dialog dismissed: {}", e),
             }
         });
-
-        dialog.present();
     }
 
     fn close_current_tab(&self) {
@@ -2147,7 +2070,6 @@ impl MainWindow {
         search.grab_focus();
     }
 
-    #[allow(deprecated)] // FileChooserWidget is used deliberately to bypass portal issues
     fn show_diff_dialog(&self) {
         let editor = match self.current_editor() {
             Some(e) => e,
@@ -2157,57 +2079,26 @@ impl MainWindow {
             }
         };
 
-        let dialog = gtk4::Window::builder()
-            .title("Find Differences \u{2014} choose a file to compare against")
+        let dialog = gtk4::FileDialog::builder()
+            .title("Choose a file to compare against")
             .modal(true)
-            .transient_for(self)
-            .default_width(800)
-            .default_height(600)
             .build();
-        let vbox = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
-        dialog.set_child(Some(&vbox));
 
-        let file_chooser = gtk4::FileChooserWidget::new(gtk4::FileChooserAction::Open);
-        file_chooser.set_vexpand(true);
-        if let Some(sidebar) = self.imp().sidebar.borrow().as_ref() {
-            if let Some(dir) = sidebar.current_directory() {
-                let _ = file_chooser.set_current_folder(Some(&gio::File::for_path(&dir)));
-            }
+        if let Some(dir) = self.start_folder() {
+            dialog.set_initial_folder(Some(&gio::File::for_path(&dir)));
         }
-        vbox.append(&file_chooser);
-
-        let button_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-        button_box.set_margin_all(8);
-        button_box.set_halign(gtk4::Align::End);
-        let cancel_btn = gtk4::Button::with_label("Cancel");
-        let compare_btn = gtk4::Button::with_label("Compare");
-        compare_btn.add_css_class("suggested-action");
-        button_box.append(&cancel_btn);
-        button_box.append(&compare_btn);
-        vbox.append(&button_box);
-
-        let dialog_weak = dialog.downgrade();
-        cancel_btn.connect_clicked(move |_| {
-            if let Some(d) = dialog_weak.upgrade() {
-                d.close();
-            }
-        });
 
         let window = self.clone();
-        let dialog_weak = dialog.downgrade();
-        let file_chooser_clone = file_chooser.clone();
-        compare_btn.connect_clicked(move |_| {
-            if let Some(file) = file_chooser_clone.file() {
-                if let Some(path) = file.path() {
-                    window.run_diff(&editor, &path);
+        dialog.open(Some(self), gio::Cancellable::NONE, move |result| {
+            match result {
+                Ok(file) => {
+                    if let Some(path) = file.path() {
+                        window.run_diff(&editor, &path);
+                    }
                 }
-            }
-            if let Some(d) = dialog_weak.upgrade() {
-                d.close();
+                Err(e) => log::debug!("Compare dialog dismissed: {}", e),
             }
         });
-
-        dialog.present();
     }
 
     fn run_diff(&self, editor: &EditorView, other: &Path) {

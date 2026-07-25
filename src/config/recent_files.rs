@@ -53,6 +53,7 @@ impl RecentFiles {
         self.files.truncate(limit);
     }
 
+    #[allow(dead_code)] // part of the RecentFiles API, not currently called
     pub fn remove(&mut self, path: &PathBuf) {
         self.files.retain(|p| p != path);
     }

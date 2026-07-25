@@ -86,10 +86,12 @@ impl Session {
         }
     }
 
+    #[allow(dead_code)] // part of the Session API, not currently called
     pub fn remove_file(&mut self, path: &PathBuf) {
         self.files.retain(|f| &f.path != path);
     }
 
+    #[allow(dead_code)] // part of the Session API, not currently called
     pub fn update_file(&mut self, path: &PathBuf, cursor_line: i32, cursor_column: i32, scroll_position: f64) {
         if let Some(file) = self.files.iter_mut().find(|f| &f.path == path) {
             file.cursor_line = cursor_line;

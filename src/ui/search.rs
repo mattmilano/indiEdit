@@ -1,8 +1,14 @@
+// This module still uses GTK's TreeView/ListStore widgets, deprecated in
+// GTK 4.10 in favour of ListView/ColumnView. They remain functional; porting
+// them is tracked as separate work, so allow the deprecation warnings here
+// rather than let them drown out the rest of the build output.
+#![allow(deprecated)]
+
 use crate::utils::WidgetMarginExt;
 use gdk4;
 use glib::subclass::prelude::ObjectSubclassIsExt;
 use gtk4::prelude::*;
-use gtk4::{gio, glib};
+use gtk4::glib;
 use regex::Regex;
 use std::cell::RefCell;
 use std::path::PathBuf;

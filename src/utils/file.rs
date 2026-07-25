@@ -1,7 +1,9 @@
 use std::path::Path;
 
+#[allow(dead_code)] // helper surface kept for upcoming file-type features
 pub struct FileUtils;
 
+#[allow(dead_code)]
 impl FileUtils {
     pub fn get_language_from_extension(path: &Path) -> Option<&'static str> {
         let ext = path.extension()?.to_str()?.to_lowercase();

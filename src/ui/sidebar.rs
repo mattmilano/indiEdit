@@ -1,10 +1,14 @@
+// This module still uses GTK's TreeView/ListStore widgets, deprecated in
+// GTK 4.10 in favour of ListView/ColumnView. They remain functional; porting
+// them is tracked as separate work, so allow the deprecation warnings here
+// rather than let them drown out the rest of the build output.
+#![allow(deprecated)]
+
 use glib::subclass::prelude::ObjectSubclassIsExt;
 use gtk4::prelude::*;
 use gtk4::{gio, glib};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
-use walkdir::WalkDir;
 
 glib::wrapper! {
     pub struct Sidebar(ObjectSubclass<imp::Sidebar>)
@@ -117,7 +121,7 @@ impl Sidebar {
             });
 
             let sidebar = self.clone();
-            tree_view.connect_row_expanded(move |view, iter, _| {
+            tree_view.connect_row_expanded(move |_view, iter, _| {
                 if let Some(store) = sidebar.imp().tree_store.borrow().as_ref() {
                     let file_path = sidebar.get_full_path_from_store(store, iter);
                     sidebar.populate_children(store, iter, &file_path);
