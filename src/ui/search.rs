@@ -1,17 +1,11 @@
-// This module still uses GTK's TreeView/ListStore widgets, deprecated in
-// GTK 4.10 in favour of ListView/ColumnView. They remain functional; porting
-// them is tracked as separate work, so allow the deprecation warnings here
-// rather than let them drown out the rest of the build output.
-#![allow(deprecated)]
-
 use crate::utils::WidgetMarginExt;
 use gdk4;
 use glib::subclass::prelude::ObjectSubclassIsExt;
 use gtk4::prelude::*;
-use gtk4::glib;
+use gtk4::{gio, glib};
 use regex::Regex;
 use std::cell::RefCell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
 glib::wrapper! {
@@ -443,6 +437,123 @@ mod imp {
     impl BoxImpl for SearchBar {}
 }
 
+/// One line matching a find-in-files search.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FileMatch {
+    /// Path relative to the search root, for display.
+    pub file: String,
+    /// 1-based line number.
+    pub line: u32,
+    /// The matching line with surrounding whitespace trimmed.
+    pub text: String,
+}
+
+/// Build the regular expression for a find-in-files query. A plain query is
+/// matched literally; `whole_word` only applies to plain queries.
+pub(crate) fn build_search_regex(
+    query: &str,
+    case_sensitive: bool,
+    use_regex: bool,
+    whole_word: bool,
+) -> Result<Regex, regex::Error> {
+    let pattern = if use_regex {
+        query.to_string()
+    } else if whole_word {
+        format!(r"\b{}\b", regex::escape(query))
+    } else {
+        regex::escape(query)
+    };
+
+    if case_sensitive {
+        Regex::new(&pattern)
+    } else {
+        Regex::new(&format!("(?i){}", pattern))
+    }
+}
+
+/// Search every readable text file under `root` (optionally restricted to the
+/// comma-separated glob list in `file_pattern`) for lines matching `re`.
+/// Files are visited in name order so results are stable.
+pub(crate) fn find_in_files(root: &Path, re: &Regex, file_pattern: &str) -> Vec<FileMatch> {
+    let patterns: Vec<&str> = file_pattern
+        .split(',')
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    let mut matches = Vec::new();
+    for entry in WalkDir::new(root)
+        .sort_by_file_name()
+        .into_iter()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_type().is_file())
+    {
+        let path = entry.path();
+
+        if !patterns.is_empty() {
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if !patterns.iter().any(|p| glob_match(p, name)) {
+                continue;
+            }
+        }
+
+        let Ok(content) = std::fs::read_to_string(path) else { continue };
+        let display_path = path.strip_prefix(root).unwrap_or(path).display().to_string();
+
+        for (line_num, line) in content.lines().enumerate() {
+            if re.is_match(line) {
+                matches.push(FileMatch {
+                    file: display_path.clone(),
+                    line: (line_num + 1) as u32,
+                    text: line.trim().to_string(),
+                });
+            }
+        }
+    }
+    matches
+}
+
+/// A text column whose cells show one field of a [`SearchResult`].
+fn result_column(title: &str, field: fn(&SearchResult) -> String, expand: bool) -> gtk4::ColumnViewColumn {
+    let factory = gtk4::SignalListItemFactory::new();
+    factory.connect_setup(|_, obj| {
+        let Some(item) = obj.downcast_ref::<gtk4::ListItem>() else { return };
+        let label = gtk4::Label::new(None);
+        label.set_xalign(0.0);
+        item.set_child(Some(&label));
+    });
+    factory.connect_bind(move |_, obj| {
+        let Some(item) = obj.downcast_ref::<gtk4::ListItem>() else { return };
+        let Some(label) = item.child().and_downcast::<gtk4::Label>() else { return };
+        let Some(result) = item.item().and_downcast::<SearchResult>() else { return };
+        label.set_text(&field(&result));
+    });
+
+    let column = gtk4::ColumnViewColumn::new(Some(title), Some(factory));
+    column.set_expand(expand);
+    column.set_resizable(true);
+    column
+}
+
+/// The results table and the store backing it.
+pub(crate) fn build_results_view() -> (gtk4::ColumnView, gio::ListStore) {
+    let store = gio::ListStore::new::<SearchResult>();
+    let selection = gtk4::SingleSelection::new(Some(store.clone()));
+    let view = gtk4::ColumnView::new(Some(selection));
+
+    view.append_column(&result_column("File", |r| r.file(), false));
+    view.append_column(&result_column("Line", |r| r.line().to_string(), false));
+    view.append_column(&result_column("Content", |r| r.text(), true));
+
+    (view, store)
+}
+
+/// Replace the table's contents with `matches`, in one model update.
+pub(crate) fn show_results(store: &gio::ListStore, matches: &[FileMatch]) {
+    let items: Vec<SearchResult> = matches.iter().map(SearchResult::from_match).collect();
+    store.splice(0, store.n_items(), &items);
+}
+
 pub struct SearchDialog {
     window: gtk4::Window,
 }
@@ -504,37 +615,7 @@ impl SearchDialog {
         let scrolled = gtk4::ScrolledWindow::new();
         scrolled.set_vexpand(true);
 
-        let results_store = gtk4::ListStore::new(&[
-            glib::Type::STRING,
-            glib::Type::I32,
-            glib::Type::STRING,
-        ]);
-
-        let results_view = gtk4::TreeView::new();
-        results_view.set_model(Some(&results_store));
-
-        let file_column = gtk4::TreeViewColumn::new();
-        file_column.set_title("File");
-        let file_renderer = gtk4::CellRendererText::new();
-        file_column.pack_start(&file_renderer, true);
-        file_column.add_attribute(&file_renderer, "text", 0);
-        results_view.append_column(&file_column);
-
-        let line_column = gtk4::TreeViewColumn::new();
-        line_column.set_title("Line");
-        let line_renderer = gtk4::CellRendererText::new();
-        line_column.pack_start(&line_renderer, false);
-        line_column.add_attribute(&line_renderer, "text", 1);
-        results_view.append_column(&line_column);
-
-        let content_column = gtk4::TreeViewColumn::new();
-        content_column.set_title("Content");
-        content_column.set_expand(true);
-        let content_renderer = gtk4::CellRendererText::new();
-        content_column.pack_start(&content_renderer, true);
-        content_column.add_attribute(&content_renderer, "text", 2);
-        results_view.append_column(&content_column);
-
+        let (results_view, results_store) = build_results_view();
         scrolled.set_child(Some(&results_view));
         content.append(&scrolled);
 
@@ -545,86 +626,29 @@ impl SearchDialog {
 
         window.set_child(Some(&content));
 
-        let results_store_clone = results_store.clone();
-        let status_label_clone = status_label.clone();
         search_btn.connect_clicked(move |_| {
             let query = search_entry.text().to_string();
             if query.is_empty() {
                 return;
             }
 
-            let case_sensitive = case_check.is_active();
-            let use_regex = regex_check.is_active();
-            let whole_word = word_check.is_active();
-            let file_pattern = filter_entry.text().to_string();
+            status_label.set_text("Searching...");
 
-            results_store_clone.clear();
-            status_label_clone.set_text("Searching...");
-
-            let pattern = if use_regex {
-                query.clone()
-            } else if whole_word {
-                format!(r"\b{}\b", regex::escape(&query))
-            } else {
-                regex::escape(&query)
-            };
-
-            let regex_result = if case_sensitive {
-                Regex::new(&pattern)
-            } else {
-                Regex::new(&format!("(?i){}", pattern))
-            };
-
-            match regex_result {
+            match build_search_regex(
+                &query,
+                case_check.is_active(),
+                regex_check.is_active(),
+                word_check.is_active(),
+            ) {
                 Ok(re) => {
                     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-                    let mut count = 0;
-
-                    for entry in WalkDir::new(&cwd)
-                        .into_iter()
-                        .filter_map(|e| e.ok())
-                        .filter(|e| e.file_type().is_file())
-                    {
-                        let path = entry.path();
-
-                        if !file_pattern.is_empty() {
-                            let name = path.file_name()
-                                .and_then(|n| n.to_str())
-                                .unwrap_or("");
-                            let patterns: Vec<&str> = file_pattern.split(',')
-                                .map(|s| s.trim())
-                                .collect();
-                            let matches = patterns.iter().any(|p| {
-                                glob_match(p, name)
-                            });
-                            if !matches {
-                                continue;
-                            }
-                        }
-
-                        if let Ok(content) = std::fs::read_to_string(path) {
-                            for (line_num, line) in content.lines().enumerate() {
-                                if re.is_match(line) {
-                                    let iter = results_store_clone.append();
-                                    let display_path = path.strip_prefix(&cwd)
-                                        .unwrap_or(path)
-                                        .display()
-                                        .to_string();
-                                    results_store_clone.set(&iter, &[
-                                        (0, &display_path),
-                                        (1, &((line_num + 1) as i32)),
-                                        (2, &line.trim()),
-                                    ]);
-                                    count += 1;
-                                }
-                            }
-                        }
-                    }
-
-                    status_label_clone.set_text(&format!("Found {} matches", count));
+                    let matches = find_in_files(&cwd, &re, &filter_entry.text());
+                    show_results(&results_store, &matches);
+                    status_label.set_text(&format!("Found {} matches", matches.len()));
                 }
                 Err(e) => {
-                    status_label_clone.set_text(&format!("Invalid pattern: {}", e));
+                    show_results(&results_store, &[]);
+                    status_label.set_text(&format!("Invalid pattern: {}", e));
                 }
             }
         });
@@ -644,4 +668,111 @@ fn glob_match(pattern: &str, name: &str) -> bool {
     Regex::new(&format!("^{}$", pattern))
         .map(|re| re.is_match(name))
         .unwrap_or(false)
+}
+
+glib::wrapper! {
+    /// One row of the find-in-files results table.
+    pub struct SearchResult(ObjectSubclass<result_imp::SearchResult>);
+}
+
+impl SearchResult {
+    fn from_match(m: &FileMatch) -> Self {
+        let result: Self = glib::Object::new();
+        result.imp().file.replace(m.file.clone());
+        result.imp().line.set(m.line);
+        result.imp().text.replace(m.text.clone());
+        result
+    }
+
+    pub fn file(&self) -> String {
+        self.imp().file.borrow().clone()
+    }
+
+    pub fn line(&self) -> u32 {
+        self.imp().line.get()
+    }
+
+    pub fn text(&self) -> String {
+        self.imp().text.borrow().clone()
+    }
+}
+
+mod result_imp {
+    use glib::subclass::prelude::*;
+    use gtk4::glib;
+    use std::cell::{Cell, RefCell};
+
+    #[derive(Default)]
+    pub struct SearchResult {
+        pub file: RefCell<String>,
+        pub line: Cell<u32>,
+        pub text: RefCell<String>,
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for SearchResult {
+        const NAME: &'static str = "IndiEditSearchResult";
+        type Type = super::SearchResult;
+    }
+
+    impl ObjectImpl for SearchResult {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::test_support::TempTree;
+
+    #[test]
+    fn regex_modes() {
+        let literal = build_search_regex("a.b", true, false, false).unwrap();
+        assert!(literal.is_match("xa.by"));
+        assert!(!literal.is_match("axb"), "plain queries are literal, not regex");
+
+        let insensitive = build_search_regex("Needle", false, false, false).unwrap();
+        assert!(insensitive.is_match("a NEEDLE here"));
+
+        let word = build_search_regex("cat", true, false, true).unwrap();
+        assert!(word.is_match("the cat sat"));
+        assert!(!word.is_match("concatenate"));
+
+        let re = build_search_regex(r"fn \w+", true, true, false).unwrap();
+        assert!(re.is_match("pub fn main()"));
+
+        assert!(build_search_regex("(", true, true, false).is_err());
+    }
+
+    #[test]
+    fn finds_matching_lines_in_name_order() {
+        let tree = TempTree::new(&[]);
+        tree.write("b.rs", "nothing\n  let needle = 1;\n");
+        tree.write("a.txt", "needle first\nother\nneedle again\n");
+        tree.write("sub/c.rs", "no match\n");
+
+        let re = build_search_regex("needle", true, false, false).unwrap();
+        let found = find_in_files(tree.path(), &re, "");
+        assert_eq!(
+            found,
+            vec![
+                FileMatch { file: "a.txt".into(), line: 1, text: "needle first".into() },
+                FileMatch { file: "a.txt".into(), line: 3, text: "needle again".into() },
+                FileMatch { file: "b.rs".into(), line: 2, text: "let needle = 1;".into() },
+            ]
+        );
+    }
+
+    #[test]
+    fn file_pattern_restricts_search() {
+        let tree = TempTree::new(&[]);
+        tree.write("keep.rs", "needle\n");
+        tree.write("skip.txt", "needle\n");
+        tree.write("also.py", "needle\n");
+
+        let re = build_search_regex("needle", true, false, false).unwrap();
+        let files: Vec<String> = find_in_files(tree.path(), &re, "*.rs, *.py")
+            .into_iter()
+            .map(|m| m.file)
+            .collect();
+        assert_eq!(files, vec!["also.py".to_string(), "keep.rs".to_string()]);
+    }
 }

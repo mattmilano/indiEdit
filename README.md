@@ -142,6 +142,16 @@ tested without a display. The suite also checks that every shortcut advertised
 in the keyboard-shortcuts window is actually bound to an action, and that no
 accelerator is bound twice.
 
+One test (`ui::widget_tests`) builds the sidebar file tree and the
+find-in-files results table, renders them in a window, and checks what appears
+on screen. It needs a display: from a desktop session it runs as part of the
+normal command above, and without one it skips. On a headless machine, run the
+suite under a virtual display instead:
+
+```bash
+xvfb-run -a cargo test --bin indiedit
+```
+
 ## Installation
 
 ```bash

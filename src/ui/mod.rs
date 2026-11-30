@@ -5,6 +5,10 @@ mod terminal;
 mod search;
 mod preferences;
 mod statusbar;
+#[cfg(test)]
+mod test_support;
+#[cfg(test)]
+mod widget_tests;
 
 pub use main_window::MainWindow;
 pub use sidebar::Sidebar;

@@ -1,9 +1,3 @@
-// This module still uses GTK's TreeView/ListStore widgets, deprecated in
-// GTK 4.10 in favour of ListView/ColumnView. They remain functional; porting
-// them is tracked as separate work, so allow the deprecation warnings here
-// rather than let them drown out the rest of the build output.
-#![allow(deprecated)]
-
 use glib::subclass::prelude::ObjectSubclassIsExt;
 use gtk4::prelude::*;
 use gtk4::{gio, glib};
@@ -14,6 +8,58 @@ glib::wrapper! {
     pub struct Sidebar(ObjectSubclass<imp::Sidebar>)
         @extends gtk4::Box, gtk4::Widget,
         @implements gtk4::Accessible, gtk4::Buildable, gtk4::Orientable;
+}
+
+/// List the visible entries of `dir`: directories first, then files, each
+/// group in name order. Hidden (dot) entries are skipped, and a directory that
+/// cannot be read yields an empty list.
+pub(crate) fn list_dir(dir: &Path) -> Vec<(PathBuf, bool)> {
+    let mut entries: Vec<_> = match std::fs::read_dir(dir) {
+        Ok(entries) => entries.filter_map(|e| e.ok()).collect(),
+        Err(_) => return Vec::new(),
+    };
+
+    entries.retain(|e| !e.file_name().to_string_lossy().starts_with('.'));
+
+    let mut listed: Vec<(PathBuf, bool)> = entries
+        .into_iter()
+        .map(|e| {
+            let path = e.path();
+            let is_dir = path.is_dir();
+            (path, is_dir)
+        })
+        .collect();
+
+    listed.sort_by(|(a, a_dir), (b, b_dir)| match (a_dir, b_dir) {
+        (true, false) => std::cmp::Ordering::Less,
+        (false, true) => std::cmp::Ordering::Greater,
+        _ => a.file_name().cmp(&b.file_name()),
+    });
+    listed
+}
+
+fn file_icon(path: &Path) -> &'static str {
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+
+    match ext.to_lowercase().as_str() {
+        "rs" => "text-x-rust-symbolic",
+        "py" => "text-x-python-symbolic",
+        "js" | "mjs" => "text-x-javascript-symbolic",
+        "ts" | "tsx" => "text-x-typescript-symbolic",
+        "c" | "h" => "text-x-c-symbolic",
+        "cpp" | "hpp" | "cc" | "cxx" => "text-x-cpp-symbolic",
+        "java" => "text-x-java-symbolic",
+        "go" => "text-x-go-symbolic",
+        "rb" => "text-x-ruby-symbolic",
+        "php" => "text-x-php-symbolic",
+        "html" | "htm" => "text-html-symbolic",
+        "css" | "scss" | "sass" => "text-css-symbolic",
+        "xml" => "text-xml-symbolic",
+        "md" | "markdown" => "text-x-markdown-symbolic",
+        "sh" | "bash" | "zsh" => "text-x-script-symbolic",
+        "sql" => "text-x-sql-symbolic",
+        _ => "text-x-generic-symbolic",
+    }
 }
 
 impl Sidebar {
@@ -48,45 +94,80 @@ impl Sidebar {
         scrolled.set_vexpand(true);
         scrolled.set_policy(gtk4::PolicyType::Automatic, gtk4::PolicyType::Automatic);
 
-        let tree_view = self.create_tree_view();
-        scrolled.set_child(Some(&tree_view));
+        let list_view = self.create_list_view();
+        scrolled.set_child(Some(&list_view));
 
         self.append(&scrolled);
 
-        self.imp().tree_view.replace(Some(tree_view));
-        self.imp().folder_btn.replace(Some(folder_btn.clone()));
-        self.imp().refresh_btn.replace(Some(refresh_btn.clone()));
+        self.imp().list_view.replace(Some(list_view));
+        self.imp().folder_btn.replace(Some(folder_btn));
+        self.imp().refresh_btn.replace(Some(refresh_btn));
 
         self.connect_signals();
     }
 
-    fn create_tree_view(&self) -> gtk4::TreeView {
-        let store = gtk4::TreeStore::new(&[
-            glib::Type::STRING,
-            glib::Type::STRING,
-            glib::Type::BOOL,
-        ]);
+    /// Build the file tree: a TreeListModel over the project root, shown in a
+    /// ListView whose rows are TreeExpanders. Directory contents are listed
+    /// the first time GTK asks for them (to draw an expander or to expand).
+    fn create_list_view(&self) -> gtk4::ListView {
+        let root_store = gio::ListStore::new::<FileNode>();
 
-        let tree_view = gtk4::TreeView::new();
-        tree_view.set_model(Some(&store));
-        tree_view.set_headers_visible(false);
-        tree_view.set_enable_tree_lines(true);
+        let tree_model = gtk4::TreeListModel::new(root_store.clone(), false, false, |item| {
+            let node = item.downcast_ref::<FileNode>()?;
+            node.is_dir()
+                .then(|| node.children().upcast::<gio::ListModel>())
+        });
 
-        let column = gtk4::TreeViewColumn::new();
+        let selection = gtk4::SingleSelection::new(Some(tree_model.clone()));
 
-        let icon_renderer = gtk4::CellRendererPixbuf::new();
-        column.pack_start(&icon_renderer, false);
-        column.add_attribute(&icon_renderer, "icon-name", 1);
+        let factory = gtk4::SignalListItemFactory::new();
+        factory.connect_setup(|_, obj| {
+            let Some(item) = obj.downcast_ref::<gtk4::ListItem>() else { return };
 
-        let text_renderer = gtk4::CellRendererText::new();
-        column.pack_start(&text_renderer, true);
-        column.add_attribute(&text_renderer, "text", 0);
+            let row_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+            let icon = gtk4::Image::new();
+            let label = gtk4::Label::new(None);
+            label.set_xalign(0.0);
+            row_box.append(&icon);
+            row_box.append(&label);
 
-        tree_view.append_column(&column);
+            let expander = gtk4::TreeExpander::new();
+            expander.set_child(Some(&row_box));
+            item.set_child(Some(&expander));
+        });
+        factory.connect_bind(|_, obj| {
+            let Some(item) = obj.downcast_ref::<gtk4::ListItem>() else { return };
+            let Some(expander) = item.child().and_downcast::<gtk4::TreeExpander>() else { return };
+            let Some(row) = item.item().and_downcast::<gtk4::TreeListRow>() else { return };
+            let Some(node) = row.item().and_downcast::<FileNode>() else { return };
 
-        self.imp().tree_store.replace(Some(store));
+            expander.set_list_row(Some(&row));
 
-        tree_view
+            let Some(row_box) = expander.child() else { return };
+            let Some(icon) = row_box.first_child().and_downcast::<gtk4::Image>() else { return };
+            let Some(label) = icon.next_sibling().and_downcast::<gtk4::Label>() else { return };
+
+            let path = node.path();
+            icon.set_icon_name(Some(if node.is_dir() {
+                "folder-symbolic"
+            } else {
+                file_icon(&path)
+            }));
+            label.set_text(&node.name());
+        });
+        factory.connect_unbind(|_, obj| {
+            let Some(item) = obj.downcast_ref::<gtk4::ListItem>() else { return };
+            if let Some(expander) = item.child().and_downcast::<gtk4::TreeExpander>() {
+                expander.set_list_row(None);
+            }
+        });
+
+        let list_view = gtk4::ListView::new(Some(selection), Some(factory));
+
+        self.imp().root_store.replace(Some(root_store));
+        self.imp().tree_model.replace(Some(tree_model));
+
+        list_view
     }
 
     fn connect_signals(&self) {
@@ -104,27 +185,23 @@ impl Sidebar {
             });
         }
 
-        if let Some(tree_view) = self.imp().tree_view.borrow().as_ref() {
+        if let Some(list_view) = self.imp().list_view.borrow().as_ref() {
             let sidebar = self.clone();
-            tree_view.connect_row_activated(move |view, path, _| {
-                if let Some(model) = view.model() {
-                    if let Some(iter) = model.iter(path) {
-                        let is_dir: bool = model.get_value(&iter, 2).get().unwrap_or(false);
-                        if !is_dir {
-                            let file_path = sidebar.get_full_path(&model, &iter);
-                            if let Some(callback) = sidebar.imp().file_activated_callback.borrow().as_ref() {
-                                callback(file_path);
-                            }
-                        }
-                    }
-                }
-            });
+            list_view.connect_activate(move |view, position| {
+                let Some(row) = view
+                    .model()
+                    .and_then(|m| m.item(position))
+                    .and_downcast::<gtk4::TreeListRow>()
+                else {
+                    return;
+                };
+                let Some(node) = row.item().and_downcast::<FileNode>() else { return };
 
-            let sidebar = self.clone();
-            tree_view.connect_row_expanded(move |_view, iter, _| {
-                if let Some(store) = sidebar.imp().tree_store.borrow().as_ref() {
-                    let file_path = sidebar.get_full_path_from_store(store, iter);
-                    sidebar.populate_children(store, iter, &file_path);
+                if node.is_dir() {
+                    // Activating a folder (double-click or Enter) toggles it.
+                    row.set_expanded(!row.is_expanded());
+                } else if let Some(callback) = sidebar.imp().file_activated_callback.borrow().as_ref() {
+                    callback(node.path());
                 }
             });
         }
@@ -153,150 +230,25 @@ impl Sidebar {
     pub fn set_root_path(&self, path: &Path) {
         self.imp().root_path.replace(Some(path.to_path_buf()));
 
-        if let Some(store) = self.imp().tree_store.borrow().as_ref() {
-            store.clear();
-
-            let name = path.file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("Project");
-
-            let iter = store.append(None);
-            store.set(&iter, &[
-                (0, &name.to_value()),
-                (1, &"folder-symbolic".to_value()),
-                (2, &true.to_value()),
-            ]);
-
-            self.populate_children(store, &iter, path);
-
-            if let Some(tree_view) = self.imp().tree_view.borrow().as_ref() {
-                let path = gtk4::TreePath::from_indices(&[0]);
-                tree_view.expand_row(&path, false);
-            }
-        }
-    }
-
-    fn populate_children(&self, store: &gtk4::TreeStore, parent: &gtk4::TreeIter, path: &Path) {
-        if let Some(child) = store.iter_children(Some(parent)) {
-            let first_name: String = store.get_value(&child, 0).get().unwrap_or_default();
-            if first_name.is_empty() {
-                store.remove(&child);
-            } else {
-                return;
-            }
+        if let Some(root_store) = self.imp().root_store.borrow().as_ref() {
+            root_store.remove_all();
+            root_store.append(&FileNode::new(path.to_path_buf(), true));
         }
 
-        let mut entries: Vec<_> = match std::fs::read_dir(path) {
-            Ok(entries) => entries.filter_map(|e| e.ok()).collect(),
-            Err(_) => return,
-        };
-
-        entries.sort_by(|a, b| {
-            let a_is_dir = a.path().is_dir();
-            let b_is_dir = b.path().is_dir();
-            match (a_is_dir, b_is_dir) {
-                (true, false) => std::cmp::Ordering::Less,
-                (false, true) => std::cmp::Ordering::Greater,
-                _ => a.file_name().cmp(&b.file_name()),
-            }
-        });
-
-        for entry in entries {
-            let entry_path = entry.path();
-            let name = entry.file_name().to_string_lossy().to_string();
-
-            if name.starts_with('.') {
-                continue;
-            }
-
-            let is_dir = entry_path.is_dir();
-            let icon = if is_dir {
-                "folder-symbolic"
-            } else {
-                self.get_file_icon(&entry_path)
-            };
-
-            let iter = store.append(Some(parent));
-            store.set(&iter, &[
-                (0, &name.to_value()),
-                (1, &icon.to_value()),
-                (2, &is_dir.to_value()),
-            ]);
-
-            if is_dir {
-                let placeholder = store.append(Some(&iter));
-                store.set(&placeholder, &[
-                    (0, &"".to_value()),
-                    (1, &"".to_value()),
-                    (2, &false.to_value()),
-                ]);
+        // Show the project's top level straight away.
+        if let Some(tree_model) = self.imp().tree_model.borrow().as_ref() {
+            if let Some(row) = tree_model.row(0) {
+                row.set_expanded(true);
             }
         }
-    }
-
-    fn get_file_icon(&self, path: &Path) -> &'static str {
-        let ext = path.extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("");
-
-        match ext.to_lowercase().as_str() {
-            "rs" => "text-x-rust-symbolic",
-            "py" => "text-x-python-symbolic",
-            "js" | "mjs" => "text-x-javascript-symbolic",
-            "ts" | "tsx" => "text-x-typescript-symbolic",
-            "c" | "h" => "text-x-c-symbolic",
-            "cpp" | "hpp" | "cc" | "cxx" => "text-x-cpp-symbolic",
-            "java" => "text-x-java-symbolic",
-            "go" => "text-x-go-symbolic",
-            "rb" => "text-x-ruby-symbolic",
-            "php" => "text-x-php-symbolic",
-            "html" | "htm" => "text-html-symbolic",
-            "css" | "scss" | "sass" => "text-css-symbolic",
-            "json" => "text-x-generic-symbolic",
-            "xml" => "text-xml-symbolic",
-            "md" | "markdown" => "text-x-markdown-symbolic",
-            "sh" | "bash" | "zsh" => "text-x-script-symbolic",
-            "sql" => "text-x-sql-symbolic",
-            "toml" | "yaml" | "yml" => "text-x-generic-symbolic",
-            "txt" => "text-x-generic-symbolic",
-            _ => "text-x-generic-symbolic",
-        }
-    }
-
-    fn get_full_path(&self, model: &gtk4::TreeModel, iter: &gtk4::TreeIter) -> PathBuf {
-        let mut parts = Vec::new();
-        let mut current = iter.clone();
-
-        loop {
-            let name: String = model.get_value(&current, 0).get().unwrap_or_default();
-            parts.push(name);
-
-            if let Some(parent) = model.iter_parent(&current) {
-                current = parent;
-            } else {
-                break;
-            }
-        }
-
-        parts.reverse();
-
-        if let Some(root) = self.imp().root_path.borrow().as_ref() {
-            let mut path = root.parent().unwrap_or(root).to_path_buf();
-            for part in parts {
-                path = path.join(part);
-            }
-            path
-        } else {
-            PathBuf::from(parts.join("/"))
-        }
-    }
-
-    fn get_full_path_from_store(&self, store: &gtk4::TreeStore, iter: &gtk4::TreeIter) -> PathBuf {
-        self.get_full_path(&store.clone().upcast::<gtk4::TreeModel>(), iter)
     }
 
     pub fn refresh(&self) {
-        if let Some(path) = self.imp().root_path.borrow().clone() {
+        // Take the path out before calling set_root_path, which replaces it. A
+        // borrow in the `if let` itself would live for the whole block and make
+        // that replace panic with "already borrowed".
+        let path = self.imp().root_path.borrow().clone();
+        if let Some(path) = path {
             self.set_root_path(&path);
         }
     }
@@ -308,6 +260,16 @@ impl Sidebar {
     pub fn connect_file_activated<F: Fn(PathBuf) + 'static>(&self, callback: F) {
         self.imp().file_activated_callback.replace(Some(Box::new(callback)));
     }
+
+    #[cfg(test)]
+    pub(crate) fn tree_model(&self) -> Option<gtk4::TreeListModel> {
+        self.imp().tree_model.borrow().clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn list_view(&self) -> Option<gtk4::ListView> {
+        self.imp().list_view.borrow().clone()
+    }
 }
 
 impl Default for Sidebar {
@@ -316,31 +278,90 @@ impl Default for Sidebar {
     }
 }
 
+glib::wrapper! {
+    /// One file or directory in the sidebar tree.
+    pub struct FileNode(ObjectSubclass<node_imp::FileNode>);
+}
+
+impl FileNode {
+    pub fn new(path: PathBuf, is_dir: bool) -> Self {
+        let node: Self = glib::Object::new();
+        node.imp().path.replace(path);
+        node.imp().is_dir.set(is_dir);
+        node
+    }
+
+    pub fn path(&self) -> PathBuf {
+        self.imp().path.borrow().clone()
+    }
+
+    pub fn is_dir(&self) -> bool {
+        self.imp().is_dir.get()
+    }
+
+    pub fn name(&self) -> String {
+        let path = self.imp().path.borrow();
+        path.file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| path.to_string_lossy().to_string())
+    }
+
+    /// This directory's contents, read on first use and then cached for the
+    /// node's lifetime. GTK may ask several times (to decide whether to draw an
+    /// expander, then again to expand), so the cache avoids re-reading the
+    /// directory. Refreshing the sidebar builds fresh nodes.
+    pub fn children(&self) -> gio::ListStore {
+        if let Some(children) = self.imp().children.borrow().as_ref() {
+            return children.clone();
+        }
+
+        let store = gio::ListStore::new::<FileNode>();
+        let nodes: Vec<FileNode> = list_dir(&self.path())
+            .into_iter()
+            .map(|(path, is_dir)| FileNode::new(path, is_dir))
+            .collect();
+        store.extend_from_slice(&nodes);
+
+        self.imp().children.replace(Some(store.clone()));
+        store
+    }
+}
+
+mod node_imp {
+    use super::*;
+    use glib::subclass::prelude::*;
+    use std::cell::Cell;
+
+    #[derive(Default)]
+    pub struct FileNode {
+        pub path: RefCell<PathBuf>,
+        pub is_dir: Cell<bool>,
+        pub children: RefCell<Option<gio::ListStore>>,
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for FileNode {
+        const NAME: &'static str = "IndiEditFileNode";
+        type Type = super::FileNode;
+    }
+
+    impl ObjectImpl for FileNode {}
+}
+
 mod imp {
     use super::*;
     use glib::subclass::prelude::*;
     use gtk4::subclass::prelude::*;
 
+    #[derive(Default)]
     pub struct Sidebar {
-        pub tree_view: RefCell<Option<gtk4::TreeView>>,
-        pub tree_store: RefCell<Option<gtk4::TreeStore>>,
+        pub list_view: RefCell<Option<gtk4::ListView>>,
+        pub root_store: RefCell<Option<gio::ListStore>>,
+        pub tree_model: RefCell<Option<gtk4::TreeListModel>>,
         pub root_path: RefCell<Option<PathBuf>>,
         pub folder_btn: RefCell<Option<gtk4::Button>>,
         pub refresh_btn: RefCell<Option<gtk4::Button>>,
         pub file_activated_callback: RefCell<Option<Box<dyn Fn(PathBuf)>>>,
-    }
-
-    impl Default for Sidebar {
-        fn default() -> Self {
-            Self {
-                tree_view: RefCell::new(None),
-                tree_store: RefCell::new(None),
-                root_path: RefCell::new(None),
-                folder_btn: RefCell::new(None),
-                refresh_btn: RefCell::new(None),
-                file_activated_callback: RefCell::new(None),
-            }
-        }
     }
 
     #[glib::object_subclass]
@@ -359,4 +380,40 @@ mod imp {
 
     impl WidgetImpl for Sidebar {}
     impl BoxImpl for Sidebar {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::test_support::TempTree;
+
+    #[test]
+    fn list_dir_orders_dirs_first_and_skips_hidden() {
+        let tree = TempTree::new(&["b.txt", "a.txt", "zdir/x.rs", "adir/y.rs", ".hidden", ".git/config"]);
+        let names: Vec<(String, bool)> = list_dir(tree.path())
+            .into_iter()
+            .map(|(p, d)| (p.file_name().unwrap().to_string_lossy().to_string(), d))
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                ("adir".to_string(), true),
+                ("zdir".to_string(), true),
+                ("a.txt".to_string(), false),
+                ("b.txt".to_string(), false),
+            ]
+        );
+    }
+
+    #[test]
+    fn list_dir_of_missing_directory_is_empty() {
+        assert!(list_dir(Path::new("/definitely/not/a/real/dir")).is_empty());
+    }
+
+    #[test]
+    fn file_icons() {
+        assert_eq!(file_icon(Path::new("main.rs")), "text-x-rust-symbolic");
+        assert_eq!(file_icon(Path::new("README.MD")), "text-x-markdown-symbolic");
+        assert_eq!(file_icon(Path::new("Makefile")), "text-x-generic-symbolic");
+    }
 }
