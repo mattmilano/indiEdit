@@ -81,6 +81,7 @@ impl IndiEditApp {
         self.set_accels_for_action("win.spell-check", &["<Shift>F7"]);
         self.set_accels_for_action("win.insert-snippet", &["<Control><Shift>j"]);
         self.set_accels_for_action("win.go-to-file", &["<Control>e"]);
+        self.set_accels_for_action("win.open-location", &["<Control>l"]);
         self.set_accels_for_action("win.record-macro", &["<Control><Alt>r"]);
         self.set_accels_for_action("win.play-macro", &["<Control><Shift>p"]);
         self.set_accels_for_action("win.workspace-symbols", &["<Control>t"]);
@@ -343,8 +344,10 @@ mod imp {
 
             if let Some(window) = window {
                 for file in files {
-                    if let Some(path) = file.path() {
-                        window.open_file(&path);
+                    match file.path() {
+                        Some(path) => window.open_file(&path),
+                        // sftp://, smb://... reached through GVfs.
+                        None => window.open_location(&file.uri()),
                     }
                 }
             }

@@ -117,6 +117,7 @@ fn widgets() {
     // Last: it moves the configuration folder.
     super::project_tests::check_projects();
     super::macro_tests::check_macro_window();
+    super::remote_tests::check_remote_documents();
 }
 
 /// Snippets: a trigger and Tab, places to type, the selection kept, the

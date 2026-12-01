@@ -160,7 +160,12 @@ impl Manager {
     /// is one. Safe to call repeatedly: it notices a new file name or
     /// language, and otherwise does nothing.
     pub fn attach(&self, editor: &EditorView) {
-        let target = if self.enabled.get() { editor.file_path().zip(editor.language_id()) } else { None };
+        // Not for copies of remote documents: their project is elsewhere.
+        let target = if self.enabled.get() {
+            editor.file_path().filter(|p| !crate::editor::remote::is_cache_path(p)).zip(editor.language_id())
+        } else {
+            None
+        };
         let uri = target.as_ref().map(|(path, _)| protocol::path_to_uri(path));
         if uri.is_some() && editor.lsp_uri() == uri && self.docs.borrow().contains_key(uri.as_ref().unwrap()) {
             return;

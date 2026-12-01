@@ -233,7 +233,17 @@ impl TabView {
                 .unwrap_or_else(|| path.display().to_string());
             self.set_tab_title(&page, &title, &path.display().to_string());
         }
+        // A copy of a remote document goes back to its server.
+        crate::editor::remote::saved(editor, path);
         Ok(())
+    }
+
+    /// Show `tooltip` on `editor`'s tab (where a remote document is from).
+    pub fn set_tooltip(&self, editor: &EditorView, tooltip: &str) {
+        let page = editor.clone().upcast::<gtk4::Widget>();
+        if let Some(label) = self.tab_label(&page) {
+            label.set_tooltip_text(Some(tooltip));
+        }
     }
 
     /// Be told which document a tab switch brings forward. Called during the

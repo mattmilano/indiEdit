@@ -32,6 +32,12 @@ impl MainWindow {
             .build();
 
         window.setup_ui(settings);
+        let notices = window.downgrade();
+        crate::editor::remote::set_notifier(move |text| {
+            if let Some(window) = notices.upgrade() {
+                window.notice(text);
+            }
+        });
         window.setup_actions();
         // Once every action exists.
         window.record_commands_in_macros();
@@ -738,6 +744,7 @@ impl MainWindow {
         file_menu.append(Some("New"), Some("win.new-file"));
         file_menu.append(Some("New Window"), Some("app.new-window"));
         file_menu.append(Some("Open..."), Some("win.open-file"));
+        file_menu.append(Some("Open Location..."), Some("win.open-location"));
 
         // Recent Files submenu
         let recent_files_menu = gio::Menu::new();
@@ -1095,6 +1102,12 @@ impl MainWindow {
         let action_open = gio::ActionEntry::builder("open-file")
             .activate(|win: &Self, _, _| {
                 win.show_open_dialog();
+            })
+            .build();
+
+        let action_open_location = gio::ActionEntry::builder("open-location")
+            .activate(|win: &Self, _, _| {
+                win.show_open_location();
             })
             .build();
 
@@ -1488,6 +1501,7 @@ impl MainWindow {
         self.add_action_entries([
             action_new,
             action_open,
+            action_open_location,
             action_save,
             action_save_as,
             action_close_tab,
@@ -2132,6 +2146,19 @@ impl MainWindow {
             self.set_sidebar_path(path);
             return;
         }
+        // A remote document: a copy not open now (from Open Recent, or the
+        // last session) is fetched afresh; a file in GVfs's folder of mounts
+        // is copied rather than edited through it.
+        use crate::editor::remote;
+        let remote_uri = if remote::is_cache_path(path) && remote::lookup(path).is_none() {
+            remote::uri_for_cache(path)
+        } else {
+            remote::uri_for_mount_path(path)
+        };
+        if let Some(uri) = remote_uri {
+            self.open_location(&uri);
+            return;
+        }
         if let Some(tab_view) = self.imp().tab_view.borrow().as_ref() {
             tab_view.open_file(path);
         }
@@ -2254,10 +2281,11 @@ impl MainWindow {
                 Ok(files) => {
                     for i in 0..files.n_items() {
                         if let Some(file) = files.item(i).and_downcast::<gio::File>() {
-                            if let Some(path) = file.path() {
-                                if path.is_file() {
-                                    window.open_file(&path);
-                                }
+                            match file.path() {
+                                Some(path) if path.is_file() => window.open_file(&path),
+                                Some(_) => {}
+                                // On a server the file chooser reached.
+                                None => window.open_location(&file.uri()),
                             }
                         }
                     }
@@ -2996,6 +3024,181 @@ impl MainWindow {
         }
 
         dialog.present();
+    }
+
+    /// Open Location: a file or folder on a server (sftp://, smb://, ftp://,
+    /// dav://...) or anywhere else GIO reaches.
+    fn show_open_location(&self) {
+        let dialog = gtk4::Window::builder()
+            .title("Open Location")
+            .modal(true)
+            .transient_for(self)
+            .default_width(520)
+            .resizable(false)
+            .build();
+        let content = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
+        content.set_margin_all(16);
+        let entry = gtk4::Entry::new();
+        entry.set_placeholder_text(Some("sftp://user@example.org/srv/www/index.html"));
+        entry.set_activates_default(true);
+        content.append(&entry);
+        let hint = gtk4::Label::new(Some(
+            "A file or folder: sftp://, ftp://, smb://, dav:// and other locations, or user@host:path. \
+             Documents are edited in a copy here, and saving sends them back.",
+        ));
+        hint.set_wrap(true);
+        hint.set_width_chars(56);
+        hint.set_max_width_chars(56);
+        hint.set_xalign(0.0);
+        hint.add_css_class("dim-label");
+        content.append(&hint);
+        let recent = crate::editor::remote::recent_locations();
+        if !recent.is_empty() {
+            let heading = gtk4::Label::new(Some("Recent locations"));
+            heading.set_xalign(0.0);
+            heading.add_css_class("heading");
+            content.append(&heading);
+            let list = gtk4::ListBox::new();
+            list.add_css_class("boxed-list");
+            for uri in &recent {
+                let label = gtk4::Label::new(Some(uri));
+                label.set_xalign(0.0);
+                label.set_margin_start(8);
+                label.set_margin_end(8);
+                label.set_margin_top(4);
+                label.set_margin_bottom(4);
+                label.set_ellipsize(pango::EllipsizeMode::Middle);
+                list.append(&label);
+            }
+            let e = entry.clone();
+            list.connect_row_selected(move |_, row| {
+                if let Some(index) = row.map(|r| r.index() as usize) {
+                    if let Some(uri) = recent.get(index) {
+                        e.set_text(uri);
+                        e.set_position(-1);
+                    }
+                }
+            });
+            let scrolled = gtk4::ScrolledWindow::new();
+            scrolled.set_child(Some(&list));
+            scrolled.set_max_content_height(200);
+            scrolled.set_propagate_natural_height(true);
+            content.append(&scrolled);
+        }
+        let buttons = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        buttons.set_halign(gtk4::Align::End);
+        let cancel = gtk4::Button::with_label("Cancel");
+        let open = gtk4::Button::with_label("Open");
+        open.add_css_class("suggested-action");
+        buttons.append(&cancel);
+        buttons.append(&open);
+        content.append(&buttons);
+        dialog.set_child(Some(&content));
+        dialog.set_default_widget(Some(&open));
+        let d = dialog.downgrade();
+        cancel.connect_clicked(move |_| {
+            if let Some(d) = d.upgrade() {
+                d.close();
+            }
+        });
+        let window = self.downgrade();
+        let d = dialog.downgrade();
+        open.connect_clicked(move |_| {
+            let typed = entry.text().to_string();
+            if typed.trim().is_empty() {
+                return;
+            }
+            if let Some(d) = d.upgrade() {
+                d.close();
+            }
+            if let Some(window) = window.upgrade() {
+                window.open_location(&crate::editor::remote::location(&typed));
+            }
+        });
+        dialog.present();
+    }
+
+    /// Open the file or folder at `uri`: connecting to its server first
+    /// (asking for a password if it needs one), copying a document to edit
+    /// it, and showing a folder in the sidebar (where GVfs offers it as a
+    /// folder here) or in a file chooser to pick documents from.
+    pub fn open_location(&self, uri: &str) {
+        use crate::editor::remote;
+        let file = gio::File::for_uri(uri);
+        if !remote::is_remote_uri(uri) {
+            if let Some(path) = file.path() {
+                self.open_file(&path);
+            }
+            return;
+        }
+        // Open already: go to it (fetching it again would put the server's
+        // copy over the changes being made).
+        if let Some(copy) = remote::cache_path(uri).filter(|c| remote::lookup(c).is_some()) {
+            if self.open_editor_for(&copy).is_some() {
+                self.focus_file(&copy);
+                return;
+            }
+        }
+        let window = self.downgrade();
+        let uri = uri.to_string();
+        let operation = gtk4::MountOperation::new(Some(self));
+        self.notice(&format!("Connecting to {}\u{2026}", remote::describe(&uri)));
+        glib::MainContext::default().spawn_local(async move {
+            let result = async {
+                remote::mount(&file, Some(operation.upcast_ref())).await?;
+                if remote::is_folder(&file).await? {
+                    return Ok(None);
+                }
+                remote::fetch(&file).await.map(Some)
+            }
+            .await;
+            let Some(window) = window.upgrade() else { return };
+            match result {
+                Ok(Some(copy)) => {
+                    remote::remember_location(&file.parent().map(|p| p.uri().to_string()).unwrap_or_else(|| uri.clone()));
+                    window.open_copy(&copy, &uri);
+                }
+                Ok(None) => {
+                    remote::remember_location(&uri);
+                    window.open_remote_folder(&file);
+                }
+                Err(e) => window.show_message("Open Location", &format!("{} could not be opened. {}", uri, remote::explain(&uri, &e))),
+            }
+        });
+    }
+
+    /// Open the copy at `copy` of the document at `uri`.
+    pub(crate) fn open_copy(&self, copy: &Path, uri: &str) {
+        let Some(tab_view) = self.imp().tab_view.borrow().clone() else { return };
+        tab_view.open_file(copy);
+        self.update_status_bar();
+        if let Some(editor) = self.open_editor_for(copy) {
+            tab_view.set_tooltip(&editor, uri);
+        }
+        self.add_to_recent_files(copy);
+        self.notice(&format!(
+            "Opened {}: saving sends it back to the server",
+            crate::editor::remote::describe(uri)
+        ));
+    }
+
+    /// A folder on a server: in the sidebar when GVfs shows it as a folder
+    /// here, and in a file chooser to pick documents from.
+    fn open_remote_folder(&self, folder: &gio::File) {
+        if let Some(local) = folder.path().filter(|p| p.is_dir()) {
+            self.set_sidebar_path(&local);
+        }
+        let dialog = gtk4::FileDialog::builder().title("Open File").modal(true).build();
+        dialog.set_initial_folder(Some(folder));
+        let window = self.downgrade();
+        dialog.open_multiple(Some(self), gio::Cancellable::NONE, move |result| {
+            let (Some(window), Ok(files)) = (window.upgrade(), result) else { return };
+            for i in 0..files.n_items() {
+                if let Some(file) = files.item(i).and_downcast::<gio::File>() {
+                    window.open_location(&file.uri());
+                }
+            }
+        });
     }
 
     /// The project open, if any.

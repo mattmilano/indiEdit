@@ -23,6 +23,12 @@
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">Open location</property>
+                <property name="accelerator">&lt;Control&gt;l</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Save</property>
                 <property name="accelerator">&lt;Control&gt;s</property>
               </object>

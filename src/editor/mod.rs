@@ -12,6 +12,7 @@ pub mod replace;
 pub mod snippets;
 pub mod snippet_view;
 pub mod macros;
+pub mod remote;
 pub mod spelling;
 pub mod spell_view;
 pub mod symbols;

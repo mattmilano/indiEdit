@@ -46,6 +46,19 @@ break added on saving; see below.)
 - **Unsaved Work**: closing a tab or window, or quitting, offers to save every
   document with unsaved changes first. Saves replace the file in a single step,
   so a failure part way through leaves the previous version intact.
+- **Remote Files**: File ▸ Open Location (Ctrl+L) opens a file on a server:
+  `sftp://user@example.org/srv/www/index.html` (or simply
+  `user@example.org:/srv/www/index.html`), and `ftp://`, `smb://`, `dav://`
+  and the other locations GNOME's GVfs reaches, asking for a password when
+  the server needs one. A folder opens in a file chooser to pick documents
+  from (and in the sidebar too, where GVfs offers it as a folder). The
+  document is edited in a copy on this computer, and saving sends it back;
+  if it changed on the server meanwhile, nothing is overwritten unasked:
+  replace the server's version, or take it instead of yours. If sending
+  fails, the document stays marked as unsaved with a way to try again.
+  Remote files also come from the Open dialog's other locations, the
+  command line (`indiedit sftp://host/path`), Open Recent and the last
+  session. Language servers and Git stay out of remote documents.
 
 ### Editing
 
@@ -369,6 +382,9 @@ sudo apt install libgtk-4-dev libgtksourceview-5-dev libvte-2.91-gtk4-dev meson 
 For spell checking, a Hunspell dictionary for your language (most desktops
 have one already): `sudo apt install hunspell-en-us`.
 
+For remote files, GVfs with its backends (part of GNOME, Cinnamon and most
+desktops already): `sudo apt install gvfs-backends`.
+
 ### Arch Linux
 
 ```bash
@@ -474,6 +490,7 @@ flatpak-builder --user --install build-dir flatpak/com.indomitusgroup.indiedit.j
 |----------|--------|
 | Ctrl+N | New file |
 | Ctrl+O | Open file |
+| Ctrl+L | Open location (a remote file) |
 | Ctrl+S | Save |
 | Ctrl+Shift+S | Save as |
 | Ctrl+W | Close tab |

@@ -1,0 +1,116 @@
+//! Remote documents, through GIO (file:// locations stand in for a server:
+//! they take the same path): copied to edit, sent back on saving, a change
+//! on the server caught, and a failed send kept to try again.
+
+use super::test_support::TempTree;
+use super::widget_tests::{pump, pump_until};
+use super::MainWindow;
+use crate::config::Settings;
+use crate::editor::remote;
+use gtk4::prelude::*;
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::rc::Rc;
+
+fn fetch(uri: &str) -> PathBuf {
+    let result: Rc<RefCell<Option<Result<PathBuf, glib::Error>>>> = Rc::default();
+    let slot = result.clone();
+    let file = gio::File::for_uri(uri);
+    glib::MainContext::default().spawn_local(async move {
+        slot.replace(Some(remote::fetch(&file).await));
+    });
+    assert!(pump_until(|| result.borrow().is_some(), 5000));
+    let fetched = result.borrow_mut().take().unwrap();
+    fetched.expect("fetched")
+}
+
+fn press(editor: &crate::editor::EditorView, label: &str) {
+    let button = editor.banner_buttons().into_iter().find(|b| b.label().as_deref() == Some(label));
+    button.unwrap_or_else(|| panic!("no {label:?} in {:?}", editor.banner_text())).emit_clicked();
+}
+
+pub(super) fn check_remote_documents() {
+    let tree = TempTree::new(&[]);
+    remote::use_cache_root(tree.path().join("cache"));
+    let server = tree.path().join("server");
+    std::fs::create_dir_all(&server).unwrap();
+    std::fs::write(server.join("notes.txt"), "first\n").unwrap();
+    let uri = gio::File::for_path(server.join("notes.txt")).uri().to_string();
+
+    // Copied into the cache, keeping its name.
+    let copy = fetch(&uri);
+    assert!(copy.starts_with(tree.path().join("cache")));
+    assert!(copy.ends_with("notes.txt"));
+    assert_eq!(std::fs::read_to_string(&copy).unwrap(), "first\n");
+    assert!(remote::lookup(&copy).unwrap().etag.is_some());
+
+    let app = crate::app::IndiEditApp::new("com.indomitusgroup.indiedit.remotetest");
+    app.set_flags(gio::ApplicationFlags::NON_UNIQUE);
+    app.register(gio::Cancellable::NONE).unwrap();
+    let window = MainWindow::new(&app, &Settings::default());
+    window.present();
+    pump(200);
+    window.open_copy(&copy, &uri);
+    let editor = window.current_editor().unwrap();
+    assert_eq!(window.current_file_path(), Some(copy.clone()));
+    let save = || gio::prelude::ActionGroupExt::activate_action(&window, "save-file", None);
+
+    // Saving sends it back.
+    editor.set_text("second\n");
+    save();
+    assert!(pump_until(|| std::fs::read_to_string(server.join("notes.txt")).unwrap() == "second\n", 3000));
+    assert_eq!(editor.banner_text(), None);
+    assert!(!editor.is_modified());
+
+    // Changed on the server meanwhile: not replaced without asking.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    std::fs::write(server.join("notes.txt"), "changed there\n").unwrap();
+    editor.set_text("third\n");
+    save();
+    assert!(pump_until(|| editor.banner_text().is_some_and(|t| t.contains("changed on the server")), 3000), "{:?}", editor.banner_text());
+    assert_eq!(std::fs::read_to_string(server.join("notes.txt")).unwrap(), "changed there\n");
+    assert!(editor.is_modified(), "not on the server: closing still asks");
+    press(&editor, "Replace It");
+    assert!(pump_until(|| std::fs::read_to_string(server.join("notes.txt")).unwrap() == "third\n", 3000));
+    assert!(pump_until(|| editor.banner_text().is_none(), 2000));
+
+    // Or the server's version taken instead.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    std::fs::write(server.join("notes.txt"), "theirs\n").unwrap();
+    editor.set_text("mine\n");
+    save();
+    assert!(pump_until(|| editor.banner_text().is_some_and(|t| t.contains("changed on the server")), 3000));
+    press(&editor, "Use the Server\u{2019}s");
+    assert!(pump_until(|| editor.text() == "theirs\n", 3000), "{:?}", editor.text());
+    assert!(!editor.is_modified());
+    assert_eq!(editor.banner_text(), None);
+
+    // Could not be sent: kept here, to try again.
+    std::fs::remove_dir_all(&server).unwrap();
+    editor.set_text("fourth\n");
+    save();
+    assert!(pump_until(|| editor.banner_text().is_some_and(|t| t.contains("not sent")), 3000), "{:?}", editor.banner_text());
+    assert_eq!(std::fs::read_to_string(&copy).unwrap(), "fourth\n", "saved on this computer");
+    std::fs::create_dir_all(&server).unwrap();
+    press(&editor, "Try Again");
+    assert!(pump_until(|| std::fs::read_to_string(server.join("notes.txt")).is_ok_and(|t| t == "fourth\n"), 3000));
+
+    // Opening one that is open goes to it, rather than fetching it over the
+    // changes being made.
+    let elsewhere = "sftp://example.invalid/srv/notes.txt";
+    let elsewhere_copy = remote::cache_path(elsewhere).unwrap();
+    std::fs::create_dir_all(elsewhere_copy.parent().unwrap()).unwrap();
+    std::fs::write(&elsewhere_copy, "from the server\n").unwrap();
+    remote::remember_for_test(&elsewhere_copy, elsewhere);
+    window.open_copy(&elsewhere_copy, elsewhere);
+    let other = window.current_editor().unwrap();
+    other.set_text("unsaved\n");
+    window.open_file(&copy);
+    assert_eq!(window.current_file_path(), Some(copy.clone()));
+    window.open_location(elsewhere);
+    pump(100);
+    assert_eq!(window.current_file_path(), Some(elsewhere_copy.clone()));
+    assert_eq!(other.text(), "unsaved\n");
+    window.destroy();
+    pump(50);
+}
