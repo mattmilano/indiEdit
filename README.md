@@ -98,10 +98,15 @@ document when nothing is selected. Every transformation is a single undo step.
 
 ### Code Navigation
 
-- **Go to Symbol**: a filterable list of functions, classes, and Markdown
-  headings in the current document, with click-to-jump. Recognises Rust,
-  Python, Go, JavaScript/TypeScript, C-family languages, Ruby, and Markdown,
-  with a generic fallback for everything else.
+- **Go to Symbol** (Ctrl+Shift+O): the current document's outline. With a
+  language server (see below) it is the server's: nested (a class's
+  methods under it), with each symbol's kind and signature, starting at the
+  symbol the cursor is in. Otherwise indiEdit finds functions, classes, and
+  Markdown headings itself, in Rust, Python, Go, JavaScript/TypeScript,
+  C-family languages, Ruby, and Markdown, with a generic fallback for
+  everything else; the window says which it shows, and why. Typing narrows
+  the list (names starting with what you type first); Up and Down choose,
+  Enter goes there, and Go Back (Alt+Left) returns.
 - **Code Folding**: collapse and expand brace-delimited blocks
 
 ### Language Servers
@@ -133,6 +138,8 @@ up to date as you type. One server serves every open file of a project.
   to make it; files it changes or creates are opened so the change can be
   checked before saving. Ctrl+. replaces GTK's emoji shortcut, which is still
   on Ctrl+;.
+- **Go to Symbol** (Ctrl+Shift+O) shows the server's outline of the
+  document (see Code Navigation above).
 - **Go to Symbol in Project** (Ctrl+T) finds a function, type, or other
   name anywhere in the project, in files open or not, as you type: matches
   of the whole name first, then names starting with what you typed. Up and

@@ -800,7 +800,7 @@ pub(super) fn check_workspace_symbols() {
     window.open(1);
     wait(|| !chosen.borrow().is_empty(), "the symbol was not opened");
     assert_eq!(chosen.borrow()[0].path, project.file("lib/shapes.c"));
-    assert!(!window.window.is_visible(), "the window closes");
+    assert!(!window.window().is_visible(), "the window closes");
     let weak = Rc::downgrade(&window);
     drop(window);
     assert!(weak.upgrade().is_none(), "and lets the search go");
@@ -813,6 +813,82 @@ pub(super) fn check_workspace_symbols() {
     manager().stop_all();
     let none = search("area").err();
     assert_eq!(none.unwrap(), "No language server is running: open one of the project's source files first");
-    window.window.destroy();
+    window.window().destroy();
+    parent.destroy();
+}
+
+/// Go to Symbol: the server's outline, nested, starting at the cursor's
+/// symbol, narrowed by typing; and indiEdit's own when there is no server.
+pub(super) fn check_outline() {
+    use crate::ui::outline::Outline;
+
+    let Some(project) = FakeProject::new() else { return };
+    let editor = project.open(
+        "shapes.c",
+        "int x;\ndef circle\n  field radius\n  \u{1f600} field count\ndef square\n  field side\n",
+    );
+    wait_until_ready(&editor);
+    place_cursor(&editor, 3, 1);
+    let parent = gtk4::Window::new();
+    let opened: Rc<RefCell<Vec<(u32, u32)>>> = Rc::default();
+    let log = opened.clone();
+    let outline = Outline::new(&parent, &editor, move |line, column| log.borrow_mut().push((line, column)));
+    outline.present();
+    wait(|| outline.status_text().contains("clangd"), "the outline did not load");
+    assert_eq!(
+        outline.rows(),
+        [
+            "circle \u{2014} def \u{2014} line 2",
+            "  radius \u{2014} field \u{2014} line 3",
+            "  count \u{2014} field \u{2014} line 4",
+            "square \u{2014} def \u{2014} line 5",
+            "  side \u{2014} field \u{2014} line 6",
+        ]
+    );
+    assert_eq!(outline.status_text(), "5 symbols from clangd");
+    assert_eq!(outline.selected(), Some(2), "starts at the symbol the cursor is in");
+
+    // Typing narrows it: names starting so first, each saying where it is.
+    outline.set_query("s");
+    wait(|| outline.rows().len() == 3, "the outline did not narrow");
+    assert_eq!(
+        outline.rows(),
+        [
+            "square \u{2014} def \u{2014} line 5",
+            "side \u{2014} field \u{2014} in square \u{2014} line 6",
+            "radius \u{2014} field \u{2014} in circle \u{2014} line 3",
+        ]
+    );
+    assert_eq!(outline.status_text(), "3 of 5 symbols from clangd");
+    outline.set_query("zz");
+    wait(|| outline.rows().is_empty(), "zz matched");
+    assert_eq!(outline.status_text(), "No symbols match \u{201c}zz\u{201d} from clangd");
+
+    // Choosing one gives its name's place, its column counted in characters
+    // (the server counts the emoji as two).
+    outline.set_query("count");
+    wait(|| outline.rows().len() == 1, "count not found");
+    outline.choose_row(0);
+    assert_eq!(*opened.borrow(), [(3, 10)]);
+    assert!(!outline.window().is_visible());
+
+    // Without a server, indiEdit's own scanner, saying why.
+    let tree = TempTree::new(&[]);
+    tree.write("x.py", "def alpha():\n    pass\n\nclass Beta:\n    pass\n");
+    let python = EditorView::new(&Settings::default());
+    python.load_file(&tree.path().join("x.py")).unwrap();
+    manager().attach(&python);
+    place_cursor(&python, 4, 0);
+    let outline = Outline::new(&parent, &python, |_, _| {});
+    outline.present();
+    wait(|| outline.status_text().contains("indiEdit"), "the scanner's outline did not load");
+    assert_eq!(outline.rows(), ["alpha \u{2014} function \u{2014} line 1", "Beta \u{2014} class \u{2014} line 4"]);
+    assert!(
+        outline.status_text().starts_with("2 symbols found by indiEdit \u{2014} No language server (install pyright"),
+        "{}",
+        outline.status_text()
+    );
+    assert_eq!(outline.selected(), Some(1), "the symbol above the cursor");
+    outline.window().destroy();
     parent.destroy();
 }

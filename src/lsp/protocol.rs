@@ -200,6 +200,8 @@ pub struct Capabilities {
     pub signature_triggers: Vec<String>,
     /// Characters after which to update hints already showing, such as ")".
     pub signature_retriggers: Vec<String>,
+    /// Listing a document's symbols (`textDocument/documentSymbol`).
+    pub document_symbol: bool,
     /// Searching the whole project's symbols (`workspace/symbol`).
     pub workspace_symbol: bool,
     /// Symbols found come without their exact place, which is asked for
@@ -232,6 +234,7 @@ pub fn parse_capabilities(result: &Value) -> Capabilities {
         signature_help: on("signatureHelpProvider"),
         signature_triggers: strings(&caps["signatureHelpProvider"]["triggerCharacters"]),
         signature_retriggers: strings(&caps["signatureHelpProvider"]["retriggerCharacters"]),
+        document_symbol: on("documentSymbolProvider"),
         workspace_symbol: on("workspaceSymbolProvider"),
         workspace_symbol_resolve: caps["workspaceSymbolProvider"]["resolveProvider"].as_bool().unwrap_or(false),
         save,
@@ -263,6 +266,10 @@ pub fn client_capabilities() -> Value {
             "references": {},
             "rename": { "prepareSupport": false },
             "formatting": {},
+            "documentSymbol": {
+                "hierarchicalDocumentSymbolSupport": true,
+                "symbolKind": { "valueSet": (1..=26).collect::<Vec<u32>>() }
+            },
             "codeAction": {
                 "codeActionLiteralSupport": { "codeActionKind": { "valueSet": [
                     "", "quickfix", "refactor", "refactor.extract", "refactor.inline",
@@ -707,6 +714,80 @@ pub fn parse_workspace_symbols(result: &Value) -> Vec<WorkspaceSymbol> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// A symbol in a document's outline, which is flattened in document order,
+/// each symbol followed by those inside it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OutlineSymbol {
+    pub name: String,
+    /// Such as a function's signature or a field's type.
+    pub detail: Option<String>,
+    pub kind: u32,
+    /// How deep it is: 0 at the top, 1 inside a top symbol, and so on.
+    pub depth: usize,
+    /// What it is inside, as "Outer › Inner".
+    pub container: Option<String>,
+    /// All of it, as from the start of a function to its end.
+    pub range: Range,
+    /// Where its name is.
+    pub selection: Position,
+}
+
+/// The outline in a `documentSymbol` result: nested `DocumentSymbol`s, or a
+/// flat list of `SymbolInformation`s.
+pub fn parse_document_symbols(result: &Value) -> Vec<OutlineSymbol> {
+    let Some(items) = result.as_array() else { return Vec::new() };
+    let start = |s: &OutlineSymbol| (s.range.start.line, s.range.start.character);
+    if items.iter().any(|item| item.get("location").is_some()) {
+        let mut flat: Vec<OutlineSymbol> = items
+            .iter()
+            .filter_map(|item| {
+                let range = Range::parse(&item["location"]["range"])?;
+                Some(OutlineSymbol {
+                    name: item["name"].as_str()?.to_string(),
+                    detail: None,
+                    kind: item["kind"].as_u64().unwrap_or(0) as u32,
+                    depth: 0,
+                    container: item["containerName"].as_str().filter(|c| !c.is_empty()).map(str::to_string),
+                    range,
+                    selection: range.start,
+                })
+            })
+            .collect();
+        flat.sort_by_key(start);
+        return flat;
+    }
+    fn walk(items: &[Value], depth: usize, path: &[String], out: &mut Vec<OutlineSymbol>) {
+        let mut level: Vec<(OutlineSymbol, &[Value])> = items
+            .iter()
+            .filter_map(|item| {
+                let range = Range::parse(&item["range"])?;
+                let selection = Range::parse(&item["selectionRange"]).map_or(range.start, |r| r.start);
+                let symbol = OutlineSymbol {
+                    name: item["name"].as_str()?.to_string(),
+                    detail: item["detail"].as_str().map(str::trim).filter(|d| !d.is_empty()).map(str::to_string),
+                    kind: item["kind"].as_u64().unwrap_or(0) as u32,
+                    depth,
+                    container: (!path.is_empty()).then(|| path.join(" \u{203a} ")),
+                    range,
+                    selection,
+                };
+                let children = item["children"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+                Some((symbol, children))
+            })
+            .collect();
+        level.sort_by_key(|(s, _)| (s.range.start.line, s.range.start.character));
+        for (symbol, children) in level {
+            let mut inner = path.to_vec();
+            inner.push(symbol.name.clone());
+            out.push(symbol);
+            walk(children, depth + 1, &inner, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(items, 0, &[], &mut out);
+    out
 }
 
 /// A SymbolKind in words.
@@ -1325,6 +1406,50 @@ mod tests {
         assert!(caps.workspace_symbol && caps.workspace_symbol_resolve);
         let caps = parse_capabilities(&json!({ "capabilities": { "workspaceSymbolProvider": true } }));
         assert!(caps.workspace_symbol && !caps.workspace_symbol_resolve);
+    }
+
+    #[test]
+    fn document_outlines_of_both_shapes() {
+        let range = |a: u32, b: u32| json!({ "start": { "line": a, "character": 0 }, "end": { "line": b, "character": 1 } });
+        // Nested, and not in order.
+        let nested = json!([
+            { "name": "main", "kind": 12, "range": range(9, 12), "selectionRange": range(9, 9) },
+            { "name": "Circle", "kind": 23, "detail": "struct", "range": range(1, 6),
+              "selectionRange": { "start": { "line": 1, "character": 11 }, "end": { "line": 1, "character": 17 } },
+              "children": [
+                  { "name": "area", "kind": 6, "detail": " fn(&self) -> f64 ", "range": range(4, 5), "selectionRange": range(4, 4),
+                    "children": [{ "name": "pi", "kind": 14, "range": range(5, 5), "selectionRange": range(5, 5) }] },
+                  { "name": "radius", "kind": 8, "detail": "", "range": range(2, 2), "selectionRange": range(2, 2) },
+              ] },
+        ]);
+        let outline = parse_document_symbols(&nested);
+        let summary: Vec<(String, usize, Option<String>)> =
+            outline.iter().map(|s| (s.name.clone(), s.depth, s.container.clone())).collect();
+        assert_eq!(
+            summary,
+            [
+                ("Circle".into(), 0, None),
+                ("radius".into(), 1, Some("Circle".into())),
+                ("area".into(), 1, Some("Circle".into())),
+                ("pi".into(), 2, Some("Circle \u{203a} area".into())),
+                ("main".into(), 0, None),
+            ]
+        );
+        assert_eq!(outline[0].selection, Position { line: 1, character: 11 }, "the name, not the start");
+        assert_eq!(outline[2].detail.as_deref(), Some("fn(&self) -> f64"));
+        assert_eq!(outline[1].detail, None);
+
+        // Flat, as some servers send.
+        let flat = json!([
+            { "name": "b", "kind": 12, "location": { "uri": "file:///x.c", "range": range(7, 8) }, "containerName": "" },
+            { "name": "a", "kind": 12, "location": { "uri": "file:///x.c", "range": range(2, 3) }, "containerName": "Shapes" },
+        ]);
+        let outline = parse_document_symbols(&flat);
+        assert_eq!(outline.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["a", "b"]);
+        assert_eq!(outline[0].container.as_deref(), Some("Shapes"));
+        assert_eq!(outline[1].container, None);
+        assert!(parse_document_symbols(&Value::Null).is_empty());
+        assert!(parse_capabilities(&json!({ "capabilities": { "documentSymbolProvider": true } })).document_symbol);
     }
 
     #[test]

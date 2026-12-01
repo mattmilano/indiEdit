@@ -6,7 +6,7 @@
 
 use super::manager::{self, Doc};
 use super::client::Client;
-use super::protocol::{self, CodeAction, Encoding, Location, SignatureHelp, TextEdit, WorkspaceSymbol};
+use super::protocol::{self, CodeAction, Encoding, Location, OutlineSymbol, SignatureHelp, TextEdit, WorkspaceSymbol};
 use crate::editor::EditorView;
 use gtk4::prelude::*;
 use serde_json::json;
@@ -57,6 +57,7 @@ enum Feature {
     Formatting,
     CodeActions,
     SignatureHelp,
+    DocumentSymbols,
 }
 
 /// The document's server, if it can do `feature`; otherwise why not.
@@ -77,6 +78,7 @@ fn server_for(editor: &EditorView, feature: Feature) -> Result<Rc<Doc>, String> 
         Feature::Formatting => (caps.formatting, "format documents"),
         Feature::CodeActions => (caps.code_action, "offer quick fixes"),
         Feature::SignatureHelp => (caps.signature_help, "give signature hints"),
+        Feature::DocumentSymbols => (caps.document_symbol, "outline documents"),
     };
     match doc.client.state() {
         super::client::State::Starting => Err(format!("{} is still starting", doc.client.server.name)),
@@ -349,7 +351,7 @@ pub const MAX_SYMBOLS: usize = 300;
 /// How well a symbol's name matches the query (lowercased): exactly, at
 /// its start, with the letters in order, or not by name at all (servers
 /// also match other ways, such as by the capitals of camelCase).
-fn symbol_rank(name: &str, query: &str) -> u8 {
+pub fn symbol_rank(name: &str, query: &str) -> u8 {
     let name = name.to_lowercase();
     if name == query {
         0
@@ -420,4 +422,12 @@ pub async fn locate(found: &FoundSymbol) -> Result<Place, String> {
     let range = symbol.range.unwrap_or_default();
     let location = Location { path: symbol.path.clone(), range };
     places(&[location], found.client.capabilities().encoding).pop().ok_or_else(|| "Not found".to_string())
+}
+
+/// The document's outline as the server sees it, with the server's name
+/// and the encoding of its positions.
+pub async fn document_symbols(editor: &EditorView) -> Result<(Vec<OutlineSymbol>, String, Encoding), String> {
+    let doc = server_for(editor, Feature::DocumentSymbols)?;
+    let result = doc.client.call("textDocument/documentSymbol", json!({ "textDocument": doc.identifier() })).await?;
+    Ok((protocol::parse_document_symbols(&result), doc.client.server.name.clone(), doc.encoding()))
 }

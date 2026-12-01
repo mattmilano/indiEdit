@@ -3,6 +3,7 @@
 
 use crate::editor::EditorView;
 use crate::lsp::actions::{self, FoundSymbol, Place};
+use super::picker::Picker;
 use crate::lsp::protocol;
 use gtk4::prelude::*;
 use std::cell::{Cell, RefCell};
@@ -11,11 +12,7 @@ use std::rc::Rc;
 type OpenHandler = Box<dyn Fn(&Place)>;
 
 pub struct SymbolSearch {
-    pub window: gtk4::Window,
-    entry: gtk4::SearchEntry,
-    list: gtk4::ListBox,
-    scrolled: gtk4::ScrolledWindow,
-    status: gtk4::Label,
+    picker: Rc<Picker>,
     editor: glib::WeakRef<EditorView>,
     results: RefCell<Vec<FoundSymbol>>,
     /// Counts searches, so only the latest one's answer is shown.
@@ -26,115 +23,43 @@ pub struct SymbolSearch {
 impl SymbolSearch {
     /// A search window over `parent`, searching first with the server of
     /// `editor`, starting from `query`. `on_open` gets the place chosen.
+    /// The window keeps the search alive until it closes.
     pub fn new(
         parent: &impl IsA<gtk4::Window>,
         editor: Option<&EditorView>,
         query: &str,
         on_open: impl Fn(&Place) + 'static,
     ) -> Rc<Self> {
-        let window = gtk4::Window::builder()
-            .title("Go to Symbol in Project")
-            .modal(true)
-            .transient_for(parent)
-            .default_width(640)
-            .default_height(460)
-            .build();
-        let content = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
-        content.set_margin_start(12);
-        content.set_margin_end(12);
-        content.set_margin_top(12);
-        content.set_margin_bottom(12);
-        let entry = gtk4::SearchEntry::new();
-        entry.set_placeholder_text(Some("Function, type, or other name"));
-        content.append(&entry);
-        let list = gtk4::ListBox::new();
-        list.set_selection_mode(gtk4::SelectionMode::Browse);
-        list.set_activate_on_single_click(false);
-        let scrolled = gtk4::ScrolledWindow::new();
-        scrolled.set_vexpand(true);
-        scrolled.set_hscrollbar_policy(gtk4::PolicyType::Never);
-        scrolled.set_child(Some(&list));
-        content.append(&scrolled);
-        let status = gtk4::Label::new(None);
-        status.set_xalign(0.0);
-        status.add_css_class("dim-label");
-        status.set_ellipsize(pango::EllipsizeMode::End);
-        content.append(&status);
-        window.set_child(Some(&content));
-
+        let picker = Picker::new(parent, "Go to Symbol in Project", "Function, type, or other name");
         let search = Rc::new(SymbolSearch {
-            window,
-            entry,
-            list,
-            scrolled,
-            status,
+            picker: picker.clone(),
             editor: editor.map(|e| e.downgrade()).unwrap_or_default(),
             results: RefCell::new(Vec::new()),
             generation: Cell::new(0),
             on_open: Box::new(on_open),
         });
-
         let weak = Rc::downgrade(&search);
-        search.entry.connect_search_changed(move |entry| {
+        picker.connect_query(move |text| {
             if let Some(search) = weak.upgrade() {
-                search.search(entry.text().as_str());
+                search.search(text);
             }
         });
         let weak = Rc::downgrade(&search);
-        search.entry.connect_activate(move |_| {
+        picker.connect_choose(move |index| {
             if let Some(search) = weak.upgrade() {
-                let index = search.list.selected_row().map(|r| r.index()).unwrap_or(0);
-                search.open(index.max(0) as usize);
+                search.open(index);
             }
         });
-        let weak = Rc::downgrade(&search);
-        search.entry.connect_stop_search(move |_| {
-            if let Some(search) = weak.upgrade() {
-                search.window.close();
-            }
-        });
-        // Up and Down in the search field move through the results.
-        let keys = gtk4::EventControllerKey::new();
-        let weak = Rc::downgrade(&search);
-        keys.connect_key_pressed(move |_, key, _, _| {
-            let Some(search) = weak.upgrade() else { return glib::Propagation::Proceed };
-            let step = match key {
-                gtk4::gdk::Key::Down => 1,
-                gtk4::gdk::Key::Up => -1,
-                gtk4::gdk::Key::Page_Down => 10,
-                gtk4::gdk::Key::Page_Up => -10,
-                _ => return glib::Propagation::Proceed,
-            };
-            search.move_selection(step);
-            glib::Propagation::Stop
-        });
-        search.entry.add_controller(keys);
-        let weak = Rc::downgrade(&search);
-        search.list.connect_row_activated(move |_, row| {
-            if let Some(search) = weak.upgrade() {
-                search.open(row.index() as usize);
-            }
-        });
-
-        // The window keeps the search alive until it closes, so callers
-        // need not hold on to it.
-        let keep = RefCell::new(Some(search.clone()));
-        search.window.connect_close_request(move |_| {
-            keep.take();
-            glib::Propagation::Proceed
-        });
-
-        search.entry.set_text(query);
-        search.entry.select_region(0, -1);
+        picker.keep_alive(search.clone());
+        picker.set_query(query);
         if query.is_empty() {
-            search.status.set_text("Type to search the project");
+            picker.set_status("Type to search the project");
         }
         search
     }
 
     pub fn present(&self) {
-        self.window.present();
-        self.entry.grab_focus();
+        self.picker.present();
     }
 
     /// Search for `query`, showing the results when they come.
@@ -144,10 +69,10 @@ impl SymbolSearch {
         let query = query.trim().to_string();
         if query.is_empty() {
             self.show(Vec::new());
-            self.status.set_text("Type to search the project");
+            self.picker.set_status("Type to search the project");
             return;
         }
-        self.status.set_text("Searching\u{2026}");
+        self.picker.set_status("Searching\u{2026}");
         let editor = self.editor.upgrade();
         let weak = Rc::downgrade(self);
         glib::MainContext::default().spawn_local(async move {
@@ -160,7 +85,7 @@ impl SymbolSearch {
                 Ok(found) => {
                     let count = found.len();
                     search.show(found);
-                    search.status.set_text(&match count {
+                    search.picker.set_status(&match count {
                         0 => format!("No symbols match \u{201c}{}\u{201d}", query),
                         1 => "1 symbol".to_string(),
                         n if n >= actions::MAX_SYMBOLS => format!("The first {} symbols: type more to narrow them", n),
@@ -169,43 +94,15 @@ impl SymbolSearch {
                 }
                 Err(e) => {
                     search.show(Vec::new());
-                    search.status.set_text(&e);
+                    search.picker.set_status(&e);
                 }
             }
         });
     }
 
     fn show(&self, found: Vec<FoundSymbol>) {
-        self.list.remove_all();
-        for item in &found {
-            self.list.append(&row(item));
-        }
+        self.picker.set_rows(found.iter().map(|f| row(f).upcast()).collect(), None);
         self.results.replace(found);
-        if let Some(first) = self.list.row_at_index(0) {
-            self.list.select_row(Some(&first));
-        }
-    }
-
-    fn move_selection(&self, step: i32) {
-        let count = self.results.borrow().len() as i32;
-        if count == 0 {
-            return;
-        }
-        let current = self.list.selected_row().map(|r| r.index()).unwrap_or(0);
-        let next = (current + step).clamp(0, count - 1);
-        if let Some(row) = self.list.row_at_index(next) {
-            self.list.select_row(Some(&row));
-            // Keep it in view, leaving the keyboard in the search field.
-            if let Some(bounds) = row.compute_bounds(&self.list) {
-                let adjustment = self.scrolled.vadjustment();
-                let (top, bottom) = (bounds.y() as f64, (bounds.y() + bounds.height()) as f64);
-                if top < adjustment.value() {
-                    adjustment.set_value(top);
-                } else if bottom > adjustment.value() + adjustment.page_size() {
-                    adjustment.set_value(bottom - adjustment.page_size());
-                }
-            }
-        }
     }
 
     /// Open the result in row `index`, finding its exact place first if the
@@ -218,10 +115,10 @@ impl SymbolSearch {
             let Some(search) = weak.upgrade() else { return };
             match place {
                 Ok(place) => {
-                    search.window.close();
+                    search.picker.close();
                     (search.on_open)(&place);
                 }
-                Err(e) => search.status.set_text(&e),
+                Err(e) => search.picker.set_status(&e),
             }
         });
     }
@@ -233,24 +130,28 @@ impl SymbolSearch {
     }
 
     #[cfg(test)]
+    pub fn window(&self) -> gtk4::Window {
+        self.picker.window.clone()
+    }
+
+    #[cfg(test)]
     pub fn status_text(&self) -> String {
-        self.status.text().to_string()
+        self.picker.status()
     }
 
     #[cfg(test)]
     pub fn set_query(&self, query: &str) {
-        self.entry.set_text(query);
+        self.picker.set_query(query);
     }
 
     #[cfg(test)]
     pub fn selected(&self) -> Option<i32> {
-        self.list.selected_row().map(|r| r.index())
+        self.picker.selected().map(|i| i as i32)
     }
 
     #[cfg(test)]
     pub fn press(&self, key: gtk4::gdk::Key) {
-        let step = if key == gtk4::gdk::Key::Down { 1 } else { -1 };
-        self.move_selection(step);
+        self.picker.move_selection(if key == gtk4::gdk::Key::Down { 1 } else { -1 });
     }
 }
 

@@ -18,6 +18,8 @@ check what the editor sent, and it answers with predictable results:
   "good"; "Uppercase word", whose edit must be asked for (resolved); "Delete
   line", a command the server carries out by sending the editor an edit; and
   "Extract function", which is disabled;
+* document outline: each "def NAME" line a function, holding the "field
+  NAME" lines below it;
 * project symbols: each "def NAME" line in the open documents and in the
   .c files of the project; those in files not open come without their
   place, which must be asked for (resolved);
@@ -164,6 +166,7 @@ def answer(method, params):
                 "executeCommandProvider": {"commands": ["fake.deleteLine", "fake.show"]},
                 "signatureHelpProvider": {"triggerCharacters": ["(", ","], "retriggerCharacters": [")"]},
                 "workspaceSymbolProvider": {"resolveProvider": True},
+                "documentSymbolProvider": True,
             },
             "serverInfo": {"name": "fake"},
         }
@@ -299,6 +302,20 @@ def answer(method, params):
             params_ = [{"label": "int first", "documentation": "the first"}, {"label": "int second"}]
         return {"signatures": [{"label": label, "documentation": "Calls **%s**." % name, "parameters": params_}],
                 "activeSignature": 0, "activeParameter": active}
+    if method == "textDocument/documentSymbol":
+        symbols = []
+        for n, line in enumerate(text_of(params["textDocument"]["uri"]).split("\n")):
+            if line.startswith("def "):
+                name = line[4:].strip()
+                symbols.append({"name": name, "kind": 12, "detail": "def", "range": span(n, line, 0, len(line)),
+                                "selectionRange": span(n, line, 4, 4 + len(name)), "children": []})
+                continue
+            m = re.search(r"field (\w+)", line)
+            if m and symbols:
+                symbols[-1]["children"].append({"name": m.group(1), "kind": 8, "range": span(n, line, 0, len(line)),
+                                                "selectionRange": span(n, line, m.start(1), m.end(1))})
+                symbols[-1]["range"]["end"] = {"line": n, "character": utf16(line)}
+        return symbols
     if method == "workspace/symbol":
         query = params["query"].lower()
         def matches(name):

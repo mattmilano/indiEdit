@@ -2677,119 +2677,24 @@ impl MainWindow {
         dialog.present();
     }
 
+    /// Go to Symbol: the current document's outline, from its language
+    /// server if one follows it.
     fn show_symbols_dialog(&self) {
-        use crate::editor::symbols::{scan_symbols, Symbol};
-        use std::rc::Rc;
-
-        let editor = {
-            let tv = self.imp().tab_view.borrow();
-            tv.as_ref().and_then(|t| t.current_editor())
-        };
-        let editor = match editor {
-            Some(e) => e,
-            None => return,
-        };
-        let symbols: Rc<Vec<Symbol>> = Rc::new(scan_symbols(&editor.text(), &editor.language_name()));
-
-        let dialog = gtk4::Window::builder()
-            .title("Go to Symbol")
-            .modal(true)
-            .transient_for(self)
-            .default_width(440)
-            .default_height(480)
-            .build();
-        let vbox = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
-        vbox.set_margin_all(12);
-        dialog.set_child(Some(&vbox));
-
-        let search = gtk4::SearchEntry::new();
-        vbox.append(&search);
-
-        let scrolled = gtk4::ScrolledWindow::new();
-        scrolled.set_vexpand(true);
-        scrolled.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
-        let listbox = gtk4::ListBox::new();
-        scrolled.set_child(Some(&listbox));
-        vbox.append(&scrolled);
-
-        // Row index -> document line, kept in sync with the filtered list.
-        let visible_lines: Rc<RefCell<Vec<i32>>> = Rc::new(RefCell::new(Vec::new()));
-
-        let populate = {
-            let listbox = listbox.clone();
-            let symbols = symbols.clone();
-            let visible_lines = visible_lines.clone();
-            move |filter: &str| {
-                listbox.remove_all();
-                let needle = filter.to_lowercase();
-                let mut lines = Vec::new();
-                for sym in symbols.iter() {
-                    if needle.is_empty() || sym.name.to_lowercase().contains(&needle) {
-                        let label = gtk4::Label::new(Some(&format!(
-                            "{}  {}   (line {})",
-                            sym.kind.icon(),
-                            sym.name,
-                            sym.line
-                        )));
-                        label.set_halign(gtk4::Align::Start);
-                        label.set_margin_top(3);
-                        label.set_margin_bottom(3);
-                        label.set_margin_start(6);
-                        listbox.append(&label);
-                        lines.push(sym.line);
-                    }
-                }
-                if lines.is_empty() {
-                    let empty = gtk4::Label::new(Some("No symbols found."));
-                    empty.set_halign(gtk4::Align::Start);
-                    empty.set_margin_all(6);
-                    empty.set_sensitive(false);
-                    listbox.append(&empty);
-                }
-                *visible_lines.borrow_mut() = lines;
-            }
-        };
-        populate("");
-
-        let jump = {
-            let window = self.clone();
-            let visible_lines = visible_lines.clone();
-            let dialog_weak = dialog.downgrade();
-            move |index: i32| {
-                if index < 0 {
-                    return;
-                }
-                let line = visible_lines.borrow().get(index as usize).copied();
-                if let Some(line) = line {
-                    let editor = {
-                        let tv = window.imp().tab_view.borrow();
-                        tv.as_ref().and_then(|t| t.current_editor())
-                    };
-                    if let Some(e) = editor {
-                        e.goto_line(line);
-                    }
-                    if let Some(d) = dialog_weak.upgrade() {
-                        d.close();
-                    }
+        let Some(editor) = self.current_editor() else { return };
+        let window = self.downgrade();
+        let target = editor.downgrade();
+        let outline = crate::ui::outline::Outline::new(self, &editor, move |line, column| {
+            let (Some(window), Some(editor)) = (window.upgrade(), target.upgrade()) else { return };
+            match editor.file_path() {
+                // Remembered, so Go Back returns.
+                Some(path) => window.jump_to(&path, line + 1, column + 1),
+                None => {
+                    editor.goto_position(line as i32 + 1, Some(column + 1));
+                    editor.focus_text();
                 }
             }
-        };
-
-        {
-            let populate = populate.clone();
-            search.connect_search_changed(move |entry| populate(entry.text().as_str()));
-        }
-        {
-            let jump = jump.clone();
-            listbox.connect_row_activated(move |_, row| jump(row.index()));
-        }
-        {
-            let jump = jump.clone();
-            search.connect_activate(move |_| jump(0));
-        }
-
-        dialog.present();
-        search.grab_focus();
+        });
+        outline.present();
     }
 
     fn show_diff_dialog(&self) {
