@@ -53,6 +53,15 @@ impl StatusBar {
         server_label.add_css_class("dim-label");
         server_label.set_ellipsize(pango::EllipsizeMode::End);
         server_label.set_max_width_chars(48);
+        // Clicking it shows every problem.
+        let click = gtk4::GestureClick::new();
+        click.connect_released(|gesture, _, _, _| {
+            if let Some(widget) = gesture.widget() {
+                let _ = widget.activate_action("win.show-problems", None);
+            }
+        });
+        server_label.add_controller(click);
+        server_label.set_cursor_from_name(Some("pointer"));
         self.append(&server_label);
         self.imp().server_label.replace(Some(server_label));
 
@@ -139,7 +148,7 @@ impl StatusBar {
     pub fn update_server(&self, text: Option<&str>) {
         if let Some(label) = self.imp().server_label.borrow().as_ref() {
             label.set_text(text.unwrap_or(""));
-            label.set_tooltip_text(text);
+            label.set_tooltip_text(text.map(|t| format!("{}\nClick to see every problem (Ctrl+Shift+M)", t)).as_deref());
             label.set_visible(text.is_some());
         }
     }

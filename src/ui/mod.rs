@@ -10,6 +10,7 @@ pub(crate) mod references;
 pub(crate) mod symbol_search;
 pub(crate) mod picker;
 pub(crate) mod outline;
+pub(crate) mod problems;
 #[cfg(test)]
 pub(crate) mod test_support;
 #[cfg(test)]

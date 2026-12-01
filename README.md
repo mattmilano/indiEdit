@@ -121,6 +121,12 @@ up to date as you type. One server serves every open file of a project.
 - **Problems** the server finds are underlined as you type (red for errors,
   orange for warnings) and marked in the gutter; the status bar counts them
   and shows what the server is doing (such as indexing).
+- **Problems panel** (Ctrl+Shift+M, or click the count in the status bar)
+  lists every problem the servers report, in every file, open or not (such
+  as those `cargo check` finds when you save). F8 and Shift+F8 go to the
+  next and previous one, opening its file; while the Build tab is in front,
+  or the servers report nothing, they go through the build's errors
+  instead.
 - **Completion** offers the server's suggestions as you type or after `.`
   and similar characters, ahead of word completion, with icons, types, and
   documentation. Functions are inserted as snippets: Tab moves between their
@@ -412,8 +418,8 @@ In the find field, Up and Down recall previous searches.
 | Ctrl+Shift+B | Build |
 | F5 | Run |
 | Shift+F5 | Stop |
-| F8 | Next error |
-| Shift+F8 | Previous error |
+| F8 | Next problem (the build's, or the language servers') |
+| Shift+F8 | Previous problem |
 
 ### Code
 | Shortcut | Action |
@@ -421,6 +427,7 @@ In the find field, Up and Down recall previous searches.
 | Ctrl+Space | Show completions |
 | Ctrl+Shift+Space | Show signature hints |
 | Ctrl+. | Quick fix |
+| Ctrl+Shift+M | Problems |
 | Ctrl+T | Go to symbol in project |
 | F12 or Ctrl+click | Go to definition |
 | Shift+F12 | Find references |

@@ -200,13 +200,13 @@
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
-                <property name="title" translatable="yes">Next error</property>
+                <property name="title" translatable="yes">Next problem (build or language server)</property>
                 <property name="accelerator">F8</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
-                <property name="title" translatable="yes">Previous error</property>
+                <property name="title" translatable="yes">Previous problem</property>
                 <property name="accelerator">&lt;Shift&gt;F8</property>
               </object>
             </child>
@@ -228,6 +228,11 @@
               </object>
             </child>
             <child>
+              <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">Problems</property>
+                <property name="accelerator">&lt;Control&gt;&lt;Shift&gt;m</property>
+              </object>
+            </child>            <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Quick fix</property>
                 <property name="accelerator">&lt;Control&gt;period</property>

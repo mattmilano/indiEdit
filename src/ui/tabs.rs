@@ -772,7 +772,7 @@ impl TabView {
     }
 
     fn update_active_editor(&self, editor: &EditorView) {
-        self.imp().active_editor.replace(Some(editor.clone()));
+        self.imp().active_editor.set(Some(editor));
     }
 
     pub fn show_goto_line_dialog(&self, parent: &impl IsA<gtk4::Window>) {
@@ -872,7 +872,8 @@ mod imp {
         pub secondary_notebook: RefCell<Option<gtk4::Notebook>>,
         pub file_paths: RefCell<HashMap<gtk4::Widget, PathBuf>>,
         pub editors: RefCell<Vec<EditorView>>,
-        pub active_editor: RefCell<Option<EditorView>>,
+        /// Weak, so a closed tab's editor is freed.
+        pub active_editor: glib::WeakRef<EditorView>,
         pub untitled_counter: RefCell<u32>,
         pub default_folder: RefCell<Option<Box<dyn Fn() -> Option<PathBuf>>>>,
         pub current_changed: RefCell<Option<Box<dyn Fn(&EditorView)>>>,
@@ -887,7 +888,7 @@ mod imp {
                 secondary_notebook: RefCell::new(None),
                 file_paths: RefCell::new(HashMap::new()),
                 editors: RefCell::new(Vec::new()),
-                active_editor: RefCell::new(None),
+                active_editor: glib::WeakRef::new(),
                 untitled_counter: RefCell::new(0),
                 default_folder: RefCell::new(None),
                 current_changed: RefCell::new(None),

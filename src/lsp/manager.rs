@@ -3,7 +3,7 @@
 //! text up to date, and shows the problems it reports.
 
 use super::client::{Client, State};
-use super::protocol::{self, Diagnostic, Encoding};
+use super::protocol::{self, Diagnostic, Encoding, Severity};
 use super::servers::{self, Lookup, Overrides};
 use crate::editor::EditorView;
 use gtk4::prelude::*;
@@ -17,6 +17,20 @@ use std::time::Duration;
 /// How long after typing stops the server is sent the new text. Requests
 /// such as completion send any pending text first, whatever the timer.
 const CHANGE_DELAY: Duration = Duration::from_millis(250);
+
+/// A problem a language server reports, for the Problems list.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Problem {
+    pub path: PathBuf,
+    pub severity: Severity,
+    /// "message (source code)".
+    pub message: String,
+    /// Where it starts, from 0: exact in open documents; in others, the
+    /// server's column, which `position` converts once the file is open.
+    pub line: u32,
+    pub column: u32,
+    pub position: Option<(protocol::Position, Encoding)>,
+}
 
 /// A document a server is following.
 pub struct Doc {
@@ -44,8 +58,9 @@ impl Doc {
 pub struct Manager {
     clients: RefCell<Vec<Rc<Client>>>,
     docs: RefCell<HashMap<String, Rc<Doc>>>,
-    /// Problems reported for files that are not open, shown if they open.
-    unopened: RefCell<HashMap<PathBuf, Vec<Diagnostic>>>,
+    /// Problems reported for files that are not open, shown if they open,
+    /// with the encoding of their positions.
+    unopened: RefCell<HashMap<PathBuf, (Vec<Diagnostic>, Encoding)>>,
     overrides: RefCell<Overrides>,
     enabled: Cell<bool>,
     listeners: RefCell<Vec<Box<dyn Fn()>>>,
@@ -210,8 +225,9 @@ impl Manager {
         self.docs.borrow_mut().insert(uri.clone(), doc.clone());
         editor.set_lsp_uri(Some(uri));
         editor.set_lsp_note(None);
-        if let Some(diagnostics) = self.unopened.borrow_mut().remove(&path) {
-            editor.show_lsp_diagnostics(&diagnostics, doc.encoding());
+        let reported = self.unopened.borrow_mut().remove(&path);
+        if let Some((diagnostics, encoding)) = reported {
+            editor.show_lsp_diagnostics(&diagnostics, encoding);
         }
         self.changed();
     }
@@ -260,6 +276,39 @@ impl Manager {
     pub fn client_of(&self, editor: &EditorView) -> Option<Rc<Client>> {
         let uri = editor.lsp_uri()?;
         self.docs.borrow().get(&uri).map(|d| d.client.clone())
+    }
+
+    /// Every problem the language servers report, in open documents and
+    /// in others, by file and then by place. Hints are left out.
+    pub fn problems(&self) -> Vec<Problem> {
+        let mut problems = Vec::new();
+        for doc in self.docs.borrow().values() {
+            let Some(editor) = doc.editor.upgrade() else { continue };
+            for (line, column, d) in editor.lsp_problem_list() {
+                problems.push(Problem {
+                    path: doc.path.clone(),
+                    severity: d.severity,
+                    message: d.describe(),
+                    line,
+                    column,
+                    position: None,
+                });
+            }
+        }
+        for (path, (diagnostics, encoding)) in self.unopened.borrow().iter() {
+            for d in diagnostics.iter().filter(|d| d.severity != Severity::Hint) {
+                problems.push(Problem {
+                    path: path.clone(),
+                    severity: d.severity,
+                    message: d.describe(),
+                    line: d.range.start.line,
+                    column: d.range.start.character,
+                    position: Some((d.range.start, *encoding)),
+                });
+            }
+        }
+        problems.sort_by(|a, b| (&a.path, a.line, a.column, a.severity).cmp(&(&b.path, b.line, b.column, b.severity)));
+        problems
     }
 
     /// The servers running now, the one following `editor` first.
@@ -442,7 +491,7 @@ impl Manager {
                 if diagnostics.is_empty() {
                     unopened.remove(&path);
                 } else {
-                    unopened.insert(path, diagnostics);
+                    unopened.insert(path, (diagnostics, client.capabilities().encoding));
                 }
             }
         }

@@ -144,6 +144,12 @@ impl TerminalPanel {
         self.set_visible(true);
     }
 
+    /// Whether `widget` is the tab in front, with the panel showing.
+    pub fn is_showing(&self, widget: &impl IsA<gtk4::Widget>) -> bool {
+        let Some(notebook) = self.imp().notebook.borrow().clone() else { return false };
+        self.is_visible() && notebook.page_num(widget).is_some() && notebook.current_page() == notebook.page_num(widget)
+    }
+
     /// Run `command` with the shell in `dir`, in the panel's Run tab, where
     /// it can be typed to. A program still running from last time is stopped
     /// first. When it ends, its exit status is shown below its output.

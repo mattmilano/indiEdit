@@ -85,6 +85,7 @@ fn widgets() {
     // Real language servers stay out of these tests.
     crate::lsp::manager().use_servers_in(Vec::new());
 
+    check_closed_editors_are_freed();
     check_sidebar();
     check_results_table();
     check_goto_line_on_fresh_editor();
@@ -108,6 +109,32 @@ fn widgets() {
     super::lsp_tests::check_signature_hints();
     super::lsp_tests::check_workspace_symbols();
     super::lsp_tests::check_outline();
+    super::lsp_tests::check_problems_panel();
+}
+
+/// An editor is freed once nothing holds it, as when its tab closes, so a
+/// closed document's text does not stay in memory.
+fn check_closed_editors_are_freed() {
+    let tree = TempTree::new(&[]);
+    tree.write("a.txt", "alpha\n");
+    let editor = EditorView::new(&Settings::default());
+    editor.load_file(&tree.path().join("a.txt")).unwrap();
+    let weak = editor.downgrade();
+    drop(editor);
+    pump(50);
+    assert!(weak.upgrade().is_none(), "an editor no one holds is not freed");
+
+    let tabs = TabView::new(&Settings::default());
+    let window = gtk4::Window::new();
+    window.set_child(Some(&tabs));
+    window.present();
+    tabs.open_file(&tree.path().join("a.txt"));
+    let weak = tabs.current_editor().unwrap().downgrade();
+    pump(100);
+    tabs.close_editor(&weak.upgrade().unwrap(), true);
+    pump(100);
+    assert!(weak.upgrade().is_none(), "a closed tab's editor is not freed");
+    window.destroy();
 }
 
 /// Replace All changes closed files on disk (keeping their line endings),

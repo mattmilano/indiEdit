@@ -634,6 +634,21 @@ impl EditorView {
         found
     }
 
+    /// The language server's problems with where each now starts (line and
+    /// character column, from 0), following edits made since.
+    pub fn lsp_problem_list(&self) -> Vec<(u32, u32, Diagnostic)> {
+        let Some(buffer) = self.text_buffer() else { return Vec::new() };
+        self.imp()
+            .lsp_marks
+            .borrow()
+            .iter()
+            .map(|(start, _, d)| {
+                let at = buffer.iter_at_mark(start);
+                (at.line().max(0) as u32, at.line_offset().max(0) as u32, d.clone())
+            })
+            .collect()
+    }
+
     /// How many errors and warnings the language server reports.
     pub fn lsp_problem_counts(&self) -> (usize, usize) {
         let marks = self.imp().lsp_marks.borrow();
@@ -928,10 +943,12 @@ impl EditorView {
     }
 
     fn setup_auto_close_brackets(&self, source_view: &sourceview5::View) {
-        let view = self.clone();
+        // Weak: the view the controller is on belongs to this editor.
+        let view = self.downgrade();
         let key_controller = gtk4::EventControllerKey::new();
 
         key_controller.connect_key_pressed(move |_, key, _keycode, _state| {
+            let Some(view) = view.upgrade() else { return glib::Propagation::Proceed };
             if !view.imp().auto_close_brackets.get() {
                 return glib::Propagation::Proceed;
             }
@@ -1047,16 +1064,22 @@ impl EditorView {
         if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
             // GTK tracks whether the text differs from what was last loaded or
             // saved; follow its flag rather than re-deriving it on every edit.
-            let view = self.clone();
+            // Weak references: the buffer belongs to this editor, and a strong
+            // one would keep a closed tab's editor, and its text, alive.
+            let view = self.downgrade();
             source_view.buffer().connect_modified_changed(move |_| {
-                view.on_modified_changed();
+                if let Some(view) = view.upgrade() {
+                    view.on_modified_changed();
+                }
             });
 
-            let view = self.clone();
+            let view = self.downgrade();
             source_view.buffer().connect_notify_local(
                 Some("cursor-position"),
                 move |_, _| {
-                    view.on_cursor_moved();
+                    if let Some(view) = view.upgrade() {
+                        view.on_cursor_moved();
+                    }
                 },
             );
 

@@ -149,6 +149,14 @@ impl MainWindow {
             }
         });
         self.imp().references.replace(Some(references));
+        let problems = crate::ui::problems::ProblemsPanel::new();
+        let window = self.downgrade();
+        problems.connect_open(move |problem| {
+            if let Some(window) = window.upgrade() {
+                window.open_problem(problem);
+            }
+        });
+        self.imp().problems.replace(Some(problems));
 
         // Edits servers send are made in the window in use.
         self.register_edit_applier();
@@ -170,6 +178,7 @@ impl MainWindow {
             if let (Some(editor), Some(status_bar)) = (window.imp().followed_editor.upgrade(), status_bar) {
                 status_bar.update_server(crate::lsp::manager().status(&editor).as_deref());
             }
+            window.schedule_problems_refresh();
         });
 
         if let Some(tab_view) = self.imp().tab_view.borrow().as_ref() {
@@ -907,6 +916,7 @@ impl MainWindow {
         code_nav.append(Some("Go to Definition"), Some("win.go-to-definition"));
         code_nav.append(Some("Find References"), Some("win.find-references"));
         code_nav.append(Some("Go Back"), Some("win.go-back"));
+        code_nav.append(Some("Problems"), Some("win.show-problems"));
         code_menu.append_section(None, &code_nav);
         let code_edit = gio::Menu::new();
         code_edit.append(Some("Quick Fix..."), Some("win.quick-fix"));
@@ -929,8 +939,8 @@ impl MainWindow {
         build_run.append(Some("Stop"), Some("win.stop"));
         build_menu.append_section(None, &build_run);
         let build_nav = gio::Menu::new();
-        build_nav.append(Some("Next Error"), Some("win.next-error"));
-        build_nav.append(Some("Previous Error"), Some("win.previous-error"));
+        build_nav.append(Some("Next Problem"), Some("win.next-error"));
+        build_nav.append(Some("Previous Problem"), Some("win.previous-error"));
         build_menu.append_section(None, &build_nav);
         let build_config = gio::Menu::new();
         build_config.append(Some("Configure Build Commands..."), Some("win.configure-build"));
@@ -1500,10 +1510,8 @@ impl MainWindow {
             gio::ActionEntry::builder("build").activate(|win: &Self, _, _| win.build_project()).build(),
             gio::ActionEntry::builder("run").activate(|win: &Self, _, _| win.run_project()).build(),
             gio::ActionEntry::builder("stop").activate(|win: &Self, _, _| win.stop_build_and_run()).build(),
-            gio::ActionEntry::builder("next-error").activate(|win: &Self, _, _| win.step_build_problem(true)).build(),
-            gio::ActionEntry::builder("previous-error")
-                .activate(|win: &Self, _, _| win.step_build_problem(false))
-                .build(),
+            gio::ActionEntry::builder("next-error").activate(|win: &Self, _, _| win.step_problem(true)).build(),
+            gio::ActionEntry::builder("previous-error").activate(|win: &Self, _, _| win.step_problem(false)).build(),
             gio::ActionEntry::builder("configure-build")
                 .activate(|win: &Self, _, _| win.show_build_commands_dialog())
                 .build(),
@@ -1522,6 +1530,7 @@ impl MainWindow {
                 })
                 .build(),
             gio::ActionEntry::builder("quick-fix").activate(|win: &Self, _, _| win.show_quick_fixes()).build(),
+            gio::ActionEntry::builder("show-problems").activate(|win: &Self, _, _| win.show_problems()).build(),
             gio::ActionEntry::builder("workspace-symbols")
                 .activate(|win: &Self, _, _| win.show_workspace_symbols())
                 .build(),
@@ -3477,6 +3486,78 @@ impl MainWindow {
         search.present();
     }
 
+    /// Refresh the Problems tab soon (servers report in bursts).
+    fn schedule_problems_refresh(&self) {
+        if let Some(timer) = self.imp().problems_refresh.take() {
+            timer.remove();
+        }
+        let window = self.downgrade();
+        let timer = glib::timeout_add_local_once(std::time::Duration::from_millis(200), move || {
+            if let Some(window) = window.upgrade() {
+                window.imp().problems_refresh.replace(None);
+                window.refresh_problems();
+            }
+        });
+        self.imp().problems_refresh.replace(Some(timer));
+    }
+
+    fn refresh_problems(&self) {
+        let panel = self.imp().problems.borrow().clone();
+        if let Some(panel) = panel {
+            panel.show(lsp::manager().problems(), Some(&self.search_root()));
+        }
+    }
+
+    /// Show the Problems tab.
+    fn show_problems(&self) {
+        self.refresh_problems();
+        let panel = self.imp().problems.borrow().clone();
+        let terminal = self.imp().terminal.borrow().clone();
+        if let (Some(panel), Some(terminal)) = (panel, terminal) {
+            terminal.show_page(&panel.widget, "Problems");
+        }
+    }
+
+    /// F8 and Shift+F8: through the build's errors when the Build tab is in
+    /// front (or the language servers report nothing), otherwise through the
+    /// language servers' problems.
+    fn step_problem(&self, forward: bool) {
+        let panel = self.imp().problems.borrow().clone();
+        let terminal = self.imp().terminal.borrow().clone();
+        let output = self.imp().build_output.borrow().clone();
+        let (Some(panel), Some(terminal)) = (panel, terminal) else { return };
+        self.refresh_problems();
+        let build_in_front = output.as_ref().is_some_and(|o| terminal.is_showing(&o.widget));
+        let problems_in_front = terminal.is_showing(&panel.widget);
+        if !problems_in_front && (build_in_front || panel.is_empty()) {
+            self.step_build_problem(forward);
+            return;
+        }
+        terminal.show_page(&panel.widget, "Problems");
+        let here = self.current_file_path().zip(self.current_editor().map(|e| e.cursor_position())).map(
+            |(path, (line, column))| (path, (line - 1).max(0) as u32, (column - 1).max(0) as u32),
+        );
+        panel.step(forward, here);
+    }
+
+    /// Open the file a problem is in, at the problem.
+    fn open_problem(&self, problem: &lsp::manager::Problem) {
+        match problem.position {
+            None => self.jump_to(&problem.path, problem.line + 1, problem.column + 1),
+            // Reported for a file not open: its column is the server's.
+            Some((position, encoding)) => {
+                self.jump_to(&problem.path, problem.line + 1, 1);
+                let editor = self.current_editor().filter(|_| {
+                    self.current_file_path().is_some_and(|p| same_file(&p, &problem.path))
+                });
+                if let Some(iter) = editor.as_ref().and_then(|e| e.iter_at_lsp(position, encoding)) {
+                    let editor = editor.unwrap();
+                    editor.goto_position(iter.line() + 1, Some(iter.line_offset() as u32 + 1));
+                }
+            }
+        }
+    }
+
     fn show_signature_hints(&self) {
         let Some(editor) = self.current_editor() else { return };
         match lsp::manager().capabilities(&editor) {
@@ -3565,6 +3646,9 @@ mod imp {
         pub references: RefCell<Option<std::rc::Rc<crate::ui::references::ReferencesPanel>>>,
         /// Where the cursor was before each jump to a definition or reference.
         pub jumps: RefCell<Vec<(PathBuf, i32)>>,
+        /// The Problems tab, and the pending refresh of it.
+        pub problems: RefCell<Option<std::rc::Rc<crate::ui::problems::ProblemsPanel>>>,
+        pub problems_refresh: RefCell<Option<glib::SourceId>>,
     }
 
     #[glib::object_subclass]
