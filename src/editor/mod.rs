@@ -1,3 +1,4 @@
+pub mod build;
 pub mod codec;
 pub mod diff;
 pub mod disk;

@@ -123,6 +123,13 @@ impl IndiEditApp {
         // Search and compare.
         self.set_accels_for_action("win.find-differences", &["<Control><Shift>d"]);
 
+        // Build and run, as in VS Code.
+        self.set_accels_for_action("win.build", &["<Control><Shift>b"]);
+        self.set_accels_for_action("win.run", &["F5"]);
+        self.set_accels_for_action("win.stop", &["<Shift>F5"]);
+        self.set_accels_for_action("win.next-error", &["F8"]);
+        self.set_accels_for_action("win.previous-error", &["<Shift>F8"]);
+
         // Bookmarks, on the F2 keys as in Visual Studio and Notepad++.
         self.set_accels_for_action("win.toggle-bookmark", &["<Control>F2"]);
         self.set_accels_for_action("win.next-bookmark", &["F2"]);

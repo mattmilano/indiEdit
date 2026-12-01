@@ -4,6 +4,7 @@
 #![allow(deprecated)]
 
 use crate::config::Settings;
+use crate::editor::build::Severity;
 use crate::editor::codec::{self, EncodingChoice, FileFormat, Inexact, LineEnding};
 use crate::editor::disk::{self, DiskState};
 use crate::editor::editorconfig::{self, ProjectStyle};
@@ -42,6 +43,15 @@ impl From<&Settings> for StylePrefs {
 impl Default for StylePrefs {
     fn default() -> Self {
         StylePrefs::from(&Settings::default())
+    }
+}
+
+/// The GtkSourceView mark category for a build problem of `severity`.
+fn build_mark_category(severity: Severity) -> &'static str {
+    match severity {
+        Severity::Error => "build-error",
+        Severity::Warning => "build-warning",
+        Severity::Note => "build-note",
     }
 }
 
@@ -156,6 +166,7 @@ impl EditorView {
         self.connect_buffer_signals();
         self.setup_auto_close_brackets(&source_view);
         self.setup_bookmarks(&source_view);
+        self.setup_build_marks(&source_view);
 
         // Every document's words feed one shared completion provider, so a
         // word typed in one file can be completed in another.
@@ -343,6 +354,98 @@ impl EditorView {
                 }
             }
         });
+    }
+
+    /// Gutter icons for the problems a build reports, with the message as
+    /// the icon's tooltip.
+    fn setup_build_marks(&self, source_view: &sourceview5::View) {
+        for (severity, icon, rgba, priority) in [
+            (Severity::Error, "dialog-error-symbolic", (0.88, 0.11, 0.14, 0.16), 30),
+            (Severity::Warning, "dialog-warning-symbolic", (0.90, 0.38, 0.0, 0.14), 20),
+            (Severity::Note, "dialog-information-symbolic", (0.21, 0.52, 0.89, 0.0), 5),
+        ] {
+            let attributes = sourceview5::MarkAttributes::new();
+            attributes.set_icon_name(icon);
+            if rgba.3 > 0.0 {
+                attributes.set_background(&gtk4::gdk::RGBA::new(rgba.0, rgba.1, rgba.2, rgba.3));
+            }
+            let editor = self.downgrade();
+            attributes.connect_query_tooltip_text(move |_, mark| {
+                editor
+                    .upgrade()
+                    .and_then(|e| {
+                        e.imp().build_marks.borrow().iter().find(|(m, _)| m == mark).map(|(_, text)| text.clone())
+                    })
+                    .unwrap_or_default()
+            });
+            source_view.set_mark_attributes(build_mark_category(severity), &attributes, priority);
+        }
+    }
+
+    /// Mark the lines (1-based) a build reported problems on, replacing the
+    /// previous build's marks. The marks then move with the text as it is
+    /// edited.
+    pub fn show_build_problems(&self, problems: &[(u32, Severity, String)]) {
+        let Some(buffer) = self.imp().source_view.borrow().as_ref().map(|v| v.buffer()) else { return };
+        for (mark, _) in self.imp().build_marks.borrow_mut().drain(..) {
+            buffer.delete_mark(&mark);
+        }
+        let last = (buffer.line_count() - 1).max(0);
+        let mut marks = Vec::with_capacity(problems.len());
+        for (line, severity, message) in problems {
+            let Some(iter) = buffer.iter_at_line((*line as i32 - 1).clamp(0, last)) else { continue };
+            let mark = sourceview5::Mark::builder().category(build_mark_category(*severity)).build();
+            buffer.add_mark(&mark, &iter);
+            marks.push((mark, message.clone()));
+        }
+        *self.imp().build_marks.borrow_mut() = marks;
+    }
+
+    /// Which build the problem marks are from, as numbered by the window.
+    pub fn build_generation(&self) -> u64 {
+        self.imp().build_generation.get()
+    }
+
+    pub fn set_build_generation(&self, generation: u64) {
+        self.imp().build_generation.set(generation);
+    }
+
+    /// The lines (1-based) marked with build problems, for tests.
+    #[cfg(test)]
+    pub(crate) fn build_problem_lines(&self) -> Vec<(i32, String)> {
+        let Some(buffer) = self.imp().source_view.borrow().as_ref().map(|v| v.buffer()) else { return Vec::new() };
+        self.imp()
+            .build_marks
+            .borrow()
+            .iter()
+            .map(|(mark, message)| (buffer.iter_at_mark(mark).line() + 1, message.clone()))
+            .collect()
+    }
+
+    /// Move the cursor to `line` (1-based) and `column` (1-based), clamped
+    /// to the text, and scroll it into view.
+    pub fn goto_position(&self, line: i32, column: Option<u32>) {
+        self.goto_line(line);
+        let Some(column) = column.filter(|c| *c > 1) else { return };
+        if let Some(view) = self.imp().source_view.borrow().as_ref() {
+            let buffer = view.buffer();
+            let mut iter = buffer.iter_at_mark(&buffer.get_insert());
+            let mut end = iter;
+            if !end.ends_line() {
+                end.forward_to_line_end();
+            }
+            let offset = (column as i32 - 1).min(end.line_offset());
+            iter.set_line_offset(offset);
+            buffer.place_cursor(&iter);
+            view.scroll_to_mark(&buffer.get_insert(), 0.1, false, 0.0, 0.5);
+        }
+    }
+
+    /// Put the keyboard focus in the text.
+    pub fn focus_text(&self) {
+        if let Some(view) = self.imp().source_view.borrow().as_ref() {
+            view.grab_focus();
+        }
     }
 
     /// Add a bookmark on the cursor's line, or remove the one there.
@@ -772,6 +875,8 @@ impl EditorView {
         self.imp().deleted_at.set(None);
         self.watch(path);
 
+        // Problems a build found in the text that was here no longer apply.
+        self.show_build_problems(&[]);
         self.imp().detected_indent.set(indent::detect(&decoded.text));
         self.imp().project.set(editorconfig::for_file(path));
         if decoded.text.is_empty() {
@@ -2201,6 +2306,9 @@ mod imp {
         /// Whether the shared word-completion provider is attached.
         pub word_completion: Cell<bool>,
         pub bookmarks: RefCell<Vec<sourceview5::Mark>>,
+        /// Marks for the latest build's problems, with their messages.
+        pub build_marks: RefCell<Vec<(sourceview5::Mark, String)>>,
+        pub build_generation: Cell<u64>,
         pub style_prefs: Cell<StylePrefs>,
         /// How the file was indented when read.
         pub detected_indent: Cell<Option<Indentation>>,
@@ -2240,6 +2348,8 @@ mod imp {
                 auto_close_brackets: Cell::new(true),
                 word_completion: Cell::new(false),
                 bookmarks: RefCell::new(Vec::new()),
+                build_marks: RefCell::new(Vec::new()),
+                build_generation: Cell::new(0),
                 style_prefs: Cell::new(StylePrefs::default()),
                 detected_indent: Cell::new(None),
                 project: Cell::new(ProjectStyle::default()),

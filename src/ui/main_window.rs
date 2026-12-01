@@ -1,8 +1,10 @@
 use crate::app::IndiEditApp;
-use crate::config::{RecentFiles, Session, Settings};
+use crate::config::{BuildCommands, RecentFiles, Session, Settings};
+use crate::editor::build::{self, Commands};
 use crate::editor::codec::{self, LineEnding};
 use crate::editor::vim::VimCommand;
 use crate::editor::EditorView;
+use crate::ui::build_panel::BuildOutput;
 use crate::ui::tabs::CloseChoice;
 use crate::ui::{PreferencesDialog, SearchBar, SearchDialog, Sidebar, StatusBar, TabView, TerminalPanel};
 use crate::utils::WidgetMarginExt;
@@ -123,6 +125,21 @@ impl MainWindow {
         self.imp().preview_label.replace(Some(preview_label));
         self.imp().preview_paned.replace(Some(preview_paned));
         self.imp().status_bar.replace(Some(status_bar));
+
+        let build_output = BuildOutput::new();
+        let window = self.downgrade();
+        build_output.connect_open(move |path, line, column| {
+            if let Some(window) = window.upgrade() {
+                window.open_build_location(path, line, column);
+            }
+        });
+        let window = self.downgrade();
+        build_output.connect_finished(move || {
+            if let Some(window) = window.upgrade() {
+                window.mark_build_problems();
+            }
+        });
+        self.imp().build_output.replace(Some(build_output));
         self.imp().content_paned.replace(Some(content_paned));
         self.imp().editor_terminal_paned.replace(Some(editor_terminal_paned));
 
@@ -146,6 +163,11 @@ impl MainWindow {
     /// now in front, and keep them up to date as it changes.
     fn follow_editor(&self, editor: &EditorView) {
         self.imp().followed_editor.set(Some(editor));
+
+        // A document opened since the last build gets that build's marks.
+        if editor.build_generation() != self.imp().build_generation.get() {
+            self.mark_build_problems_in(editor);
+        }
 
         let window = self.downgrade();
         let followed = editor.downgrade();
@@ -260,6 +282,218 @@ impl MainWindow {
         if let Some(action) = self.lookup_action("vim-mode").and_downcast::<gio::SimpleAction>() {
             action.set_state(&enabled.to_variant());
         }
+    }
+
+    /// The project the current document belongs to (see
+    /// [`build::project_root`]), the document, and the project's commands:
+    /// the user's own if set, otherwise indiEdit's suggestions.
+    fn build_context(&self) -> (PathBuf, Option<PathBuf>, Commands) {
+        let document = self.current_file_path();
+        let root = build::project_root(document.as_deref(), &self.search_root());
+        let commands = BuildCommands::load()
+            .get(&root)
+            .unwrap_or_else(|| build::default_commands(&root, document.as_deref()));
+        (root, document, commands)
+    }
+
+    /// Fill in `command`'s placeholders, or explain why it cannot run.
+    fn prepare_command(&self, what: &str, command: &str, root: &Path, document: Option<&Path>) -> Option<String> {
+        if command.trim().is_empty() {
+            self.show_message(
+                &format!("No {} Command", what),
+                &format!(
+                    "indiEdit does not know how to {} {}. Set a command in Build \u{25b8} Configure Build Commands.",
+                    what.to_lowercase(),
+                    root.display()
+                ),
+            );
+            return None;
+        }
+        match build::expand(command, document, root) {
+            Ok(command) => Some(command),
+            Err(e) => {
+                self.show_message(&format!("Cannot {}", what), &e);
+                None
+            }
+        }
+    }
+
+    /// Save the open documents, then build in the Build tab.
+    fn build_project(&self) {
+        let (root, document, commands) = self.build_context();
+        let Some(command) = self.prepare_command("Build", &commands.build, &root, document.as_deref()) else {
+            return;
+        };
+        // Build what is on screen, not what was last saved.
+        if let Some(tab_view) = self.imp().tab_view.borrow().as_ref() {
+            tab_view.auto_save();
+        }
+
+        let generation = self.imp().build_generation.get() + 1;
+        self.imp().build_generation.set(generation);
+        let editors = self.imp().tab_view.borrow().as_ref().map(|t| t.open_files()).unwrap_or_default();
+        for (_, editor) in editors {
+            editor.show_build_problems(&[]);
+            editor.set_build_generation(generation);
+        }
+
+        let output = self.imp().build_output.borrow().clone();
+        let terminal = self.imp().terminal.borrow().clone();
+        if let (Some(output), Some(terminal)) = (output, terminal) {
+            terminal.show_page(&output.widget, "Build");
+            if let Err(e) = output.start(&command, &root) {
+                self.show_message("Could Not Start the Build", &e.to_string());
+            }
+        }
+    }
+
+    /// Save the open documents, then run the project in the Run tab.
+    fn run_project(&self) {
+        let (root, document, commands) = self.build_context();
+        let Some(command) = self.prepare_command("Run", &commands.run, &root, document.as_deref()) else {
+            return;
+        };
+        if let Some(tab_view) = self.imp().tab_view.borrow().as_ref() {
+            tab_view.auto_save();
+        }
+        if let Some(terminal) = self.imp().terminal.borrow().as_ref() {
+            terminal.run_program(&command, &root);
+        }
+    }
+
+    fn stop_build_and_run(&self) {
+        if let Some(output) = self.imp().build_output.borrow().as_ref() {
+            output.stop();
+        }
+        if let Some(terminal) = self.imp().terminal.borrow().as_ref() {
+            terminal.stop_program();
+        }
+    }
+
+    fn step_build_problem(&self, forward: bool) {
+        let output = self.imp().build_output.borrow().clone();
+        if let Some(output) = output {
+            output.step(forward);
+        }
+    }
+
+    /// Open a file a build reported a problem in, at the problem.
+    fn open_build_location(&self, path: &Path, line: u32, column: Option<u32>) {
+        self.open_file(path);
+        let Some(current) = self.current_file_path() else { return };
+        if !same_file(&current, path) {
+            return;
+        }
+        if let Some(editor) = self.current_editor() {
+            editor.goto_position(line as i32, column);
+            editor.focus_text();
+        }
+    }
+
+    /// When a build finishes, mark its problems in every open document.
+    fn mark_build_problems(&self) {
+        let editors = self.imp().tab_view.borrow().as_ref().map(|t| t.open_files()).unwrap_or_default();
+        for (_, editor) in editors {
+            self.mark_build_problems_in(&editor);
+        }
+    }
+
+    fn mark_build_problems_in(&self, editor: &EditorView) {
+        let generation = self.imp().build_generation.get();
+        let path = self.imp().tab_view.borrow().as_ref().and_then(|t| t.path_of(editor));
+        let found = self.imp().build_output.borrow().as_ref().map(|o| o.found()).unwrap_or_default();
+        let problems: Vec<_> = match path {
+            Some(path) => found
+                .iter()
+                .filter(|f| same_file(&f.file, &path))
+                .map(|f| (f.diagnostic.line, f.diagnostic.severity, f.diagnostic.message.clone()))
+                .collect(),
+            None => Vec::new(),
+        };
+        editor.show_build_problems(&problems);
+        editor.set_build_generation(generation);
+    }
+
+    /// Edit the project's build and run commands.
+    fn show_build_commands_dialog(&self) {
+        let (root, document, current) = self.build_context();
+        let defaults = build::default_commands(&root, document.as_deref());
+
+        let dialog = gtk4::Window::builder()
+            .title("Build Commands")
+            .modal(true)
+            .transient_for(self)
+            .default_width(560)
+            .build();
+        let content = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
+        content.set_margin_all(16);
+
+        let heading = gtk4::Label::new(Some(&format!("Commands for {}", root.display())));
+        heading.set_xalign(0.0);
+        heading.set_wrap(true);
+        heading.add_css_class("heading");
+        content.append(&heading);
+
+        let grid = gtk4::Grid::new();
+        grid.set_row_spacing(8);
+        grid.set_column_spacing(12);
+        let build_entry = gtk4::Entry::new();
+        build_entry.set_hexpand(true);
+        build_entry.set_text(&current.build);
+        let run_entry = gtk4::Entry::new();
+        run_entry.set_text(&current.run);
+        for (row, (label, entry)) in [("Build:", &build_entry), ("Run:", &run_entry)].into_iter().enumerate() {
+            let label = gtk4::Label::new(Some(label));
+            label.set_xalign(1.0);
+            grid.attach(&label, 0, row as i32, 1, 1);
+            grid.attach(entry, 1, row as i32, 1, 1);
+        }
+        content.append(&grid);
+
+        let help = gtk4::Label::new(Some(
+            "Commands run with the shell in the project folder. In them, %f is the current file, \
+             %d its folder, %e the file without its extension, %n its name, and %p the project folder.",
+        ));
+        help.set_wrap(true);
+        help.set_xalign(0.0);
+        help.add_css_class("dim-label");
+        content.append(&help);
+
+        let buttons = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        buttons.set_halign(gtk4::Align::End);
+        let defaults_button = gtk4::Button::with_label("Use Suggested");
+        let cancel = gtk4::Button::with_label("Cancel");
+        let save = gtk4::Button::with_label("Save");
+        save.add_css_class("suggested-action");
+        buttons.append(&defaults_button);
+        buttons.append(&cancel);
+        buttons.append(&save);
+        content.append(&buttons);
+        dialog.set_child(Some(&content));
+
+        let (b, r, d) = (build_entry.clone(), run_entry.clone(), defaults.clone());
+        defaults_button.connect_clicked(move |_| {
+            b.set_text(&d.build);
+            r.set_text(&d.run);
+        });
+        let dlg = dialog.clone();
+        cancel.connect_clicked(move |_| dlg.close());
+        let dlg = dialog.clone();
+        save.connect_clicked(move |_| {
+            let chosen = Commands {
+                build: build_entry.text().trim().to_string(),
+                run: run_entry.text().trim().to_string(),
+            };
+            let mut store = BuildCommands::load();
+            // Matching the suggestions means "follow the suggestions", so a
+            // later change to the project (a new build file) is picked up.
+            store.set(&root, (chosen != defaults).then_some(chosen));
+            if let Err(e) = store.save() {
+                log::warn!("Failed to save build commands: {}", e);
+            }
+            dlg.close();
+        });
+        dialog.present();
     }
 
     fn is_following(&self, editor: &EditorView) -> bool {
@@ -627,6 +861,22 @@ impl MainWindow {
         document_menu.append_section(None, &reload_section);
 
         menu.append_submenu(Some("Document"), &document_menu);
+
+        // Build menu
+        let build_menu = gio::Menu::new();
+        let build_run = gio::Menu::new();
+        build_run.append(Some("Build"), Some("win.build"));
+        build_run.append(Some("Run"), Some("win.run"));
+        build_run.append(Some("Stop"), Some("win.stop"));
+        build_menu.append_section(None, &build_run);
+        let build_nav = gio::Menu::new();
+        build_nav.append(Some("Next Error"), Some("win.next-error"));
+        build_nav.append(Some("Previous Error"), Some("win.previous-error"));
+        build_menu.append_section(None, &build_nav);
+        let build_config = gio::Menu::new();
+        build_config.append(Some("Configure Build Commands..."), Some("win.configure-build"));
+        build_menu.append_section(None, &build_config);
+        menu.append_submenu(Some("Build"), &build_menu);
 
         // Help menu
         let help_menu = gio::Menu::new();
@@ -1181,6 +1431,20 @@ impl MainWindow {
             })
             .build();
         self.add_action_entries([vim_mode]);
+
+        let build_actions = [
+            gio::ActionEntry::builder("build").activate(|win: &Self, _, _| win.build_project()).build(),
+            gio::ActionEntry::builder("run").activate(|win: &Self, _, _| win.run_project()).build(),
+            gio::ActionEntry::builder("stop").activate(|win: &Self, _, _| win.stop_build_and_run()).build(),
+            gio::ActionEntry::builder("next-error").activate(|win: &Self, _, _| win.step_build_problem(true)).build(),
+            gio::ActionEntry::builder("previous-error")
+                .activate(|win: &Self, _, _| win.step_build_problem(false))
+                .build(),
+            gio::ActionEntry::builder("configure-build")
+                .activate(|win: &Self, _, _| win.show_build_commands_dialog())
+                .build(),
+        ];
+        self.add_action_entries(build_actions);
 
         let bookmark_actions = [
             gio::ActionEntry::builder("toggle-bookmark")
@@ -2773,6 +3037,16 @@ impl MainWindow {
     }
 }
 
+/// Whether two paths name the same file, allowing for symbolic links and
+/// `.` or `..` in either.
+fn same_file(a: &Path, b: &Path) -> bool {
+    a == b
+        || match (a.canonicalize(), b.canonicalize()) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => false,
+        }
+}
+
 mod imp {
     use super::*;
     use glib::subclass::prelude::*;
@@ -2799,6 +3073,10 @@ mod imp {
         pub close_confirmed: std::cell::Cell<bool>,
         /// The document the status bar and Document menu describe.
         pub followed_editor: glib::WeakRef<EditorView>,
+        /// The Build tab's output, once created.
+        pub build_output: RefCell<Option<std::rc::Rc<BuildOutput>>>,
+        /// Counts builds, so documents can tell whose problem marks they show.
+        pub build_generation: std::cell::Cell<u64>,
     }
 
     #[glib::object_subclass]

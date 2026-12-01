@@ -29,6 +29,7 @@ impl TerminalPanel {
         label.set_hexpand(true);
         label.set_halign(gtk4::Align::Start);
         header.append(&label);
+        self.imp().title.replace(Some(label.clone()));
 
         let new_tab_btn = gtk4::Button::from_icon_name("tab-new-symbolic");
         new_tab_btn.set_tooltip_text(Some("New Terminal"));
@@ -45,6 +46,13 @@ impl TerminalPanel {
         let notebook = gtk4::Notebook::new();
         notebook.set_show_tabs(false);
         notebook.set_vexpand(true);
+        // The header names the tab in front: Terminal, Build, or Run.
+        let panel = self.downgrade();
+        notebook.connect_switch_page(move |_, page, _| {
+            if let Some(panel) = panel.upgrade() {
+                panel.show_title_of(page);
+            }
+        });
 
         self.append(&notebook);
 
@@ -105,6 +113,122 @@ impl TerminalPanel {
         }
     }
 
+    fn show_title_of(&self, page: &gtk4::Widget) {
+        let title = self
+            .imp()
+            .notebook
+            .borrow()
+            .as_ref()
+            .and_then(|n| n.tab_label_text(page))
+            .map(|t| t.to_string())
+            .unwrap_or_else(|| "Terminal".to_string());
+        if let Some(label) = self.imp().title.borrow().as_ref() {
+            label.set_text(&title);
+        }
+    }
+
+    /// Show `widget` as the panel's `title` tab, adding it the first time, and
+    /// bring the panel and that tab forward.
+    pub fn show_page(&self, widget: &impl IsA<gtk4::Widget>, title: &str) {
+        let Some(notebook) = self.imp().notebook.borrow().clone() else { return };
+        let page = match notebook.page_num(widget) {
+            Some(n) => n,
+            None => {
+                let n = notebook.append_page(widget, Some(&gtk4::Label::new(Some(title))));
+                notebook.set_show_tabs(notebook.n_pages() > 1);
+                n
+            }
+        };
+        notebook.set_current_page(Some(page));
+        self.show_title_of(widget.upcast_ref());
+        self.set_visible(true);
+    }
+
+    /// Run `command` with the shell in `dir`, in the panel's Run tab, where
+    /// it can be typed to. A program still running from last time is stopped
+    /// first. When it ends, its exit status is shown below its output.
+    pub fn run_program(&self, command: &str, dir: &std::path::Path) {
+        self.stop_program();
+
+        let terminal = Terminal::new();
+        terminal.set_scrollback_lines(10000);
+        terminal.set_font(Some(&pango::FontDescription::from_string("Monospace 11")));
+        terminal.set_vexpand(true);
+        // Show what is being run, as a shell prompt would.
+        terminal.feed(format!("\x1b[1m$ {}\x1b[0m\r\n", command.replace('\n', "\r\n")).as_bytes());
+
+        let panel = self.downgrade();
+        terminal.connect_child_exited(move |terminal, status| {
+            let message = if libc::WIFEXITED(status) {
+                match libc::WEXITSTATUS(status) {
+                    0 => "Finished.".to_string(),
+                    code => format!("Exited with code {}.", code),
+                }
+            } else {
+                "Stopped.".to_string()
+            };
+            terminal.feed(format!("\r\n\x1b[1m[{}]\x1b[0m\r\n", message).as_bytes());
+            if let Some(panel) = panel.upgrade() {
+                panel.imp().run_group.set(0);
+            }
+        });
+
+        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_string());
+        let argv = [shell.as_str(), "-c", command];
+        let dir = dir.to_string_lossy().to_string();
+        let panel = self.downgrade();
+        terminal.spawn_async(
+            vte4::PtyFlags::DEFAULT,
+            Some(&dir),
+            &argv,
+            &[],
+            glib::SpawnFlags::DEFAULT,
+            || {},
+            -1,
+            gtk4::gio::Cancellable::NONE,
+            move |result| match result {
+                // VTE starts the program in a new session, so its process id
+                // is also its process group's.
+                Ok(pid) => {
+                    if let Some(panel) = panel.upgrade() {
+                        panel.imp().run_group.set(pid.0);
+                    }
+                }
+                Err(e) => log::error!("Could not run the program: {}", e),
+            },
+        );
+
+        let scrolled = gtk4::ScrolledWindow::new();
+        scrolled.set_child(Some(&terminal));
+        scrolled.set_vexpand(true);
+        let old = self.imp().run_page.replace(Some(scrolled.clone()));
+        if let (Some(old), Some(notebook)) = (old, self.imp().notebook.borrow().as_ref()) {
+            if let Some(n) = notebook.page_num(&old) {
+                notebook.remove_page(Some(n));
+            }
+        }
+        self.imp().run_terminal.replace(Some(terminal.clone()));
+        self.show_page(&scrolled, "Run");
+        terminal.grab_focus();
+    }
+
+    /// Stop the program started by [`Self::run_program`], if it is running.
+    pub fn stop_program(&self) {
+        let group = self.imp().run_group.replace(0);
+        crate::ui::build_panel::stop_group(group);
+    }
+
+    /// Whether a program started by [`Self::run_program`] is still running.
+    pub fn program_running(&self) -> bool {
+        self.imp().run_group.get() > 0
+    }
+
+    /// The Run tab's terminal, for tests.
+    #[cfg(test)]
+    pub(crate) fn run_terminal(&self) -> Option<Terminal> {
+        self.imp().run_terminal.borrow().clone()
+    }
+
     pub fn run_command(&self, command: &str) {
         if let Some(terminal) = self.imp().terminals.borrow().last() {
             terminal.feed_child(format!("{}\n", command).as_bytes());
@@ -133,6 +257,12 @@ mod imp {
     pub struct TerminalPanel {
         pub notebook: RefCell<Option<gtk4::Notebook>>,
         pub terminals: RefCell<Vec<Terminal>>,
+        pub title: RefCell<Option<gtk4::Label>>,
+        /// The Run tab, and its terminal.
+        pub run_page: RefCell<Option<gtk4::ScrolledWindow>>,
+        pub run_terminal: RefCell<Option<Terminal>>,
+        /// The running program's process group, or 0.
+        pub run_group: std::cell::Cell<i32>,
     }
 
     #[glib::object_subclass]

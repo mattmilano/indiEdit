@@ -137,16 +137,18 @@ impl TabView {
             let label = self.create_tab_label(title, editor.upcast_ref());
             let menu_label = gtk4::Label::new(Some(title));
 
-            let page_num = notebook.append_page_menu(&editor, Some(&label), Some(&menu_label));
-            notebook.set_tab_reorderable(&editor, true);
-            notebook.set_current_page(Some(page_num));
-
+            // Record the file before adding the page: adding it switches to
+            // it, and whatever follows the switch should know the file.
             if let Some(p) = path {
                 self.imp().file_paths.borrow_mut().insert(
                     editor.clone().upcast::<gtk4::Widget>(),
                     p,
                 );
             }
+
+            let page_num = notebook.append_page_menu(&editor, Some(&label), Some(&menu_label));
+            notebook.set_tab_reorderable(&editor, true);
+            notebook.set_current_page(Some(page_num));
 
             self.imp().editors.borrow_mut().push(editor.clone());
 

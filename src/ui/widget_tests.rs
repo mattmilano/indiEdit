@@ -95,6 +95,119 @@ fn widgets() {
     check_printing();
     check_indentation();
     check_vim_mode();
+    check_build_output();
+    check_run_tab();
+    check_build_marks();
+}
+
+/// The Build tab runs a command, finds the problems in its output that name
+/// real files, opens them in turn, and can be stopped.
+fn check_build_output() {
+    use super::build_panel::BuildOutput;
+    use crate::editor::build::Severity;
+
+    let tree = TempTree::new(&[]);
+    tree.write("src/a.c", "int main(void) {\n    return y;\n}\n");
+    let output = BuildOutput::new();
+    let opened: Rc<RefCell<Vec<(PathBuf, u32, Option<u32>)>>> = Rc::default();
+    let log = opened.clone();
+    output.connect_open(move |path, line, column| log.borrow_mut().push((path.to_path_buf(), line, column)));
+    let finished = Rc::new(std::cell::Cell::new(0));
+    let count = finished.clone();
+    output.connect_finished(move || count.set(count.get() + 1));
+
+    // Output naming one real file and one that does not exist.
+    let command = "echo 'src/a.c:2:12: error: y undeclared'; \
+                   echo 'gone.c:1:1: error: not here'; \
+                   echo 'src/a.c:1:5: warning: odd' >&2; exit 2";
+    output.start(command, tree.path()).unwrap();
+    assert!(output.is_running());
+    assert!(pump_until(|| !output.is_running(), 5000), "build did not finish");
+    assert_eq!(finished.get(), 1);
+    let found = output.found();
+    assert_eq!(found.len(), 2, "the missing file's line is not a link");
+    assert_eq!(found[0].diagnostic.severity, Severity::Error);
+    assert_eq!(found[0].file, tree.path().join("src/a.c"));
+    let status = output.status.text();
+    assert!(status.starts_with("Build failed (exit code 2) after "), "{status}");
+    assert!(status.ends_with(" s: 1 error, 1 warning. Click one to open it, or press F8."), "{status}");
+
+    // Next and previous step through them, wrapping, opening each.
+    assert!(output.step(true));
+    assert!(output.step(true));
+    assert!(output.step(true));
+    assert!(output.step(false));
+    let lines: Vec<u32> = opened.borrow().iter().map(|(_, line, _)| *line).collect();
+    assert_eq!(lines, vec![2, 1, 2, 1]);
+    assert_eq!(opened.borrow()[0], (tree.path().join("src/a.c"), 2, Some(12)));
+    assert!(output.status.text().starts_with("Warning 2 of 2"), "{}", output.status.text());
+
+    // A new build replaces the output; Stop ends a long one.
+    output.start("echo working; sleep 30", tree.path()).unwrap();
+    assert!(output.found().is_empty());
+    pump(200);
+    output.stop();
+    assert!(pump_until(|| !output.is_running(), 3000), "stopped build did not end");
+    assert_eq!(output.status.text(), "Build stopped.");
+    assert!(!output.stop_button.is_sensitive());
+}
+
+/// Run opens a terminal tab for the program and notices when it ends.
+fn check_run_tab() {
+    let tree = TempTree::new(&[]);
+    let panel = super::terminal::TerminalPanel::new();
+    let window = gtk4::Window::new();
+    window.set_default_size(600, 300);
+    window.set_child(Some(&panel));
+    window.present();
+
+    panel.run_program("printf 'ready\\n'; read line; exit 4", tree.path());
+    assert!(pump_until(|| panel.program_running(), 3000), "program did not start");
+    let terminal = panel.run_terminal().expect("run terminal");
+    // It waits for input typed into the tab.
+    pump(200);
+    assert!(panel.program_running());
+    vte4::prelude::TerminalExt::feed_child(&terminal, b"go\n");
+    assert!(pump_until(|| !panel.program_running(), 3000), "program did not finish");
+
+    // Running again replaces the tab's program; Stop ends it.
+    panel.run_program("sleep 30", tree.path());
+    assert!(pump_until(|| panel.program_running(), 3000));
+    panel.stop_program();
+    assert!(!panel.program_running());
+    window.close();
+}
+
+/// Build problems appear as gutter marks with their messages, follow edits,
+/// and are cleared when the file is reloaded.
+fn check_build_marks() {
+    use crate::editor::build::Severity;
+
+    let tree = TempTree::new(&[]);
+    tree.write("m.c", "a\nb\nc\nd\n");
+    let editor = EditorView::new(&Settings::default());
+    editor.load_file(&tree.path().join("m.c")).unwrap();
+    editor.show_build_problems(&[
+        (2, Severity::Error, "bad b".into()),
+        (4, Severity::Warning, "odd d".into()),
+        (99, Severity::Note, "past the end".into()),
+    ]);
+    assert_eq!(
+        editor.build_problem_lines(),
+        vec![(2, "bad b".into()), (4, "odd d".into()), (5, "past the end".into())]
+    );
+    // Marks move with the text.
+    let buffer = editor.source_view().unwrap().buffer();
+    buffer.insert(&mut buffer.start_iter(), "new\n");
+    assert_eq!(editor.build_problem_lines()[0], (3, "bad b".into()));
+    // Going to a problem places the cursor at its column, within the line.
+    editor.goto_position(3, Some(2));
+    assert_eq!(editor.cursor_position(), (3, 2));
+    editor.goto_position(3, Some(80));
+    assert_eq!(editor.cursor_position(), (3, 2), "clamped to the end of the line");
+    // A reload clears them: they described the old text.
+    editor.reload().unwrap();
+    assert!(editor.build_problem_lines().is_empty());
 }
 
 /// Vi mode attaches GtkSourceView's Vim emulation with its command bar,
