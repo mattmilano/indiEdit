@@ -133,6 +133,12 @@ up to date as you type. One server serves every open file of a project.
   to make it; files it changes or creates are opened so the change can be
   checked before saving. Ctrl+. replaces GTK's emoji shortcut, which is still
   on Ctrl+;.
+- **Go to Symbol in Project** (Ctrl+T) finds a function, type, or other
+  name anywhere in the project, in files open or not, as you type: matches
+  of the whole name first, then names starting with what you typed. Up and
+  Down choose, Enter opens it. Every running language server is searched,
+  so a project in several languages is searched in all of them. (clangd
+  searches the files in `compile_commands.json` once it has indexed them.)
 - **Go to Definition** (F12, or Ctrl+click) and **Go Back** (Alt+Left).
 - **Find References** (Shift+F12) lists every use in the References tab of the
   bottom panel.
@@ -388,7 +394,7 @@ flatpak-builder --user --install build-dir flatpak/com.indomitusgroup.indiedit.j
 | Ctrl+Shift+F | Find in files |
 | Ctrl+Shift+H | Replace in files |
 | Ctrl+G | Go to line |
-| Ctrl+Shift+O | Go to symbol |
+| Ctrl+Shift+O | Go to symbol in this file |
 | Ctrl+Shift+D | Find differences |
 
 In the find field, Up and Down recall previous searches.
@@ -408,6 +414,7 @@ In the find field, Up and Down recall previous searches.
 | Ctrl+Space | Show completions |
 | Ctrl+Shift+Space | Show signature hints |
 | Ctrl+. | Quick fix |
+| Ctrl+T | Go to symbol in project |
 | F12 or Ctrl+click | Go to definition |
 | Shift+F12 | Find references |
 | Alt+Left | Go back |

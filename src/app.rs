@@ -77,6 +77,7 @@ impl IndiEditApp {
         self.set_accels_for_action("win.show-completions", &["<Control>space"]);
         self.set_accels_for_action("win.signature-help", &["<Control><Shift>space"]);
         self.set_accels_for_action("win.quick-fix", &["<Control>period"]);
+        self.set_accels_for_action("win.workspace-symbols", &["<Control>t"]);
         self.set_accels_for_action("win.go-to-definition", &["F12"]);
         self.set_accels_for_action("win.find-references", &["<Shift>F12"]);
         self.set_accels_for_action("win.go-back", &["<Alt>Left"]);

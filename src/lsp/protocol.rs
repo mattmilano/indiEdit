@@ -200,6 +200,11 @@ pub struct Capabilities {
     pub signature_triggers: Vec<String>,
     /// Characters after which to update hints already showing, such as ")".
     pub signature_retriggers: Vec<String>,
+    /// Searching the whole project's symbols (`workspace/symbol`).
+    pub workspace_symbol: bool,
+    /// Symbols found come without their exact place, which is asked for
+    /// when one is chosen (`workspaceSymbol/resolve`).
+    pub workspace_symbol_resolve: bool,
     /// Whether it wants `didSave` notifications.
     pub save: bool,
 }
@@ -227,6 +232,8 @@ pub fn parse_capabilities(result: &Value) -> Capabilities {
         signature_help: on("signatureHelpProvider"),
         signature_triggers: strings(&caps["signatureHelpProvider"]["triggerCharacters"]),
         signature_retriggers: strings(&caps["signatureHelpProvider"]["retriggerCharacters"]),
+        workspace_symbol: on("workspaceSymbolProvider"),
+        workspace_symbol_resolve: caps["workspaceSymbolProvider"]["resolveProvider"].as_bool().unwrap_or(false),
         save,
     }
 }
@@ -280,6 +287,10 @@ pub fn client_capabilities() -> Value {
             "configuration": true,
             "applyEdit": true,
             "workspaceEdit": { "documentChanges": true },
+            "symbol": {
+                "symbolKind": { "valueSet": (1..=26).collect::<Vec<u32>>() },
+                "resolveSupport": { "properties": ["location.range"] }
+            },
             "executeCommand": {}
         },
         "window": { "workDoneProgress": true, "showMessage": {}, "showDocument": { "support": true } }
@@ -655,6 +666,98 @@ impl SignatureHelp {
         }
         text
     }
+}
+
+// ------------------------------------------------------- project symbols --
+
+/// A function, type, or other named thing a `workspace/symbol` search found.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WorkspaceSymbol {
+    pub name: String,
+    /// The protocol's SymbolKind (12 function, 23 struct, ...).
+    pub kind: u32,
+    /// What it is in, such as its class or module.
+    pub container: Option<String>,
+    pub path: PathBuf,
+    /// Where it is, unless the server leaves that to be asked for.
+    pub range: Option<Range>,
+    /// The symbol as the server sent it, for `workspaceSymbol/resolve`.
+    pub raw: Value,
+}
+
+/// The symbols of a `workspace/symbol` result: `SymbolInformation`s or
+/// `WorkspaceSymbol`s (whose location may lack a range), or null.
+pub fn parse_workspace_symbols(result: &Value) -> Vec<WorkspaceSymbol> {
+    result
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    let location = &item["location"];
+                    Some(WorkspaceSymbol {
+                        name: item["name"].as_str()?.to_string(),
+                        kind: item["kind"].as_u64().unwrap_or(0) as u32,
+                        container: item["containerName"].as_str().filter(|c| !c.is_empty()).map(str::to_string),
+                        path: uri_to_path(location["uri"].as_str()?)?,
+                        range: Range::parse(&location["range"]),
+                        raw: item.clone(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// A SymbolKind in words.
+pub fn symbol_kind_name(kind: u32) -> &'static str {
+    match kind {
+        1 => "file",
+        2 => "module",
+        3 => "namespace",
+        4 => "package",
+        5 => "class",
+        6 => "method",
+        7 => "property",
+        8 => "field",
+        9 => "constructor",
+        10 => "enum",
+        11 => "interface",
+        12 => "function",
+        13 => "variable",
+        14 => "constant",
+        15 => "string",
+        16 => "number",
+        17 => "boolean",
+        18 => "array",
+        19 => "object",
+        20 => "key",
+        21 => "null",
+        22 => "enum member",
+        23 => "struct",
+        24 => "event",
+        25 => "operator",
+        26 => "type parameter",
+        _ => "symbol",
+    }
+}
+
+/// A GtkSourceView icon name for a SymbolKind, if one fits.
+pub fn symbol_icon(kind: u32) -> Option<&'static str> {
+    Some(match kind {
+        2 | 3 | 4 => "lang-namespace-symbolic",
+        5 | 11 => "lang-class-symbolic",
+        6 | 9 => "lang-method-symbolic",
+        7 | 8 => "lang-struct-field-symbolic",
+        10 => "lang-enum-symbolic",
+        12 | 25 => "lang-function-symbolic",
+        13 => "lang-variable-symbolic",
+        14 => "lang-define-symbolic",
+        22 => "lang-enum-value-symbolic",
+        23 | 19 => "lang-struct-symbolic",
+        26 => "lang-typedef-symbolic",
+        _ => return None,
+    })
 }
 
 // ------------------------------------------------------------ completion --
@@ -1195,6 +1298,33 @@ mod tests {
         assert_eq!(caps.signature_retriggers, [")"]);
         let plain = parse_capabilities(&json!({ "capabilities": { "codeActionProvider": true } }));
         assert!(plain.code_action && !plain.code_action_resolve && !plain.signature_help);
+    }
+
+    #[test]
+    fn workspace_symbols_of_both_shapes() {
+        let result = json!([
+            // A SymbolInformation, with its place.
+            { "name": "area", "kind": 12, "containerName": "geometry",
+              "location": { "uri": "file:///p/a.c", "range": { "start": { "line": 3, "character": 4 }, "end": { "line": 3, "character": 8 } } } },
+            // A WorkspaceSymbol whose place is to be asked for.
+            { "name": "Point", "kind": 23, "location": { "uri": "file:///p/b.rs" }, "data": 7 },
+            // Not a symbol.
+            { "kind": 12 },
+        ]);
+        let found = parse_workspace_symbols(&result);
+        assert_eq!(found.len(), 2);
+        assert_eq!((found[0].name.as_str(), found[0].kind, found[0].container.as_deref()), ("area", 12, Some("geometry")));
+        assert_eq!(found[0].range.unwrap().start, Position { line: 3, character: 4 });
+        assert_eq!(found[1].path, PathBuf::from("/p/b.rs"));
+        assert_eq!(found[1].range, None);
+        assert_eq!(found[1].raw["data"], 7);
+        assert_eq!((symbol_kind_name(23), symbol_icon(23)), ("struct", Some("lang-struct-symbolic")));
+        assert_eq!((symbol_kind_name(99), symbol_icon(15)), ("symbol", None));
+        assert!(parse_workspace_symbols(&Value::Null).is_empty());
+        let caps = parse_capabilities(&json!({ "capabilities": { "workspaceSymbolProvider": { "resolveProvider": true } } }));
+        assert!(caps.workspace_symbol && caps.workspace_symbol_resolve);
+        let caps = parse_capabilities(&json!({ "capabilities": { "workspaceSymbolProvider": true } }));
+        assert!(caps.workspace_symbol && !caps.workspace_symbol_resolve);
     }
 
     #[test]

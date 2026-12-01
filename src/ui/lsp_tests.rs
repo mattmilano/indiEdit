@@ -719,3 +719,100 @@ pub(super) fn check_signature_hints() {
     window.set_child(None::<&gtk4::Widget>);
     window.destroy();
 }
+
+/// Go to Symbol in Project: the servers' answers ranked, places found when
+/// the server left them out, and the search window.
+pub(super) fn check_workspace_symbols() {
+    use crate::lsp::actions::{self, Place};
+    use crate::ui::symbol_search::SymbolSearch;
+
+    let Some(project) = FakeProject::new() else { return };
+    project.tree.write("proj/lib/shapes.c", "def area_of_circle\ndef perimeter\n");
+    project.tree.write("proj/notes.txt", "def area_in_notes\n");
+    let editor = project.open("main.c", "int x;\ndef area\ndef main\n");
+    wait_until_ready(&editor);
+    let search = |query: &str| {
+        let (editor, query) = (editor.clone(), query.to_string());
+        run(async move { actions::workspace_symbols(Some(&editor), &query).await })
+    };
+    let names = |found: &[actions::FoundSymbol]| found.iter().map(|f| f.symbol.name.clone()).collect::<Vec<_>>();
+
+    // An exact match first, then names starting with the query, then the rest.
+    let found = search("area").unwrap();
+    assert_eq!(names(&found), ["area", "area_of_circle"], "only the project's source files");
+    assert_eq!(names(&search("aoc").unwrap()), ["area_of_circle"]);
+    // The server lists area, main, area_of_circle; names starting "a" go first.
+    assert_eq!(names(&search("a").unwrap()), ["area", "area_of_circle", "main"]);
+    project.wait_for("workspace/symbol", |m| m["params"]["query"] == "aoc", "the search");
+
+    // A symbol in an open file comes with its place; one in a closed file
+    // is looked up when chosen.
+    assert!(found[0].symbol.range.is_some() && found[1].symbol.range.is_none());
+    let locate = |found: &actions::FoundSymbol| {
+        let found = found.clone();
+        run(async move { actions::locate(&found).await }).unwrap()
+    };
+    assert_eq!(
+        locate(&found[0]),
+        Place { path: project.file("main.c"), line: 1, column: 4, text: "def area".into() }
+    );
+    assert!(project.received("workspaceSymbol/resolve").is_empty());
+    assert_eq!(
+        locate(&found[1]),
+        Place { path: project.file("lib/shapes.c"), line: 0, column: 4, text: "def area_of_circle".into() }
+    );
+    project.wait_for("workspaceSymbol/resolve", |_| true, "the resolve request");
+
+    // From a document no server follows, the running servers still search.
+    let tree = TempTree::new(&[]);
+    tree.write("notes.txt", "hello\n");
+    let plain = EditorView::new(&Settings::default());
+    plain.load_file(&tree.path().join("notes.txt")).unwrap();
+    manager().attach(&plain);
+    let from_plain = run(async move { actions::workspace_symbols(Some(&plain), "perim").await }).unwrap();
+    assert_eq!(names(&from_plain), ["perimeter"]);
+
+    // The window: type, move down, choose.
+    let parent = gtk4::Window::new();
+    let chosen: Rc<RefCell<Vec<Place>>> = Rc::default();
+    let log = chosen.clone();
+    let window = SymbolSearch::new(&parent, Some(&editor), "", move |place| log.borrow_mut().push(place.clone()));
+    window.present();
+    // The window works without anyone else holding the search, as the
+    // main window does not.
+    let window = {
+        let weak = Rc::downgrade(&window);
+        drop(window);
+        weak.upgrade().expect("kept alive by its window")
+    };
+    assert_eq!(window.status_text(), "Type to search the project");
+    window.set_query("area");
+    wait(|| window.rows().len() == 2, "no results shown");
+    assert_eq!(
+        window.rows(),
+        ["area \u{2014} function in main.c \u{2014} main.c:2", "area_of_circle \u{2014} struct \u{2014} lib/shapes.c"]
+    );
+    assert_eq!(window.status_text(), "2 symbols");
+    assert_eq!(window.selected(), Some(0));
+    window.press(gtk4::gdk::Key::Down);
+    window.press(gtk4::gdk::Key::Down);
+    assert_eq!(window.selected(), Some(1), "stops at the last");
+    window.open(1);
+    wait(|| !chosen.borrow().is_empty(), "the symbol was not opened");
+    assert_eq!(chosen.borrow()[0].path, project.file("lib/shapes.c"));
+    assert!(!window.window.is_visible(), "the window closes");
+    let weak = Rc::downgrade(&window);
+    drop(window);
+    assert!(weak.upgrade().is_none(), "and lets the search go");
+
+    let window = SymbolSearch::new(&parent, Some(&editor), "zzz", |_| {});
+    wait(|| window.status_text().starts_with("No symbols"), "no answer for zzz");
+    assert_eq!(window.status_text(), "No symbols match \u{201c}zzz\u{201d}");
+
+    // With no server running, it says what to do.
+    manager().stop_all();
+    let none = search("area").err();
+    assert_eq!(none.unwrap(), "No language server is running: open one of the project's source files first");
+    window.window.destroy();
+    parent.destroy();
+}

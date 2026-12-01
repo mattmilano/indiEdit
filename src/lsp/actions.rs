@@ -5,7 +5,8 @@
 //! character columns); the window decides how to show it.
 
 use super::manager::{self, Doc};
-use super::protocol::{self, CodeAction, Encoding, Location, SignatureHelp, TextEdit};
+use super::client::Client;
+use super::protocol::{self, CodeAction, Encoding, Location, SignatureHelp, TextEdit, WorkspaceSymbol};
 use crate::editor::EditorView;
 use gtk4::prelude::*;
 use serde_json::json;
@@ -326,4 +327,97 @@ pub async fn signature_help(
     };
     let result = doc.client.call("textDocument/signatureHelp", params).await?;
     Ok(protocol::parse_signature_help(&result, doc.encoding()))
+}
+
+/// A symbol found in a project, with the server that found it.
+#[derive(Clone)]
+pub struct FoundSymbol {
+    pub symbol: WorkspaceSymbol,
+    pub client: Rc<Client>,
+}
+
+impl FoundSymbol {
+    /// The project folder of the server that found it.
+    pub fn root(&self) -> &Path {
+        &self.client.root
+    }
+}
+
+/// Most results shown for one search.
+pub const MAX_SYMBOLS: usize = 300;
+
+/// How well a symbol's name matches the query (lowercased): exactly, at
+/// its start, with the letters in order, or not by name at all (servers
+/// also match other ways, such as by the capitals of camelCase).
+fn symbol_rank(name: &str, query: &str) -> u8 {
+    let name = name.to_lowercase();
+    if name == query {
+        0
+    } else if name.starts_with(query) {
+        1
+    } else if super::completion::match_quality(&name, query).is_some() {
+        2
+    } else {
+        3
+    }
+}
+
+/// Search the projects of the running language servers (the one following
+/// `editor` first) for symbols named like `query`, best matches first.
+pub async fn workspace_symbols(editor: Option<&EditorView>, query: &str) -> Result<Vec<FoundSymbol>, String> {
+    let manager = manager::manager();
+    let clients: Vec<Rc<Client>> =
+        manager.running_clients(editor).into_iter().filter(|c| c.capabilities().workspace_symbol).collect();
+    if clients.is_empty() {
+        let own = editor.and_then(|e| manager.client_of(e));
+        return Err(match (&own, editor.and_then(|e| e.lsp_note())) {
+            _ if !manager.enabled() => "Language servers are turned off in Preferences".to_string(),
+            (Some(client), _) if client.state() == super::client::State::Starting => {
+                format!("{} is still starting; try again in a moment", client.server.name)
+            }
+            (Some(client), _) if client.state() == super::client::State::Ready => {
+                format!("{} cannot search for symbols", client.server.name)
+            }
+            (_, Some(note)) => note,
+            _ => "No language server is running: open one of the project's source files first".to_string(),
+        });
+    }
+    // Ask them all at once, then gather the answers.
+    let asked: Vec<_> = clients
+        .iter()
+        .map(|client| (client.clone(), client.call("workspace/symbol", json!({ "query": query }))))
+        .collect();
+    let mut found = Vec::new();
+    let mut errors = Vec::new();
+    for (client, answer) in asked {
+        match answer.await {
+            Ok(result) => found.extend(
+                protocol::parse_workspace_symbols(&result).into_iter().map(|symbol| FoundSymbol { symbol, client: client.clone() }),
+            ),
+            Err(e) => errors.push(format!("{}: {}", client.server.name, e)),
+        }
+    }
+    if found.is_empty() && !errors.is_empty() {
+        return Err(errors.join("; "));
+    }
+    let query = query.to_lowercase();
+    // A stable sort keeps each server's own order among equals.
+    found.sort_by_key(|f| symbol_rank(&f.symbol.name, &query));
+    found.truncate(MAX_SYMBOLS);
+    Ok(found)
+}
+
+/// Where `found` is, asking its server if it left that out.
+pub async fn locate(found: &FoundSymbol) -> Result<Place, String> {
+    let mut symbol = found.symbol.clone();
+    if symbol.range.is_none() && found.client.capabilities().workspace_symbol_resolve {
+        let resolved = found.client.call("workspaceSymbol/resolve", symbol.raw.clone()).await?;
+        if let Some(full) = protocol::parse_workspace_symbols(&json!([resolved])).into_iter().next() {
+            symbol = full;
+        }
+    }
+    // Without a place, the top of its file.
+    let range = symbol.range.unwrap_or_default();
+    let location = Location { path: symbol.path.clone(), range };
+    places(&[location], found.client.capabilities().encoding).pop().ok_or_else(|| "Not found".to_string())
 }

@@ -256,6 +256,25 @@ impl Manager {
         (doc.client.state() == State::Ready).then(|| doc.client.capabilities())
     }
 
+    /// The server following `editor`'s document, whatever its state.
+    pub fn client_of(&self, editor: &EditorView) -> Option<Rc<Client>> {
+        let uri = editor.lsp_uri()?;
+        self.docs.borrow().get(&uri).map(|d| d.client.clone())
+    }
+
+    /// The servers running now, the one following `editor` first.
+    pub fn running_clients(&self, editor: Option<&EditorView>) -> Vec<Rc<Client>> {
+        let mut clients: Vec<Rc<Client>> = self.clients.borrow().iter().filter(|c| c.state() == State::Ready).cloned().collect();
+        let own = editor.and_then(|e| self.client_of(e));
+        if let Some(own) = own {
+            clients.retain(|c| !Rc::ptr_eq(c, &own));
+            if own.state() == State::Ready {
+                clients.insert(0, own);
+            }
+        }
+        clients
+    }
+
     /// Have `applier` make the edits servers send.
     pub fn set_edit_applier(&self, applier: EditApplier) {
         self.edit_applier.replace(Some(applier));

@@ -106,6 +106,7 @@ fn widgets() {
     super::lsp_tests::check_language_server_navigation();
     super::lsp_tests::check_language_server_code_actions();
     super::lsp_tests::check_signature_hints();
+    super::lsp_tests::check_workspace_symbols();
 }
 
 /// Replace All changes closed files on disk (keeping their line endings),

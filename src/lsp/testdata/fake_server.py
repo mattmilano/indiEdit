@@ -18,6 +18,9 @@ check what the editor sent, and it answers with predictable results:
   "good"; "Uppercase word", whose edit must be asked for (resolved); "Delete
   line", a command the server carries out by sending the editor an edit; and
   "Extract function", which is disabled;
+* project symbols: each "def NAME" line in the open documents and in the
+  .c files of the project; those in files not open come without their
+  place, which must be asked for (resolved);
 * signature help: inside "name(...", the signature "name(int first, int
   second)", or for "emoji(", one whose label has a character UTF-16 counts
   as two, with parameters given as offsets.
@@ -32,6 +35,7 @@ import sys
 import urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = [None]
 LOG = open(os.path.join(HERE, "log.jsonl"), "a", buffering=1)
 docs = {}
 
@@ -145,6 +149,7 @@ def publish(uri, version=None):
 
 def answer(method, params):
     if method == "initialize":
+        ROOT[0] = path_of(params["rootUri"]) if params.get("rootUri") else None
         return {
             "capabilities": {
                 "positionEncoding": "utf-16",
@@ -158,6 +163,7 @@ def answer(method, params):
                 "codeActionProvider": {"resolveProvider": True},
                 "executeCommandProvider": {"commands": ["fake.deleteLine", "fake.show"]},
                 "signatureHelpProvider": {"triggerCharacters": ["(", ","], "retriggerCharacters": [")"]},
+                "workspaceSymbolProvider": {"resolveProvider": True},
             },
             "serverInfo": {"name": "fake"},
         }
@@ -293,6 +299,33 @@ def answer(method, params):
             params_ = [{"label": "int first", "documentation": "the first"}, {"label": "int second"}]
         return {"signatures": [{"label": label, "documentation": "Calls **%s**." % name, "parameters": params_}],
                 "activeSignature": 0, "activeParameter": active}
+    if method == "workspace/symbol":
+        query = params["query"].lower()
+        def matches(name):
+            rest = iter(name.lower())
+            return all(c in rest for c in query)
+        found = []
+        uris = list(docs)
+        for folder, _, names in os.walk(ROOT[0] or HERE):
+            for name in sorted(names):
+                uri = uri_of(os.path.join(folder, name))
+                if name.endswith(".c") and uri not in uris:
+                    uris.append(uri)
+        for uri in uris:
+            for n, line in enumerate(text_of(uri).split("\n")):
+                if line.startswith("def ") and matches(line[4:].strip()):
+                    name = line[4:].strip()
+                    if uri in docs:
+                        found.append({"name": name, "kind": 12, "containerName": os.path.basename(path_of(uri)),
+                                      "location": {"uri": uri, "range": span(n, line, 4, 4 + len(name))}})
+                    else:
+                        found.append({"name": name, "kind": 23, "location": {"uri": uri}, "data": {"line": n}})
+        return found
+    if method == "workspaceSymbol/resolve":
+        line_no = params["data"]["line"]
+        line = text_of(params["location"]["uri"]).split("\n")[line_no]
+        params["location"]["range"] = span(line_no, line, 4, len(line))
+        return params
     if method == "fake/never":
         return Ellipsis
     raise NotImplementedError(method)

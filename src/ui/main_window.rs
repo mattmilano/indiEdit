@@ -903,6 +903,7 @@ impl MainWindow {
         // Code menu: what language servers know about the code.
         let code_menu = gio::Menu::new();
         let code_nav = gio::Menu::new();
+        code_nav.append(Some("Go to Symbol in Project..."), Some("win.workspace-symbols"));
         code_nav.append(Some("Go to Definition"), Some("win.go-to-definition"));
         code_nav.append(Some("Find References"), Some("win.find-references"));
         code_nav.append(Some("Go Back"), Some("win.go-back"));
@@ -1521,6 +1522,9 @@ impl MainWindow {
                 })
                 .build(),
             gio::ActionEntry::builder("quick-fix").activate(|win: &Self, _, _| win.show_quick_fixes()).build(),
+            gio::ActionEntry::builder("workspace-symbols")
+                .activate(|win: &Self, _, _| win.show_workspace_symbols())
+                .build(),
             gio::ActionEntry::builder("signature-help").activate(|win: &Self, _, _| win.show_signature_hints()).build(),
             gio::ActionEntry::builder("rename-symbol").activate(|win: &Self, _, _| win.show_rename_dialog()).build(),
             gio::ActionEntry::builder("format-document").activate(|win: &Self, _, _| win.format_document()).build(),
@@ -3548,6 +3552,24 @@ impl MainWindow {
                 window.notice(&e);
             }
         });
+    }
+
+    /// Search the project's symbols, starting from the selected text.
+    fn show_workspace_symbols(&self) {
+        let editor = self.current_editor();
+        let selected = editor
+            .as_ref()
+            .and_then(|e| e.text_buffer())
+            .and_then(|b| b.selection_bounds().map(|(a, z)| b.text(&a, &z, false).to_string()))
+            .filter(|t| !t.contains('\n'))
+            .unwrap_or_default();
+        let window = self.downgrade();
+        let search = crate::ui::symbol_search::SymbolSearch::new(self, editor.as_ref(), &selected, move |place| {
+            if let Some(window) = window.upgrade() {
+                window.jump_to(&place.path, place.line + 1, place.column + 1);
+            }
+        });
+        search.present();
     }
 
     fn show_signature_hints(&self) {
