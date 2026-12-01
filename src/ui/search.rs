@@ -687,7 +687,6 @@ pub(crate) fn build_results_view() -> (gtk4::ColumnView, gio::ListStore) {
 }
 
 /// Replace the table's contents with `matches`, in one model update.
-#[cfg(test)]
 pub(crate) fn show_results(store: &gio::ListStore, matches: &[FileMatch]) {
     let items: Vec<SearchResult> = matches.iter().map(SearchResult::from_match).collect();
     store.splice(0, store.n_items(), &items);

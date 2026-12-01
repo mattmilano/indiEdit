@@ -6,7 +6,8 @@ check what the editor sent, and it answers with predictable results:
 
 * problems: each "bad" in a document is an error and each "meh" a warning,
   with positions in UTF-16 code units, as the protocol has by default;
-* completion: "alpha" (a function, as a snippet) and "beta" (a variable);
+* completion: "alpha" (a function, as a snippet), "beta" (a variable), and
+  "gamma" (replacing the word typed, and adding an include at the top);
 * hover: the word under the cursor, in Markdown;
 * definition: the line "def WORD" in the same document, or in a file named
   in a "see FILE" line;
@@ -153,10 +154,20 @@ def answer(method, params):
     if method == "shutdown":
         return None
     if method == "textDocument/completion":
+        position = params["position"]
+        line = text_of(params["textDocument"]["uri"]).split("\n")[position["line"]]
+        at = start = from_utf16(line, position["character"])
+        while start > 0 and (line[start - 1].isalnum() or line[start - 1] == "_"):
+            start -= 1
+        top = {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}}
         return {"isIncomplete": False, "items": [
             {"label": "alpha", "kind": 3, "detail": "alpha(x)", "insertTextFormat": 2,
              "insertText": "alpha(${1:x})$0", "documentation": {"kind": "markdown", "value": "Does **alpha**."}},
             {"label": "beta", "kind": 6, "detail": "int"},
+            # Replaces the word typed so far, and adds an include at the top.
+            {"label": "gamma", "kind": 22, "sortText": "0",
+             "textEdit": {"range": span(position["line"], line, start, at), "newText": "gamma_full"},
+             "additionalTextEdits": [{"range": top, "newText": "#include <gamma.h>\n"}]},
         ]}
     if method == "textDocument/hover":
         word = word_at(params["textDocument"]["uri"], params["position"])

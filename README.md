@@ -104,6 +104,71 @@ document when nothing is selected. Every transformation is a single undo step.
   with a generic fallback for everything else.
 - **Code Folding**: collapse and expand brace-delimited blocks
 
+### Language Servers
+
+indiEdit speaks the Language Server Protocol, so it understands code the way
+VS Code, Kate, and Neovim do, using the same servers. When a document's
+language has a server installed, indiEdit starts it for the document's
+project (the folder with its `Cargo.toml`, `go.mod`, `package.json`,
+`compile_commands.json`, or similar, or else its Git checkout) and keeps it
+up to date as you type. One server serves every open file of a project.
+
+- **Problems** the server finds are underlined as you type (red for errors,
+  orange for warnings) and marked in the gutter; the status bar counts them
+  and shows what the server is doing (such as indexing).
+- **Completion** offers the server's suggestions as you type or after `.`
+  and similar characters, ahead of word completion, with icons, types, and
+  documentation. Functions are inserted as snippets: Tab moves between their
+  arguments. Ctrl+Space asks at any time.
+- **Hover** over a name to see its type and documentation, together with any
+  problem there.
+- **Go to Definition** (F12, or Ctrl+click) and **Go Back** (Alt+Left).
+- **Find References** (Shift+F12) lists every use in the References tab of the
+  bottom panel.
+- **Rename Symbol** (Ctrl+Shift+R) renames a name everywhere it is used.
+  Files that are not open are opened, so the changes can be checked before
+  saving, and one Undo reverses them in each document.
+- **Format Document** (Ctrl+Shift+I) applies the server's formatter (rustfmt,
+  clang-format, gofmt, and so on).
+
+Servers indiEdit finds by itself, on `PATH` or in `~/.cargo/bin`,
+`~/go/bin`, `~/.local/bin`, and similar folders:
+
+| Language | Server | Install with |
+|----------|--------|--------------|
+| Rust | rust-analyzer | `rustup component add rust-analyzer` |
+| C, C++, Objective-C | clangd | `sudo apt install clangd` |
+| Python | pyright, basedpyright, pylsp, or jedi-language-server | `pipx install pyright` |
+| Go | gopls | `go install golang.org/x/tools/gopls@latest` |
+| JavaScript, TypeScript | typescript-language-server | `npm install -g typescript-language-server typescript` |
+
+Others are recognised too, among them Java (jdtls), C# (OmniSharp), Ruby
+(ruby-lsp, solargraph), PHP (intelephense), shell (bash-language-server),
+Lua, Zig, Haskell, OCaml, Elixir, Kotlin, Dart, Swift, YAML, JSON, HTML,
+CSS, TOML, LaTeX, and Markdown. When a document's language has no server
+installed, the status bar says what to install.
+
+To use a different server for a language, or none, use Code ▸ Configure
+Language Servers, which opens `~/.config/indiedit/language_servers.toml`:
+
+```toml
+# Use pylsp for Python instead of pyright.
+[python3]
+command = ["pylsp"]
+
+# No language server for C++.
+[cpp]
+enabled = false
+
+# A server for a language indiEdit does not know.
+[brainfuck]
+command = ["bf-lsp", "--stdio"]
+```
+
+Languages are named as indiEdit names them (`rust`, `c`, `cpp`, `python3`,
+`go`, `js`, `typescript`, and so on). Code ▸ Restart Language Server applies
+the change. Language servers can be turned off altogether in Preferences.
+
 ### Search and Compare
 
 - **Live Highlighting**: every match highlights as you type, with a match count
@@ -234,8 +299,9 @@ cargo test --bin indiedit
 The text transformations, symbol scanner, folding, diff engine, markup
 renderer, file encoding and line-ending handling, on-disk change detection,
 indentation detection, EditorConfig handling, Vim command parsing, build
-commands and error parsing, and Replace in Files are implemented as UI-free
-modules under `src/editor/` so they can be tested without a display. The suite also checks that every shortcut advertised in the
+commands and error parsing, Replace in Files, and the language server
+protocol (messages, positions, and results) are implemented as UI-free
+modules under `src/editor/` and `src/lsp/` so they can be tested without a display. The suite also checks that every shortcut advertised in the
 keyboard-shortcuts window is actually bound to an action, and that no
 accelerator is bound twice.
 
@@ -245,7 +311,9 @@ they show and what they write to disk: unsaved changes being tracked and saved
 to the right files, encodings and line endings surviving an edit and a save,
 the response to files that other programs change, delete, and restore,
 bookmarks, indentation and `.editorconfig` rules, printing to PDF, vi mode,
-builds (output, links, Stop) and the Run tab, and Replace in Files. It needs a
+builds (output, links, Stop) and the Run tab, Replace in Files, and language
+server support (run against a small fake server, `src/lsp/testdata/fake_server.py`,
+when Python 3 is installed). It needs a
 display: from a desktop session it runs as part of the normal command
 above, and without one it skips. On a headless machine, run the suite under a
 virtual display instead:
@@ -297,7 +365,6 @@ flatpak-builder --user --install build-dir flatpak/com.indomitusgroup.indiedit.j
 | Tab / Shift+Tab | Indent / unindent selected lines |
 | Ctrl+] | Indent lines |
 | Ctrl+[ | Unindent lines |
-| Ctrl+Space | Show completions |
 
 ### Search
 | Shortcut | Action |
@@ -320,6 +387,16 @@ In the find field, Up and Down recall previous searches.
 | Shift+F5 | Stop |
 | F8 | Next error |
 | Shift+F8 | Previous error |
+
+### Code
+| Shortcut | Action |
+|----------|--------|
+| Ctrl+Space | Show completions |
+| F12 or Ctrl+click | Go to definition |
+| Shift+F12 | Find references |
+| Alt+Left | Go back |
+| Ctrl+Shift+R | Rename symbol |
+| Ctrl+Shift+I | Format document |
 
 ### Bookmarks
 | Shortcut | Action |

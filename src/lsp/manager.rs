@@ -235,6 +235,19 @@ impl Manager {
         Some(doc)
     }
 
+    /// What the server following `editor`'s document can do, once it is
+    /// running. Unlike `document`, this sends nothing.
+    pub fn capabilities(&self, editor: &EditorView) -> Option<protocol::Capabilities> {
+        let uri = editor.lsp_uri()?;
+        let doc = self.docs.borrow().get(&uri).cloned()?;
+        (doc.client.state() == State::Ready).then(|| doc.client.capabilities())
+    }
+
+    /// The editor showing `path`, if a server is following it.
+    pub fn editor_for(&self, path: &Path) -> Option<EditorView> {
+        self.docs.borrow().values().find(|d| same_file(&d.path, path)).and_then(|d| d.editor.upgrade())
+    }
+
     /// `editor` was saved: some servers re-check a file only then.
     pub fn saved(&self, editor: &EditorView) {
         if let Some(doc) = self.document(editor) {
@@ -251,7 +264,11 @@ impl Manager {
         let name = &doc.client.server.name;
         Some(match doc.client.state() {
             State::Starting => format!("{}: starting\u{2026}", name),
-            State::Stopped => format!("{} stopped", name),
+            // What it last complained of may say why.
+            State::Stopped => match doc.client.recent_errors().last() {
+                Some(error) => format!("{} stopped: {}", name, error.trim()),
+                None => format!("{} stopped", name),
+            },
             State::Ready => match doc.client.progress() {
                 Some(progress) => format!("{}: {}", name, progress),
                 None => match editor.lsp_problem_counts() {

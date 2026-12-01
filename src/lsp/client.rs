@@ -262,6 +262,15 @@ impl Client {
         self.send(json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }));
     }
 
+    /// `request`, for async code.
+    pub fn call(&self, method: &str, params: Value) -> impl std::future::Future<Output = Result<Value, String>> {
+        let (sender, receiver) = futures_channel::oneshot::channel();
+        self.request(method, params, move |result| {
+            let _ = sender.send(result);
+        });
+        async move { receiver.await.unwrap_or_else(|_| Err("no answer".to_string())) }
+    }
+
     pub fn notify(&self, method: &str, params: Value) {
         self.send(json!({ "jsonrpc": "2.0", "method": method, "params": params }));
     }

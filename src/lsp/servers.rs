@@ -55,7 +55,7 @@ const BUILTIN: &[Builtin] = &[
         roots: &["pyproject.toml", "setup.py", "setup.cfg", "pyrightconfig.json", "requirements.txt"],
     },
     Builtin { languages: &["go"], language_id: "go", servers: &[&["gopls"]], roots: &["go.work", "go.mod"] },
-    Builtin { languages: &["javascript"], language_id: "javascript", servers: TS_SERVER, roots: JS_ROOTS },
+    Builtin { languages: &["js"], language_id: "javascript", servers: TS_SERVER, roots: JS_ROOTS },
     Builtin { languages: &["jsx"], language_id: "javascriptreact", servers: TS_SERVER, roots: JS_ROOTS },
     Builtin { languages: &["typescript"], language_id: "typescript", servers: TS_SERVER, roots: JS_ROOTS },
     Builtin { languages: &["typescript-jsx"], language_id: "typescriptreact", servers: TS_SERVER, roots: JS_ROOTS },
@@ -63,7 +63,7 @@ const BUILTIN: &[Builtin] = &[
     Builtin { languages: &["lua"], language_id: "lua", servers: &[&["lua-language-server"]], roots: &[".luarc.json"] },
     Builtin { languages: &["java"], language_id: "java", servers: &[&["jdtls"]], roots: &["pom.xml", "build.gradle", "build.gradle.kts"] },
     Builtin { languages: &["kotlin"], language_id: "kotlin", servers: &[&["kotlin-language-server"]], roots: &["build.gradle.kts", "build.gradle", "pom.xml"] },
-    Builtin { languages: &["csharp"], language_id: "csharp", servers: &[&["csharp-ls"], &["OmniSharp", "-lsp"]], roots: &[] },
+    Builtin { languages: &["c-sharp"], language_id: "csharp", servers: &[&["csharp-ls"], &["OmniSharp", "-lsp"]], roots: &[] },
     Builtin { languages: &["dart"], language_id: "dart", servers: &[&["dart", "language-server", "--protocol=lsp"]], roots: &["pubspec.yaml"] },
     Builtin { languages: &["swift"], language_id: "swift", servers: &[&["sourcekit-lsp"]], roots: &["Package.swift"] },
     Builtin { languages: &["ruby"], language_id: "ruby", servers: &[&["ruby-lsp"], &["solargraph", "stdio"]], roots: &["Gemfile"] },
@@ -85,6 +85,20 @@ const BUILTIN: &[Builtin] = &[
     Builtin { languages: &["cmake"], language_id: "cmake", servers: &[&["cmake-language-server"]], roots: &[] },
     Builtin { languages: &["docker"], language_id: "dockerfile", servers: &[&["docker-langserver", "--stdio"]], roots: &[] },
 ];
+
+/// Built-in languages GtkSourceView does not know, which would never find
+/// their server. GtkSourceView's ids differ from the protocol's ("js", not
+/// "javascript"), so this guards against using the wrong ones. Needs GTK.
+#[cfg(test)]
+pub(crate) fn unknown_builtin_languages() -> Vec<&'static str> {
+    use sourceview5::prelude::*;
+    let known = sourceview5::LanguageManager::default().language_ids();
+    BUILTIN
+        .iter()
+        .flat_map(|b| b.languages.iter().copied())
+        .filter(|language| !known.iter().any(|k| k == language))
+        .collect()
+}
 
 /// A server to start for a document.
 #[derive(Clone, Debug, PartialEq, Eq)]

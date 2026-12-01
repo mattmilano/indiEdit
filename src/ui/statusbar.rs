@@ -35,6 +35,15 @@ impl StatusBar {
         selection_label.add_css_class("dim-label");
         self.append(&selection_label);
 
+        // Brief messages, such as "No definition found".
+        let notice_label = gtk4::Label::new(None);
+        notice_label.set_ellipsize(pango::EllipsizeMode::End);
+        notice_label.set_xalign(0.0);
+        notice_label.set_hexpand(true);
+        notice_label.set_visible(false);
+        self.append(&notice_label);
+        self.imp().notice_label.replace(Some(notice_label));
+
         let spacer = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
         spacer.set_hexpand(true);
         self.append(&spacer);
@@ -135,10 +144,25 @@ impl StatusBar {
         }
     }
 
-    /// The language server text shown, for tests.
-    #[cfg(test)]
-    pub(crate) fn server_text(&self) -> String {
-        self.imp().server_label.borrow().as_ref().map(|l| l.text().to_string()).unwrap_or_default()
+    /// Show `text` for a few seconds.
+    pub fn show_notice(&self, text: &str) {
+        let Some(label) = self.imp().notice_label.borrow().clone() else { return };
+        label.set_text(text);
+        label.set_tooltip_text(Some(text));
+        label.set_visible(true);
+        if let Some(timer) = self.imp().notice_timer.take() {
+            timer.remove();
+        }
+        let bar = self.downgrade();
+        let timer = glib::timeout_add_local_once(std::time::Duration::from_secs(6), move || {
+            if let Some(bar) = bar.upgrade() {
+                bar.imp().notice_timer.replace(None);
+                if let Some(label) = bar.imp().notice_label.borrow().as_ref() {
+                    label.set_visible(false);
+                }
+            }
+        });
+        self.imp().notice_timer.replace(Some(timer));
     }
 
     pub fn update_from_editor(&self, editor: &EditorView) {
@@ -196,6 +220,8 @@ mod imp {
         pub line_ending_label: RefCell<Option<gtk4::Label>>,
         pub indent_label: RefCell<Option<gtk4::Label>>,
         pub server_label: RefCell<Option<gtk4::Label>>,
+        pub notice_label: RefCell<Option<gtk4::Label>>,
+        pub notice_timer: RefCell<Option<glib::SourceId>>,
     }
 
     #[glib::object_subclass]

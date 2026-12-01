@@ -6,5 +6,8 @@ pub mod protocol;
 pub mod servers;
 pub mod client;
 pub mod manager;
+pub mod completion;
+pub mod hover;
+pub mod actions;
 
 pub use manager::manager;

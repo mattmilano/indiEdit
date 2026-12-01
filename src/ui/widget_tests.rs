@@ -102,6 +102,8 @@ fn widgets() {
     check_build_marks();
     check_replace_in_files();
     super::lsp_tests::check_language_server_sync();
+    super::lsp_tests::check_language_server_completion();
+    super::lsp_tests::check_language_server_navigation();
 }
 
 /// Replace All changes closed files on disk (keeping their line endings),
@@ -333,7 +335,7 @@ fn check_vim_mode() {
     assert_eq!(accels("win.unindent"), vec!["<Control>bracketleft"]);
 }
 
-fn line_text(editor: &EditorView, line: i32) -> String {
+pub(super) fn line_text(editor: &EditorView, line: i32) -> String {
     let buffer = editor.source_view().unwrap().buffer();
     let start = buffer.iter_at_line(line).unwrap();
     let mut end = start;

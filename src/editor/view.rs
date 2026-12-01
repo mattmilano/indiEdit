@@ -179,6 +179,9 @@ impl EditorView {
         self.setup_bookmarks(&source_view);
         self.setup_build_marks(&source_view);
         self.setup_lsp_marks(&source_view);
+        self.setup_definition_click(&source_view);
+
+        install_completion_css();
 
         // Every document's words feed one shared completion provider, so a
         // word typed in one file can be completed in another.
@@ -186,6 +189,10 @@ impl EditorView {
         completion.set_select_on_show(true);
         shared_words().register(&source_view.buffer());
         self.set_word_completion(settings.word_completion);
+        // Language server completion and hover, which do nothing for
+        // documents no server follows.
+        completion.add_provider(&crate::lsp::completion::LspCompletionProvider::new(self));
+        source_view.hover().add_provider(&crate::lsp::hover::LspHoverProvider::new(self));
 
         self.imp().style_prefs.set(StylePrefs::from(settings));
         self.apply_style();
@@ -274,6 +281,38 @@ impl EditorView {
         handler: F,
     ) {
         self.imp().vim_handler.replace(Some(Box::new(handler)));
+    }
+
+    /// Call `handler` when the text is Ctrl+clicked where a language server
+    /// can find definitions, after moving the cursor to the click.
+    pub fn connect_definition_click<F: Fn(&EditorView) + 'static>(&self, handler: F) {
+        self.imp().definition_handler.replace(Some(Box::new(handler)));
+    }
+
+    fn setup_definition_click(&self, source_view: &sourceview5::View) {
+        let gesture = gtk4::GestureClick::new();
+        gesture.set_button(1);
+        // Ahead of the text view, which would otherwise select on the click.
+        gesture.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        let editor = self.downgrade();
+        gesture.connect_pressed(move |gesture, presses, x, y| {
+            let Some(editor) = editor.upgrade() else { return };
+            let ctrl = gesture.current_event_state().contains(gtk4::gdk::ModifierType::CONTROL_MASK);
+            let able = crate::lsp::manager().capabilities(&editor).is_some_and(|c| c.definition);
+            if presses != 1 || !ctrl || !able || editor.imp().definition_handler.borrow().is_none() {
+                return;
+            }
+            let Some(view) = editor.source_view() else { return };
+            let (bx, by) = view.window_to_buffer_coords(gtk4::TextWindowType::Widget, x as i32, y as i32);
+            let Some(iter) = view.iter_at_location(bx, by) else { return };
+            gesture.set_state(gtk4::EventSequenceState::Claimed);
+            view.buffer().place_cursor(&iter);
+            let handler = editor.imp().definition_handler.borrow();
+            if let Some(handler) = handler.as_ref() {
+                handler(&editor);
+            }
+        });
+        source_view.add_controller(gesture);
     }
 
     /// Run a command as if typed at Vim's ":" prompt.
@@ -400,6 +439,11 @@ impl EditorView {
     }
 
     /// The text of `line` (0-based), without its line break.
+    /// The text of `line` (counting from 0), without its line break.
+    pub fn line_string(&self, line: i32) -> String {
+        self.text_buffer().map(|b| Self::line_text(&b, line)).unwrap_or_default()
+    }
+
     fn line_text(buffer: &gtk4::TextBuffer, line: i32) -> String {
         let Some(start) = buffer.iter_at_line(line) else { return String::new() };
         let mut end = start;
@@ -1551,7 +1595,6 @@ impl EditorView {
         self.imp().language_name.borrow().clone()
     }
 
-    #[cfg(test)]
     pub(crate) fn source_view(&self) -> Option<sourceview5::View> {
         self.imp().source_view.borrow().clone()
     }
@@ -2417,6 +2460,26 @@ impl EditorView {
     }
 }
 
+/// Give the completion popup a minimum width, once per display.
+///
+/// GtkSourceView fills the popup's rows on the popup's own next frame. When
+/// results arrive asynchronously (as from a language server), it can show the
+/// popup before then, while it measures 0 pixels wide; the popup then fails to
+/// appear and never retries, yet still takes the Enter key, inserting an
+/// unseen proposal. With a minimum width it always appears.
+fn install_completion_css() {
+    thread_local! {
+        static INSTALLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    if INSTALLED.with(|i| i.replace(true)) {
+        return;
+    }
+    let Some(display) = gtk4::gdk::Display::default() else { return };
+    let provider = gtk4::CssProvider::new();
+    provider.load_from_string("GtkSourceAssistant.completion list { min-width: 180px; }");
+    gtk4::style_context_add_provider_for_display(&display, &provider, gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION);
+}
+
 /// The completion provider that indexes the words of every open document.
 fn shared_words() -> sourceview5::CompletionWords {
     thread_local! {
@@ -2579,6 +2642,7 @@ mod imp {
         /// The bar under the text, with its mode and pending-keys labels.
         pub vim_bar: RefCell<Option<(gtk4::Box, gtk4::Label, gtk4::Label)>>,
         pub vim_handler: RefCell<Option<VimHandler>>,
+        pub definition_handler: RefCell<Option<Box<dyn Fn(&super::EditorView)>>>,
     }
 
     impl Default for EditorView {
@@ -2618,6 +2682,7 @@ mod imp {
                 vim: RefCell::new(None),
                 vim_bar: RefCell::new(None),
                 vim_handler: RefCell::new(None),
+                definition_handler: RefCell::new(None),
             }
         }
     }

@@ -4,6 +4,7 @@ use crate::editor::build::{self, Commands};
 use crate::editor::codec::{self, LineEnding};
 use crate::editor::vim::VimCommand;
 use crate::editor::EditorView;
+use crate::lsp;
 use crate::ui::build_panel::BuildOutput;
 use crate::ui::tabs::CloseChoice;
 use crate::ui::{PreferencesDialog, SearchBar, SearchDialog, Sidebar, StatusBar, TabView, TerminalPanel};
@@ -140,6 +141,14 @@ impl MainWindow {
             }
         });
         self.imp().build_output.replace(Some(build_output));
+        let references = crate::ui::references::ReferencesPanel::new();
+        let window = self.downgrade();
+        references.connect_open(move |path, line, column| {
+            if let Some(window) = window.upgrade() {
+                window.jump_to(path, line, column);
+            }
+        });
+        self.imp().references.replace(Some(references));
         self.imp().content_paned.replace(Some(content_paned));
         self.imp().editor_terminal_paned.replace(Some(editor_terminal_paned));
 
@@ -193,6 +202,13 @@ impl MainWindow {
                 status_bar.update_position(line, column);
                 let (lines, chars) = editor.selection_info();
                 status_bar.update_selection(lines, chars);
+            }
+        });
+
+        let window = self.downgrade();
+        editor.connect_definition_click(move |_| {
+            if let Some(window) = window.upgrade() {
+                window.go_to_definition();
             }
         });
 
@@ -876,6 +892,24 @@ impl MainWindow {
 
         menu.append_submenu(Some("Document"), &document_menu);
 
+        // Code menu: what language servers know about the code.
+        let code_menu = gio::Menu::new();
+        let code_nav = gio::Menu::new();
+        code_nav.append(Some("Go to Definition"), Some("win.go-to-definition"));
+        code_nav.append(Some("Find References"), Some("win.find-references"));
+        code_nav.append(Some("Go Back"), Some("win.go-back"));
+        code_menu.append_section(None, &code_nav);
+        let code_edit = gio::Menu::new();
+        code_edit.append(Some("Show Completions"), Some("win.show-completions"));
+        code_edit.append(Some("Rename Symbol..."), Some("win.rename-symbol"));
+        code_edit.append(Some("Format Document"), Some("win.format-document"));
+        code_menu.append_section(None, &code_edit);
+        let code_server = gio::Menu::new();
+        code_server.append(Some("Restart Language Server"), Some("win.restart-language-server"));
+        code_server.append(Some("Configure Language Servers..."), Some("win.configure-language-servers"));
+        code_menu.append_section(None, &code_server);
+        menu.append_submenu(Some("Code"), &code_menu);
+
         // Build menu
         let build_menu = gio::Menu::new();
         let build_run = gio::Menu::new();
@@ -1464,6 +1498,28 @@ impl MainWindow {
                 .build(),
         ];
         self.add_action_entries(build_actions);
+
+        let code_actions = [
+            gio::ActionEntry::builder("go-to-definition").activate(|win: &Self, _, _| win.go_to_definition()).build(),
+            gio::ActionEntry::builder("find-references").activate(|win: &Self, _, _| win.find_references()).build(),
+            gio::ActionEntry::builder("go-back").activate(|win: &Self, _, _| win.go_back()).build(),
+            gio::ActionEntry::builder("show-completions")
+                .activate(|win: &Self, _, _| {
+                    if let Some(view) = win.current_editor().and_then(|e| e.source_view()) {
+                        sourceview5::prelude::ViewExt::completion(&view).show();
+                    }
+                })
+                .build(),
+            gio::ActionEntry::builder("rename-symbol").activate(|win: &Self, _, _| win.show_rename_dialog()).build(),
+            gio::ActionEntry::builder("format-document").activate(|win: &Self, _, _| win.format_document()).build(),
+            gio::ActionEntry::builder("restart-language-server")
+                .activate(|win: &Self, _, _| win.restart_language_server())
+                .build(),
+            gio::ActionEntry::builder("configure-language-servers")
+                .activate(|win: &Self, _, _| win.edit_language_servers())
+                .build(),
+        ];
+        self.add_action_entries(code_actions);
 
         let bookmark_actions = [
             gio::ActionEntry::builder("toggle-bookmark")
@@ -3084,6 +3140,279 @@ impl MainWindow {
     }
 }
 
+/// The Code menu: what language servers know about the code.
+impl MainWindow {
+    /// A brief message in the status bar.
+    fn notice(&self, text: &str) {
+        if let Some(status_bar) = self.imp().status_bar.borrow().as_ref() {
+            status_bar.show_notice(text);
+        }
+    }
+
+    /// Open `path` at `line` and `column` (from 1), remembering where the
+    /// cursor was so Go Back can return there.
+    fn jump_to(&self, path: &Path, line: u32, column: u32) {
+        if let (Some(editor), Some(here)) = (self.current_editor(), self.current_file_path()) {
+            if let Some(cursor) = editor.cursor_iter() {
+                let mut jumps = self.imp().jumps.borrow_mut();
+                jumps.push((here, cursor.offset()));
+                if jumps.len() > 100 {
+                    jumps.remove(0);
+                }
+            }
+        }
+        self.open_build_location(path, line, Some(column));
+    }
+
+    /// Return to where the cursor was before the last jump.
+    fn go_back(&self) {
+        let Some((path, offset)) = self.imp().jumps.borrow_mut().pop() else {
+            self.notice("Nowhere to go back to");
+            return;
+        };
+        self.open_file(&path);
+        if !self.current_file_path().is_some_and(|p| same_file(&p, &path)) {
+            return;
+        }
+        if let Some(editor) = self.current_editor() {
+            if let (Some(buffer), Some(view)) = (editor.text_buffer(), editor.source_view()) {
+                buffer.place_cursor(&buffer.iter_at_offset(offset));
+                view.scroll_to_mark(&buffer.get_insert(), 0.1, false, 0.0, 0.5);
+            }
+            editor.focus_text();
+        }
+    }
+
+    fn show_places(&self, title: &str, places: Vec<lsp::actions::Place>, root: Option<&Path>) {
+        let panel = self.imp().references.borrow().clone();
+        let terminal = self.imp().terminal.borrow().clone();
+        if let (Some(panel), Some(terminal)) = (panel, terminal) {
+            panel.show(title, places, root);
+            terminal.show_page(&panel.widget, "References");
+        }
+    }
+
+    fn project_root_of(editor: &EditorView) -> Option<PathBuf> {
+        lsp::manager().document(editor).map(|doc| doc.client.root.clone())
+    }
+
+    fn go_to_definition(&self) {
+        let Some(editor) = self.current_editor() else { return };
+        let word = lsp::actions::word_at_cursor(&editor).unwrap_or_default();
+        let window = self.downgrade();
+        glib::MainContext::default().spawn_local(async move {
+            let result = lsp::actions::definition(&editor).await;
+            let Some(window) = window.upgrade() else { return };
+            match result {
+                Err(e) => window.notice(&e),
+                Ok(places) if places.is_empty() => window.notice(&format!("No definition found for \u{201c}{}\u{201d}", word)),
+                Ok(places) => {
+                    let first = places[0].clone();
+                    if places.len() > 1 {
+                        let title = format!("{} definitions of \u{201c}{}\u{201d}", places.len(), word);
+                        window.show_places(&title, places, Self::project_root_of(&editor).as_deref());
+                    }
+                    window.jump_to(&first.path, first.line + 1, first.column + 1);
+                }
+            }
+        });
+    }
+
+    fn find_references(&self) {
+        let Some(editor) = self.current_editor() else { return };
+        let word = lsp::actions::word_at_cursor(&editor).unwrap_or_default();
+        let window = self.downgrade();
+        self.notice(&format!("Finding references to \u{201c}{}\u{201d}\u{2026}", word));
+        glib::MainContext::default().spawn_local(async move {
+            let result = lsp::actions::references(&editor).await;
+            let Some(window) = window.upgrade() else { return };
+            match result {
+                Err(e) => window.notice(&e),
+                Ok(places) if places.is_empty() => window.notice(&format!("No references to \u{201c}{}\u{201d} found", word)),
+                Ok(places) => {
+                    let files = places.iter().map(|p| &p.path).collect::<std::collections::HashSet<_>>().len();
+                    let title = format!(
+                        "{} reference{} to \u{201c}{}\u{201d} in {} file{}",
+                        places.len(),
+                        if places.len() == 1 { "" } else { "s" },
+                        word,
+                        files,
+                        if files == 1 { "" } else { "s" }
+                    );
+                    window.notice(&title);
+                    window.show_places(&title, places, Self::project_root_of(&editor).as_deref());
+                }
+            }
+        });
+    }
+
+    fn show_rename_dialog(&self) {
+        let Some(editor) = self.current_editor() else { return };
+        let Some(word) = lsp::actions::word_at_cursor(&editor) else {
+            self.notice("Put the cursor on the name to rename");
+            return;
+        };
+        let dialog = gtk4::Window::builder()
+            .title("Rename Symbol")
+            .modal(true)
+            .transient_for(self)
+            .default_width(400)
+            .resizable(false)
+            .build();
+        let content = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
+        content.set_margin_all(16);
+        let heading = gtk4::Label::new(Some(&format!("Rename \u{201c}{}\u{201d} everywhere it is used to:", word)));
+        heading.set_xalign(0.0);
+        heading.set_wrap(true);
+        content.append(&heading);
+        let entry = gtk4::Entry::new();
+        entry.set_text(&word);
+        entry.set_activates_default(true);
+        content.append(&entry);
+        let note = gtk4::Label::new(Some("Files not open are opened, so the changes can be checked before saving."));
+        note.set_xalign(0.0);
+        note.set_wrap(true);
+        note.add_css_class("dim-label");
+        content.append(&note);
+        let buttons = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        buttons.set_halign(gtk4::Align::End);
+        let cancel = gtk4::Button::with_label("Cancel");
+        let rename = gtk4::Button::with_label("Rename");
+        rename.add_css_class("suggested-action");
+        buttons.append(&cancel);
+        buttons.append(&rename);
+        content.append(&buttons);
+        dialog.set_child(Some(&content));
+        dialog.set_default_widget(Some(&rename));
+
+        let dlg = dialog.clone();
+        cancel.connect_clicked(move |_| dlg.close());
+        let dlg = dialog.clone();
+        let window = self.downgrade();
+        let name_entry = entry.clone();
+        rename.connect_clicked(move |_| {
+            let new_name = name_entry.text().trim().to_string();
+            dlg.close();
+            if new_name.is_empty() || new_name == word {
+                return;
+            }
+            if let Some(window) = window.upgrade() {
+                window.rename_symbol(&editor, &new_name);
+            }
+        });
+        dialog.present();
+        entry.grab_focus();
+        entry.select_region(0, -1);
+    }
+
+    fn rename_symbol(&self, editor: &EditorView, new_name: &str) {
+        let editor = editor.clone();
+        let new_name = new_name.to_string();
+        let window = self.downgrade();
+        glib::MainContext::default().spawn_local(async move {
+            let result = lsp::actions::rename(&editor, &new_name).await;
+            let Some(window) = window.upgrade() else { return };
+            let changes = match result {
+                Ok(changes) => changes,
+                Err(e) => {
+                    window.notice(&e);
+                    return;
+                }
+            };
+            let original = editor.file_path();
+            let failed = lsp::actions::apply(&changes, |path| window.editor_for_path(path));
+            if let Some(original) = original {
+                window.focus_file(&original);
+            }
+            let changed_files = changes.files.len() - failed.len();
+            let mut message = format!(
+                "Renamed {} occurrence{} in {} file{}",
+                changes.edit_count(),
+                if changes.edit_count() == 1 { "" } else { "s" },
+                changed_files,
+                if changed_files == 1 { "" } else { "s" }
+            );
+            if changes.skipped > 0 {
+                message.push_str(&format!("; {} file operation(s) were skipped", changes.skipped));
+            }
+            if !failed.is_empty() {
+                let names: Vec<String> = failed.iter().map(|p| p.display().to_string()).collect();
+                window.show_message("Some Files Were Not Changed", &format!("These could not be opened:\n{}", names.join("\n")));
+            }
+            window.notice(&message);
+        });
+    }
+
+    /// The editor showing `path`, opening it in a tab if it is not open.
+    fn editor_for_path(&self, path: &Path) -> Option<EditorView> {
+        let find = |window: &Self| {
+            let tabs = window.imp().tab_view.borrow().clone()?;
+            tabs.open_files().into_iter().find(|(p, _)| same_file(p, path)).map(|(_, e)| e)
+        };
+        if let Some(editor) = find(self) {
+            return Some(editor);
+        }
+        self.open_file(path);
+        find(self)
+    }
+
+    fn format_document(&self) {
+        let Some(editor) = self.current_editor() else { return };
+        let window = self.downgrade();
+        glib::MainContext::default().spawn_local(async move {
+            let result = lsp::actions::format(&editor).await;
+            let Some(window) = window.upgrade() else { return };
+            match result {
+                Err(e) => window.notice(&e),
+                Ok(0) => window.notice("Already formatted"),
+                Ok(n) => window.notice(&format!("Formatted ({} change{})", n, if n == 1 { "" } else { "s" })),
+            }
+        });
+    }
+
+    fn restart_language_server(&self) {
+        let Some(editor) = self.current_editor() else { return };
+        lsp::manager().restart(&editor);
+        match lsp::manager().status(&editor) {
+            Some(status) => self.notice(&format!("Restarted: {}", status)),
+            None => self.notice("No language server is following this document"),
+        }
+    }
+
+    /// Open `language_servers.toml`, creating it with examples first.
+    fn edit_language_servers(&self) {
+        let path = lsp::manager::config_path();
+        if !path.exists() {
+            if let Some(parent) = path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            if let Err(e) = std::fs::write(&path, LANGUAGE_SERVERS_TEMPLATE) {
+                self.show_message("Could Not Create the File", &format!("{}: {}", path.display(), e));
+                return;
+            }
+        }
+        self.open_file(&path);
+    }
+}
+
+/// The starting contents of `language_servers.toml`.
+const LANGUAGE_SERVERS_TEMPLATE: &str = "\
+# Language servers for indiEdit.
+#
+# indiEdit finds the usual language servers by itself: rust-analyzer,
+# clangd, pyright (or pylsp), gopls, typescript-language-server, and more.
+# Use this file to choose a different server for a language, or to turn a
+# language's server off. Languages are named as indiEdit names them, such as
+# rust, c, cpp, python3, go, js, typescript, java, ruby, php, sh, and css.
+# After saving, use Code > Restart Language Server.
+#
+# [python3]
+# command = [\"pylsp\"]
+#
+# [cpp]
+# enabled = false
+";
+
 /// Whether two paths name the same file, allowing for symbolic links and
 /// `.` or `..` in either.
 fn same_file(a: &Path, b: &Path) -> bool {
@@ -3124,6 +3453,10 @@ mod imp {
         pub build_output: RefCell<Option<std::rc::Rc<BuildOutput>>>,
         /// Counts builds, so documents can tell whose problem marks they show.
         pub build_generation: std::cell::Cell<u64>,
+        /// The References tab, once created.
+        pub references: RefCell<Option<std::rc::Rc<crate::ui::references::ReferencesPanel>>>,
+        /// Where the cursor was before each jump to a definition or reference.
+        pub jumps: RefCell<Vec<(PathBuf, i32)>>,
     }
 
     #[glib::object_subclass]

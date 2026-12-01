@@ -229,13 +229,13 @@ pub fn client_capabilities() -> Value {
             "completion": {
                 "completionItem": {
                     "snippetSupport": true,
-                    "documentationFormat": ["plaintext", "markdown"],
+                    "documentationFormat": ["markdown", "plaintext"],
                     "labelDetailsSupport": true,
                     "insertReplaceSupport": false
                 },
                 "contextSupport": true
             },
-            "hover": { "contentFormat": ["plaintext", "markdown"] },
+            "hover": { "contentFormat": ["markdown", "plaintext"] },
             "definition": { "linkSupport": true },
             "references": {},
             "rename": { "prepareSupport": false },
@@ -466,14 +466,103 @@ pub fn completion_icon(kind: Option<u32>) -> Option<&'static str> {
 
 // ----------------------------------------------------------------- hover --
 
-/// The text of a `hover` result, or `None` if it has none.
-pub fn parse_hover(result: &Value) -> Option<String> {
+/// A `hover` result as Pango markup (bold headings, code in monospace), or
+/// `None` if it has no text.
+pub fn parse_hover_markup(result: &Value) -> Option<String> {
+    let part = |value: &Value| -> Option<String> {
+        match value {
+            // A bare MarkedString is Markdown.
+            Value::String(s) => Some(markdown_to_markup(s)),
+            Value::Object(o) => {
+                let text = o.get("value")?.as_str()?;
+                Some(match o.get("kind").and_then(|k| k.as_str()) {
+                    Some("markdown") => markdown_to_markup(text),
+                    Some(_) => glib::markup_escape_text(text.trim()).to_string(),
+                    // A MarkedString { language, value } is code.
+                    None => format!("<tt>{}</tt>", glib::markup_escape_text(text.trim())),
+                })
+            }
+            _ => None,
+        }
+    };
     let text = match &result["contents"] {
-        Value::Array(parts) => parts.iter().filter_map(markup_text).collect::<Vec<_>>().join("\n\n"),
-        contents => markup_text(contents)?,
+        Value::Array(parts) => parts.iter().filter_map(part).filter(|p| !p.is_empty()).collect::<Vec<_>>().join("\n\n"),
+        contents => part(contents)?,
     };
     let text = text.trim().to_string();
     (!text.is_empty()).then_some(text)
+}
+
+/// Markdown as Pango markup: headings and **strong** text in bold, code
+/// in monospace, links reduced to their text, everything else escaped.
+pub fn markdown_to_markup(markdown: &str) -> String {
+    static LINK: once_cell::sync::Lazy<regex::Regex> =
+        once_cell::sync::Lazy::new(|| regex::Regex::new(r"\[([^\]]*)\]\((?:[^()]|\([^()]*\))*\)").unwrap());
+    let mut out: Vec<String> = Vec::new();
+    let mut in_code = false;
+    for line in markdown.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("```") {
+            in_code = !in_code;
+            continue;
+        }
+        if in_code {
+            out.push(format!("<tt>{}</tt>", glib::markup_escape_text(line.trim_end())));
+            continue;
+        }
+        if trimmed == "---" || trimmed == "***" || trimmed == "___" {
+            out.push(String::new());
+            continue;
+        }
+        let line = LINK.replace_all(line.trim_end(), "$1");
+        let heading = line.trim_start().strip_prefix('#').map(|h| h.trim_start_matches('#').trim());
+        out.push(match heading {
+            Some(heading) => format!("<b>{}</b>", inline_markup(heading)),
+            None => inline_markup(&line),
+        });
+    }
+    let mut result: Vec<String> = Vec::new();
+    for line in out {
+        if line.is_empty() && result.last().is_some_and(|l| l.is_empty()) {
+            continue;
+        }
+        result.push(line);
+    }
+    result.join("\n").trim().to_string()
+}
+
+/// One line of Markdown text as Pango markup.
+fn inline_markup(line: &str) -> String {
+    let mut out = String::with_capacity(line.len() + 16);
+    let mut bold = false;
+    let mut chars = line.chars().peekable();
+    let escape = |c: char, out: &mut String| match c {
+        '&' => out.push_str("&amp;"),
+        '<' => out.push_str("&lt;"),
+        '>' => out.push_str("&gt;"),
+        _ => out.push(c),
+    };
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' if chars.peek().is_some_and(|n| n.is_ascii_punctuation()) => escape(chars.next().unwrap(), &mut out),
+            '`' => {
+                let code: String = chars.by_ref().take_while(|&c| c != '`').collect();
+                out.push_str("<tt>");
+                code.chars().for_each(|c| escape(c, &mut out));
+                out.push_str("</tt>");
+            }
+            '*' if chars.peek() == Some(&'*') => {
+                chars.next();
+                out.push_str(if bold { "</b>" } else { "<b>" });
+                bold = !bold;
+            }
+            _ => escape(c, &mut out),
+        }
+    }
+    if bold {
+        out.push_str("</b>");
+    }
+    out
 }
 
 /// Plain text from a `MarkupContent`, a `MarkedString`, or a string.
@@ -764,13 +853,43 @@ mod tests {
         let pyright = json!({"contents": {"kind": "markdown",
             "value": "```python\n(function) def greet(name: str) -> str\n```\n---\nSay **hello**, see [docs](https://x)."}});
         assert_eq!(
-            parse_hover(&pyright).unwrap(),
-            "(function) def greet(name: str) -> str\n\nSay hello, see docs."
+            parse_hover_markup(&pyright).unwrap(),
+            "<tt>(function) def greet(name: str) -&gt; str</tt>\n\nSay <b>hello</b>, see docs."
         );
-        let marked = json!({"contents": [{"language": "c", "value": "int x"}, "a variable"]});
-        assert_eq!(parse_hover(&marked).unwrap(), "int x\n\na variable");
-        assert_eq!(parse_hover(&json!({"contents": ""})), None);
-        assert_eq!(parse_hover(&Value::Null), None);
+    }
+
+    #[test]
+    fn hover_markdown_becomes_markup() {
+        let clangd = "### function `area`\n\n---\n\u{2192} `int`\nParameters:\n- `struct point p`\n\n---\n```cpp\nint area(struct point p)\n```";
+        let markup = markdown_to_markup(clangd);
+        assert_eq!(
+            markup,
+            "<b>function <tt>area</tt></b>\n\n\u{2192} <tt>int</tt>\nParameters:\n- <tt>struct point p</tt>\n\n<tt>int area(struct point p)</tt>"
+        );
+        let samples = [
+            ("a < b & **c**", "a &lt; b &amp; <b>c</b>"),
+            ("see [the docs](https://x.org/a_(b)) here", "see the docs here"),
+            ("**never closed", "<b>never closed</b>"),
+            ("\\*not emphasis\\* and *args", "*not emphasis* and *args"),
+            ("`Vec<T>` & co", "<tt>Vec&lt;T&gt;</tt> &amp; co"),
+            ("```\nlet x = 1 < 2;\n```", "<tt>let x = 1 &lt; 2;</tt>"),
+        ];
+        for (markdown, expected) in samples {
+            assert_eq!(markdown_to_markup(markdown), expected, "{markdown}");
+        }
+        for text in [clangd, "a < b & **c**", "```rust\nfn f<'a>(x: &'a str)\n```"] {
+            let markup = markdown_to_markup(text);
+            assert!(pango::parse_markup(&markup, '\0').is_ok(), "{markup}");
+        }
+        // Every kind of hover content.
+        assert_eq!(parse_hover_markup(&json!({"contents": {"kind": "markdown", "value": "**x** is a word"}})).unwrap(), "<b>x</b> is a word");
+        assert_eq!(parse_hover_markup(&json!({"contents": {"kind": "plaintext", "value": "a<b"}})).unwrap(), "a&lt;b");
+        assert_eq!(
+            parse_hover_markup(&json!({"contents": [{"language": "c", "value": "int x"}, "a *variable*"]})).unwrap(),
+            "<tt>int x</tt>\n\na *variable*"
+        );
+        assert_eq!(parse_hover_markup(&json!({"contents": ""})), None);
+        assert_eq!(parse_hover_markup(&Value::Null), None);
     }
 
     #[test]
