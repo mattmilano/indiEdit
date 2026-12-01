@@ -5,6 +5,8 @@
 
 use crate::config::Settings;
 use crate::editor::build::Severity;
+use crate::lsp;
+use crate::lsp::protocol::{Diagnostic, Encoding, Position, Severity as LspSeverity, TextEdit};
 use crate::editor::codec::{self, EncodingChoice, FileFormat, Inexact, LineEnding};
 use crate::editor::disk::{self, DiskState};
 use crate::editor::editorconfig::{self, ProjectStyle};
@@ -43,6 +45,15 @@ impl From<&Settings> for StylePrefs {
 impl Default for StylePrefs {
     fn default() -> Self {
         StylePrefs::from(&Settings::default())
+    }
+}
+
+/// The text tag and gutter mark category for a language server problem.
+fn lsp_style(severity: LspSeverity) -> (&'static str, &'static str) {
+    match severity {
+        LspSeverity::Error => ("lsp-error", "lsp-error"),
+        LspSeverity::Warning => ("lsp-warning", "lsp-warning"),
+        LspSeverity::Information | LspSeverity::Hint => ("lsp-info", "lsp-info"),
     }
 }
 
@@ -167,6 +178,7 @@ impl EditorView {
         self.setup_auto_close_brackets(&source_view);
         self.setup_bookmarks(&source_view);
         self.setup_build_marks(&source_view);
+        self.setup_lsp_marks(&source_view);
 
         // Every document's words feed one shared completion provider, so a
         // word typed in one file can be completed in another.
@@ -354,6 +366,213 @@ impl EditorView {
                 }
             }
         });
+    }
+
+    /// The file this document is saved as, if any.
+    pub fn file_path(&self) -> Option<std::path::PathBuf> {
+        self.imp().file_path.borrow().clone()
+    }
+
+    pub fn lsp_uri(&self) -> Option<String> {
+        self.imp().lsp_uri.borrow().clone()
+    }
+
+    pub fn set_lsp_uri(&self, uri: Option<String>) {
+        self.imp().lsp_uri.replace(uri);
+    }
+
+    pub fn lsp_note(&self) -> Option<String> {
+        self.imp().lsp_note.borrow().clone()
+    }
+
+    pub fn set_lsp_note(&self, note: Option<String>) {
+        self.imp().lsp_note.replace(note);
+    }
+
+    /// The GtkSourceView id of the document's language, such as "rust".
+    pub fn language_id(&self) -> Option<String> {
+        let buffer = self.imp().source_view.borrow().as_ref()?.buffer().downcast::<sourceview5::Buffer>().ok()?;
+        buffer.language().map(|l| l.id().to_string())
+    }
+
+    pub fn text_buffer(&self) -> Option<gtk4::TextBuffer> {
+        self.imp().source_view.borrow().as_ref().map(|v| v.buffer())
+    }
+
+    /// The text of `line` (0-based), without its line break.
+    fn line_text(buffer: &gtk4::TextBuffer, line: i32) -> String {
+        let Some(start) = buffer.iter_at_line(line) else { return String::new() };
+        let mut end = start;
+        if !end.ends_line() {
+            end.forward_to_line_end();
+        }
+        buffer.text(&start, &end, true).to_string()
+    }
+
+    /// The language server position of `iter`.
+    pub fn lsp_position(&self, iter: &gtk4::TextIter, encoding: Encoding) -> Position {
+        let line = iter.line();
+        let text = self.text_buffer().map(|b| Self::line_text(&b, line)).unwrap_or_default();
+        Position {
+            line: line as u32,
+            character: lsp::protocol::to_lsp_column(&text, iter.line_offset() as usize, encoding),
+        }
+    }
+
+    /// The place a language server position refers to, clamped to the text.
+    pub fn iter_at_lsp(&self, position: Position, encoding: Encoding) -> Option<gtk4::TextIter> {
+        let buffer = self.text_buffer()?;
+        let last = buffer.line_count() - 1;
+        if position.line as i32 > last {
+            return Some(buffer.end_iter());
+        }
+        let line = position.line as i32;
+        let text = Self::line_text(&buffer, line);
+        let offset = lsp::protocol::from_lsp_column(&text, position.character, encoding);
+        buffer.iter_at_line_offset(line, offset as i32)
+    }
+
+    /// Where the cursor is.
+    pub fn cursor_iter(&self) -> Option<gtk4::TextIter> {
+        let buffer = self.text_buffer()?;
+        Some(buffer.iter_at_mark(&buffer.get_insert()))
+    }
+
+    /// Apply a language server's edits (to positions in the text as it is
+    /// now) as one undoable step. Later edits go first, so earlier ones keep
+    /// their positions.
+    pub fn apply_lsp_edits(&self, edits: &[TextEdit], encoding: Encoding) {
+        let Some(buffer) = self.text_buffer() else { return };
+        let mut resolved: Vec<(i32, i32, &str)> = edits
+            .iter()
+            .filter_map(|e| {
+                let start = self.iter_at_lsp(e.range.start, encoding)?;
+                let end = self.iter_at_lsp(e.range.end, encoding)?;
+                Some((start.offset(), end.offset(), e.new_text.as_str()))
+            })
+            .collect();
+        resolved.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
+        buffer.begin_user_action();
+        for (start, end, text) in resolved {
+            let mut from = buffer.iter_at_offset(start);
+            let mut to = buffer.iter_at_offset(end);
+            buffer.delete(&mut from, &mut to);
+            let mut at = buffer.iter_at_offset(start);
+            buffer.insert(&mut at, text);
+        }
+        buffer.end_user_action();
+    }
+
+    /// Show a language server's diagnostics: a wavy underline under each
+    /// problem, an icon in the gutter, and the message on hover. They replace
+    /// the previous ones, and move with the text until the next arrive.
+    pub fn show_lsp_diagnostics(&self, diagnostics: &[Diagnostic], encoding: Encoding) {
+        let Some(buffer) = self.text_buffer() else { return };
+        self.clear_lsp_diagnostics();
+        let table = buffer.tag_table();
+        let mut kept = Vec::new();
+        for diagnostic in diagnostics {
+            if diagnostic.severity == LspSeverity::Hint {
+                continue;
+            }
+            let (Some(mut start), Some(mut end)) =
+                (self.iter_at_lsp(diagnostic.range.start, encoding), self.iter_at_lsp(diagnostic.range.end, encoding))
+            else {
+                continue;
+            };
+            // Make an empty range visible: one character, or the one before.
+            if start == end {
+                if !end.ends_line() {
+                    end.forward_char();
+                } else if start.starts_line() {
+                    end.forward_to_line_end();
+                } else {
+                    start.backward_char();
+                }
+            }
+            let (tag_name, category) = lsp_style(diagnostic.severity);
+            if let Some(tag) = table.lookup(tag_name) {
+                buffer.apply_tag(&tag, &start, &end);
+            }
+            let mark = sourceview5::Mark::builder().category(category).build();
+            buffer.add_mark(&mark, &start);
+            let end_mark = buffer.create_mark(None, &end, false);
+            kept.push((mark, end_mark, diagnostic.clone()));
+        }
+        *self.imp().lsp_marks.borrow_mut() = kept;
+    }
+
+    pub fn clear_lsp_diagnostics(&self) {
+        let Some(buffer) = self.text_buffer() else { return };
+        for (mark, end, _) in self.imp().lsp_marks.borrow_mut().drain(..) {
+            buffer.delete_mark(&mark);
+            buffer.delete_mark(&end);
+        }
+        for name in ["lsp-error", "lsp-warning", "lsp-info"] {
+            if let Some(tag) = buffer.tag_table().lookup(name) {
+                buffer.remove_tag(&tag, &buffer.start_iter(), &buffer.end_iter());
+            }
+        }
+    }
+
+    /// The language server's problems covering `iter`, most severe first.
+    pub fn lsp_diagnostics_at(&self, iter: &gtk4::TextIter) -> Vec<Diagnostic> {
+        let Some(buffer) = self.text_buffer() else { return Vec::new() };
+        let mut found: Vec<Diagnostic> = self
+            .imp()
+            .lsp_marks
+            .borrow()
+            .iter()
+            .filter(|(start, end, _)| {
+                let (start, end) = (buffer.iter_at_mark(start), buffer.iter_at_mark(end));
+                start.offset() <= iter.offset() && iter.offset() <= end.offset()
+            })
+            .map(|(_, _, d)| d.clone())
+            .collect();
+        found.sort_by_key(|d| d.severity);
+        found
+    }
+
+    /// How many errors and warnings the language server reports.
+    pub fn lsp_problem_counts(&self) -> (usize, usize) {
+        let marks = self.imp().lsp_marks.borrow();
+        let count = |s: LspSeverity| marks.iter().filter(|(_, _, d)| d.severity == s).count();
+        (count(LspSeverity::Error), count(LspSeverity::Warning))
+    }
+
+    /// Wavy underlines and gutter icons for language server problems.
+    fn setup_lsp_marks(&self, source_view: &sourceview5::View) {
+        let table = source_view.buffer().tag_table();
+        for (name, rgba, wavy) in [
+            ("lsp-error", (0.88, 0.11, 0.14), true),
+            ("lsp-warning", (0.90, 0.45, 0.0), true),
+            ("lsp-info", (0.21, 0.52, 0.89), false),
+        ] {
+            let tag = gtk4::TextTag::builder()
+                .name(name)
+                .underline(if wavy { pango::Underline::Error } else { pango::Underline::Single })
+                .underline_rgba(&gtk4::gdk::RGBA::new(rgba.0, rgba.1, rgba.2, 1.0))
+                .build();
+            table.add(&tag);
+        }
+        for (severity, icon, priority) in [
+            (LspSeverity::Error, "dialog-error-symbolic", 28),
+            (LspSeverity::Warning, "dialog-warning-symbolic", 18),
+            (LspSeverity::Information, "dialog-information-symbolic", 4),
+        ] {
+            let attributes = sourceview5::MarkAttributes::new();
+            attributes.set_icon_name(icon);
+            let editor = self.downgrade();
+            attributes.connect_query_tooltip_text(move |_, mark| {
+                editor
+                    .upgrade()
+                    .and_then(|e| {
+                        e.imp().lsp_marks.borrow().iter().find(|(m, _, _)| m == mark).map(|(_, _, d)| d.describe())
+                    })
+                    .unwrap_or_default()
+            });
+            source_view.set_mark_attributes(lsp_style(severity).1, &attributes, priority);
+        }
     }
 
     /// Gutter icons for the problems a build reports, with the message as
@@ -972,6 +1191,11 @@ impl EditorView {
         if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
             source_view.buffer().set_modified(false);
         }
+        // Its language server follows it under its (possibly new) name, and
+        // some servers check a file again only when it is saved.
+        let servers = crate::lsp::manager();
+        servers.attach(self);
+        servers.saved(self);
         Ok(())
     }
 
@@ -2336,6 +2560,13 @@ mod imp {
         /// Marks for the latest build's problems, with their messages.
         pub build_marks: RefCell<Vec<(sourceview5::Mark, String)>>,
         pub build_generation: Cell<u64>,
+        /// Language server problems: gutter mark (at the start), end mark, and
+        /// the problem.
+        pub lsp_marks: RefCell<Vec<(sourceview5::Mark, gtk4::TextMark, crate::lsp::protocol::Diagnostic)>>,
+        /// The URI under which a language server follows this document.
+        pub lsp_uri: RefCell<Option<String>>,
+        /// Why no language server follows it, for the status bar.
+        pub lsp_note: RefCell<Option<String>>,
         pub style_prefs: Cell<StylePrefs>,
         /// How the file was indented when read.
         pub detected_indent: Cell<Option<Indentation>>,
@@ -2377,6 +2608,9 @@ mod imp {
                 bookmarks: RefCell::new(Vec::new()),
                 build_marks: RefCell::new(Vec::new()),
                 build_generation: Cell::new(0),
+                lsp_marks: RefCell::new(Vec::new()),
+                lsp_uri: RefCell::new(None),
+                lsp_note: RefCell::new(None),
                 style_prefs: Cell::new(StylePrefs::default()),
                 detected_indent: Cell::new(None),
                 project: Cell::new(ProjectStyle::default()),
@@ -2400,6 +2634,10 @@ mod imp {
             // Stop offering this document's words once its tab is gone.
             if let Some(view) = self.source_view.borrow().as_ref() {
                 super::shared_words().unregister(&view.buffer());
+            }
+            // And tell its language server it is closed.
+            if let Some(uri) = self.lsp_uri.take() {
+                crate::lsp::manager().close_uri(&uri);
             }
         }
     }

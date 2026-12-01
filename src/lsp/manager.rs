@@ -1,0 +1,402 @@
+//! Connects open documents to language servers: starts the right server for
+//! each document's language and project, keeps the server's copy of the
+//! text up to date, and shows the problems it reports.
+
+use super::client::{Client, State};
+use super::protocol::{self, Diagnostic, Encoding};
+use super::servers::{self, Lookup, Overrides};
+use crate::editor::EditorView;
+use gtk4::prelude::*;
+use serde_json::{json, Value};
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::rc::{Rc, Weak};
+use std::time::Duration;
+
+/// How long after typing stops the server is sent the new text. Requests
+/// such as completion send any pending text first, whatever the timer.
+const CHANGE_DELAY: Duration = Duration::from_millis(250);
+
+/// A document a server is following.
+pub struct Doc {
+    pub uri: String,
+    pub path: PathBuf,
+    pub editor: glib::WeakRef<EditorView>,
+    pub client: Rc<Client>,
+    version: Cell<i32>,
+    dirty: Cell<bool>,
+    timer: RefCell<Option<glib::SourceId>>,
+    handler: RefCell<Option<(gtk4::TextBuffer, glib::SignalHandlerId)>>,
+}
+
+impl Doc {
+    pub fn encoding(&self) -> Encoding {
+        self.client.capabilities().encoding
+    }
+
+    /// `{ "textDocument": { "uri": ... } }`, the start of most requests.
+    pub fn identifier(&self) -> Value {
+        json!({ "uri": self.uri })
+    }
+}
+
+pub struct Manager {
+    clients: RefCell<Vec<Rc<Client>>>,
+    docs: RefCell<HashMap<String, Rc<Doc>>>,
+    /// Problems reported for files that are not open, shown if they open.
+    unopened: RefCell<HashMap<PathBuf, Vec<Diagnostic>>>,
+    overrides: RefCell<Overrides>,
+    enabled: Cell<bool>,
+    listeners: RefCell<Vec<Box<dyn Fn()>>>,
+    search_path: RefCell<Vec<PathBuf>>,
+    /// Tests chose where servers are found; keep to that on restart.
+    fixed_search_path: Cell<bool>,
+}
+
+thread_local! {
+    static MANAGER: Rc<Manager> = Rc::new(Manager::new());
+}
+
+/// The language servers of this process.
+pub fn manager() -> Rc<Manager> {
+    MANAGER.with(Rc::clone)
+}
+
+/// `language_servers.toml` in the configuration folder.
+pub fn config_path() -> PathBuf {
+    crate::config::Settings::config_dir().join("language_servers.toml")
+}
+
+impl Manager {
+    fn new() -> Self {
+        Manager {
+            clients: RefCell::new(Vec::new()),
+            docs: RefCell::new(HashMap::new()),
+            unopened: RefCell::new(HashMap::new()),
+            overrides: RefCell::new(servers::load_overrides(&config_path())),
+            enabled: Cell::new(true),
+            listeners: RefCell::new(Vec::new()),
+            search_path: RefCell::new(servers::search_path()),
+            fixed_search_path: Cell::new(false),
+        }
+    }
+
+    /// Look for servers only in `dirs`, ignoring the user's
+    /// `language_servers.toml` (for tests).
+    #[cfg(test)]
+    pub(crate) fn use_servers_in(&self, dirs: Vec<PathBuf>) {
+        self.search_path.replace(dirs);
+        self.overrides.replace(Overrides::default());
+        self.fixed_search_path.set(true);
+    }
+
+    /// Be told when a server's state, progress, or problems change.
+    pub fn connect_changed<F: Fn() + 'static>(&self, f: F) {
+        self.listeners.borrow_mut().push(Box::new(f));
+    }
+
+    fn changed(&self) {
+        // Listeners may attach documents, so do not hold the borrow.
+        let listeners = self.listeners.take();
+        for listener in &listeners {
+            listener();
+        }
+        let mut current = self.listeners.borrow_mut();
+        let added = std::mem::take(&mut *current);
+        *current = listeners;
+        current.extend(added);
+    }
+
+    pub fn enabled(&self) -> bool {
+        self.enabled.get()
+    }
+
+    /// Turn language servers on or off. Off closes every document and stops
+    /// every server.
+    pub fn set_enabled(&self, enabled: bool) {
+        if self.enabled.replace(enabled) == enabled {
+            return;
+        }
+        if !enabled {
+            let editors: Vec<EditorView> = self.docs.borrow().values().filter_map(|d| d.editor.upgrade()).collect();
+            for editor in editors {
+                self.detach(&editor);
+            }
+            self.stop_all();
+        }
+        self.changed();
+    }
+
+    /// Have `editor`'s document followed by its language's server, if there
+    /// is one. Safe to call repeatedly: it notices a new file name or
+    /// language, and otherwise does nothing.
+    pub fn attach(&self, editor: &EditorView) {
+        let target = if self.enabled.get() { editor.file_path().zip(editor.language_id()) } else { None };
+        let uri = target.as_ref().map(|(path, _)| protocol::path_to_uri(path));
+        if uri.is_some() && editor.lsp_uri() == uri && self.docs.borrow().contains_key(uri.as_ref().unwrap()) {
+            return;
+        }
+        self.detach(editor);
+        let (Some((path, language)), Some(uri)) = (target, uri) else {
+            editor.set_lsp_note(None);
+            self.changed();
+            return;
+        };
+
+        let lookup = servers::find(&language, &self.overrides.borrow(), &self.search_path.borrow());
+        let server = match lookup {
+            Lookup::Found(server) => server,
+            Lookup::NotInstalled(names) => {
+                editor.set_lsp_note(Some(format!("No language server (install {})", names.join(" or "))));
+                self.changed();
+                return;
+            }
+            Lookup::Disabled | Lookup::Unknown => {
+                editor.set_lsp_note(None);
+                self.changed();
+                return;
+            }
+        };
+        let root = servers::project_root(&path, &server.root_markers);
+        let client = match self.client_for(&server, &root) {
+            Ok(client) => client,
+            Err(e) => {
+                editor.set_lsp_note(Some(format!("{} could not start: {}", server.name, e)));
+                self.changed();
+                return;
+            }
+        };
+
+        client.notify(
+            "textDocument/didOpen",
+            json!({ "textDocument": {
+                "uri": uri, "languageId": server.language_id, "version": 1, "text": editor.text(),
+            } }),
+        );
+        let doc = Rc::new(Doc {
+            uri: uri.clone(),
+            path: path.clone(),
+            editor: editor.downgrade(),
+            client,
+            version: Cell::new(1),
+            dirty: Cell::new(false),
+            timer: RefCell::new(None),
+            handler: RefCell::new(None),
+        });
+        if let Some(buffer) = editor.text_buffer() {
+            let weak = Rc::downgrade(&doc);
+            let handler = buffer.connect_changed(move |_| {
+                if let Some(doc) = weak.upgrade() {
+                    doc.dirty.set(true);
+                    schedule_flush(&doc);
+                }
+            });
+            doc.handler.replace(Some((buffer, handler)));
+        }
+        self.docs.borrow_mut().insert(uri.clone(), doc.clone());
+        editor.set_lsp_uri(Some(uri));
+        editor.set_lsp_note(None);
+        if let Some(diagnostics) = self.unopened.borrow_mut().remove(&path) {
+            editor.show_lsp_diagnostics(&diagnostics, doc.encoding());
+        }
+        self.changed();
+    }
+
+    /// Stop following `editor`'s document (its tab closed, or it changed
+    /// file).
+    pub fn detach(&self, editor: &EditorView) {
+        if let Some(uri) = editor.lsp_uri() {
+            editor.set_lsp_uri(None);
+            editor.clear_lsp_diagnostics();
+            self.close_uri(&uri);
+        }
+    }
+
+    /// Tell the server a document is closed. For editors being destroyed,
+    /// which can no longer be asked for their URI.
+    pub fn close_uri(&self, uri: &str) {
+        let Some(doc) = self.docs.borrow_mut().remove(uri) else { return };
+        if let Some(timer) = doc.timer.take() {
+            timer.remove();
+        }
+        if let Some((buffer, handler)) = doc.handler.take() {
+            buffer.disconnect(handler);
+        }
+        doc.client.notify("textDocument/didClose", json!({ "textDocument": doc.identifier() }));
+    }
+
+    /// The followed document shown in `editor`, with the server's copy of
+    /// the text brought up to date, ready for a request.
+    pub fn document(&self, editor: &EditorView) -> Option<Rc<Doc>> {
+        let uri = editor.lsp_uri()?;
+        let doc = self.docs.borrow().get(&uri).cloned()?;
+        flush(&doc);
+        Some(doc)
+    }
+
+    /// `editor` was saved: some servers re-check a file only then.
+    pub fn saved(&self, editor: &EditorView) {
+        if let Some(doc) = self.document(editor) {
+            if doc.client.capabilities().save {
+                doc.client.notify("textDocument/didSave", json!({ "textDocument": doc.identifier() }));
+            }
+        }
+    }
+
+    /// A line for the status bar about `editor`'s language server.
+    pub fn status(&self, editor: &EditorView) -> Option<String> {
+        let doc = editor.lsp_uri().and_then(|uri| self.docs.borrow().get(&uri).cloned());
+        let Some(doc) = doc else { return editor.lsp_note() };
+        let name = &doc.client.server.name;
+        Some(match doc.client.state() {
+            State::Starting => format!("{}: starting\u{2026}", name),
+            State::Stopped => format!("{} stopped", name),
+            State::Ready => match doc.client.progress() {
+                Some(progress) => format!("{}: {}", name, progress),
+                None => match editor.lsp_problem_counts() {
+                    (0, 0) => name.clone(),
+                    (errors, warnings) => format!("{}: {}", name, problem_tally(errors, warnings)),
+                },
+            },
+        })
+    }
+
+    /// Restart the server following `editor`'s document, and re-read
+    /// `language_servers.toml`.
+    pub fn restart(&self, editor: &EditorView) {
+        if !self.fixed_search_path.get() {
+            self.overrides.replace(servers::load_overrides(&config_path()));
+            self.search_path.replace(servers::search_path());
+        }
+        let client = editor.lsp_uri().and_then(|uri| self.docs.borrow().get(&uri).map(|d| d.client.clone()));
+        let editors: Vec<EditorView> = match &client {
+            Some(client) => self
+                .docs
+                .borrow()
+                .values()
+                .filter(|d| Rc::ptr_eq(&d.client, client))
+                .filter_map(|d| d.editor.upgrade())
+                .collect(),
+            None => vec![editor.clone()],
+        };
+        for e in &editors {
+            self.detach(e);
+        }
+        if let Some(client) = client {
+            client.stop();
+            self.clients.borrow_mut().retain(|c| !Rc::ptr_eq(c, &client));
+        }
+        for e in &editors {
+            self.attach(e);
+        }
+    }
+
+    /// Shut every server down, for when the application quits.
+    pub fn stop_all(&self) {
+        let clients: Vec<Rc<Client>> = self.clients.borrow_mut().drain(..).collect();
+        for client in &clients {
+            client.stop();
+        }
+    }
+
+    fn client_for(&self, server: &servers::Server, root: &Path) -> std::io::Result<Rc<Client>> {
+        let existing = self
+            .clients
+            .borrow()
+            .iter()
+            .find(|c| c.server.command == server.command && c.root == root && c.state() != State::Stopped)
+            .cloned();
+        if let Some(client) = existing {
+            return Ok(client);
+        }
+        let client = Client::start(server.clone(), root)?;
+        let manager: Weak<Manager> = MANAGER.with(Rc::downgrade);
+        let weak = manager.clone();
+        client.connect_notification(move |client, method, params| {
+            if let Some(manager) = weak.upgrade() {
+                manager.notification(client, method, params);
+            }
+        });
+        client.connect_state_changed(move |_| {
+            if let Some(manager) = manager.upgrade() {
+                manager.changed();
+            }
+        });
+        self.clients.borrow_mut().retain(|c| c.state() != State::Stopped);
+        self.clients.borrow_mut().push(client.clone());
+        Ok(client)
+    }
+
+    fn notification(&self, client: &Client, method: &str, params: &Value) {
+        if method != "textDocument/publishDiagnostics" {
+            return;
+        }
+        let Some((path, diagnostics)) = protocol::parse_diagnostics(params) else { return };
+        // Servers may name a file differently (resolving links, say), so
+        // match by the file itself.
+        let doc = self.docs.borrow().values().find(|d| same_file(&d.path, &path)).cloned();
+        match doc.and_then(|d| d.editor.upgrade().map(|e| (d, e))) {
+            Some((_, editor)) => editor.show_lsp_diagnostics(&diagnostics, client.capabilities().encoding),
+            None => {
+                let mut unopened = self.unopened.borrow_mut();
+                if diagnostics.is_empty() {
+                    unopened.remove(&path);
+                } else {
+                    unopened.insert(path, diagnostics);
+                }
+            }
+        }
+        self.changed();
+    }
+}
+
+fn schedule_flush(doc: &Rc<Doc>) {
+    if let Some(timer) = doc.timer.take() {
+        timer.remove();
+    }
+    let weak = Rc::downgrade(doc);
+    let timer = glib::timeout_add_local_once(CHANGE_DELAY, move || {
+        if let Some(doc) = weak.upgrade() {
+            doc.timer.replace(None);
+            flush(&doc);
+        }
+    });
+    doc.timer.replace(Some(timer));
+}
+
+/// Send the server the document's current text, if it changed.
+fn flush(doc: &Doc) {
+    if !doc.dirty.replace(false) {
+        return;
+    }
+    if let Some(timer) = doc.timer.take() {
+        timer.remove();
+    }
+    let Some(editor) = doc.editor.upgrade() else { return };
+    let version = doc.version.get() + 1;
+    doc.version.set(version);
+    doc.client.notify(
+        "textDocument/didChange",
+        json!({
+            "textDocument": { "uri": doc.uri, "version": version },
+            // The whole text: allowed whichever way the server syncs.
+            "contentChanges": [{ "text": editor.text() }],
+        }),
+    );
+}
+
+fn same_file(a: &Path, b: &Path) -> bool {
+    a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(x), Ok(y)) if x == y)
+}
+
+/// "2 errors, 1 warning".
+pub fn problem_tally(errors: usize, warnings: usize) -> String {
+    let plural = |n: usize, word: &str| format!("{} {}{}", n, word, if n == 1 { "" } else { "s" });
+    match (errors, warnings) {
+        (0, 0) => "no problems".to_string(),
+        (e, 0) => plural(e, "error"),
+        (0, w) => plural(w, "warning"),
+        (e, w) => format!("{}, {}", plural(e, "error"), plural(w, "warning")),
+    }
+}

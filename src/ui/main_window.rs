@@ -145,6 +145,16 @@ impl MainWindow {
 
         self.connect_sidebar_signals();
 
+        // Keep the status bar's language server note current.
+        let window = self.downgrade();
+        crate::lsp::manager().connect_changed(move || {
+            let Some(window) = window.upgrade() else { return };
+            let status_bar = window.imp().status_bar.borrow().clone();
+            if let (Some(editor), Some(status_bar)) = (window.imp().followed_editor.upgrade(), status_bar) {
+                status_bar.update_server(crate::lsp::manager().status(&editor).as_deref());
+            }
+        });
+
         if let Some(tab_view) = self.imp().tab_view.borrow().as_ref() {
             // Untitled documents are saved, by default, into the project folder.
             let window = self.downgrade();
@@ -163,6 +173,8 @@ impl MainWindow {
     /// now in front, and keep them up to date as it changes.
     fn follow_editor(&self, editor: &EditorView) {
         self.imp().followed_editor.set(Some(editor));
+        // Its language server starts following it, if it has one.
+        crate::lsp::manager().attach(editor);
 
         // A document opened since the last build gets that build's marks.
         if editor.build_generation() != self.imp().build_generation.get() {
@@ -3005,6 +3017,14 @@ impl MainWindow {
         }
         // Reconfigure auto-save timer when settings change
         self.setup_auto_save();
+        let servers = crate::lsp::manager();
+        servers.set_enabled(settings.language_servers);
+        if settings.language_servers {
+            let editors = self.imp().tab_view.borrow().as_ref().map(|t| t.open_files()).unwrap_or_default();
+            for (_, editor) in editors {
+                servers.attach(&editor);
+            }
+        }
         // Keep View > Vi Mode ticked to match, whichever way it was changed,
         // and let Vim have its Ctrl keys while it is on.
         if let Some(action) = self.lookup_action("vim-mode").and_downcast::<gio::SimpleAction>() {

@@ -44,6 +44,8 @@ pub struct Settings {
     pub detect_indentation: bool,
     /// Apply settings from `.editorconfig` files.
     pub use_editorconfig: bool,
+    /// Use language servers for completion, problems, and navigation.
+    pub language_servers: bool,
 }
 
 impl Default for Settings {
@@ -79,6 +81,7 @@ impl Default for Settings {
             vim_mode: false,
             detect_indentation: true,
             use_editorconfig: true,
+            language_servers: true,
         }
     }
 }

@@ -581,6 +581,8 @@ impl TabView {
 
         if let Some(editor) = page.downcast_ref::<EditorView>() {
             self.imp().editors.borrow_mut().retain(|e| e != editor);
+            // Tell its language server the document is closed.
+            crate::lsp::manager().detach(editor);
         }
     }
 

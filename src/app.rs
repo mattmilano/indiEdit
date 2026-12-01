@@ -335,9 +335,17 @@ mod imp {
             }
         }
 
+        fn shutdown(&self) {
+            // Language servers would notice their input closing and exit,
+            // but asking is tidier, and stops their helper processes too.
+            crate::lsp::manager().stop_all();
+            self.parent_shutdown();
+        }
+
         fn startup(&self) {
             self.parent_startup();
             let settings = Settings::load();
+            crate::lsp::manager().set_enabled(settings.language_servers);
             self.obj().set_vim_keys(settings.vim_mode);
             *self.settings.borrow_mut() = settings;
         }

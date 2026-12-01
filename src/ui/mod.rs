@@ -10,6 +10,8 @@ mod statusbar;
 pub(crate) mod test_support;
 #[cfg(test)]
 mod widget_tests;
+#[cfg(test)]
+mod lsp_tests;
 
 pub use main_window::MainWindow;
 pub use sidebar::Sidebar;

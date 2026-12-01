@@ -1,6 +1,7 @@
 mod app;
 mod config;
 mod editor;
+mod lsp;
 mod ui;
 mod utils;
 

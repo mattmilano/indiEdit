@@ -1,0 +1,256 @@
+#!/usr/bin/env python3
+"""A small language server for indiEdit's tests.
+
+It logs every message it receives to log.jsonl beside itself, so a test can
+check what the editor sent, and it answers with predictable results:
+
+* problems: each "bad" in a document is an error and each "meh" a warning,
+  with positions in UTF-16 code units, as the protocol has by default;
+* completion: "alpha" (a function, as a snippet) and "beta" (a variable);
+* hover: the word under the cursor, in Markdown;
+* definition: the line "def WORD" in the same document, or in a file named
+  in a "see FILE" line;
+* references and rename: every whole-word occurrence in the documents it has
+  open, plus in "other.c" beside them on disk;
+* formatting: removes trailing spaces.
+
+Notifications under "fake/" let a test make it misbehave or report progress.
+"""
+
+import json
+import os
+import re
+import sys
+import urllib.parse
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+LOG = open(os.path.join(HERE, "log.jsonl"), "a", buffering=1)
+docs = {}
+
+
+def send(message):
+    message["jsonrpc"] = "2.0"
+    body = json.dumps(message).encode("utf-8")
+    sys.stdout.buffer.write(b"Content-Length: %d\r\n\r\n" % len(body) + body)
+    sys.stdout.buffer.flush()
+
+
+def receive():
+    length = None
+    while True:
+        line = sys.stdin.buffer.readline()
+        if not line:
+            return None
+        line = line.strip()
+        if not line:
+            break
+        name, _, value = line.partition(b":")
+        if name.lower() == b"content-length":
+            length = int(value)
+    return json.loads(sys.stdin.buffer.read(length))
+
+
+def utf16(text):
+    return len(text.encode("utf-16-le")) // 2
+
+
+def from_utf16(line, units):
+    """The character index `units` UTF-16 code units into `line`."""
+    count = 0
+    for i, ch in enumerate(line):
+        if count >= units:
+            return i
+        count += 2 if ord(ch) > 0xFFFF else 1
+    return len(line)
+
+
+def path_of(uri):
+    return urllib.parse.unquote(urllib.parse.urlparse(uri).path)
+
+
+def uri_of(path):
+    return "file://" + urllib.parse.quote(path)
+
+
+def text_of(uri):
+    if uri in docs:
+        return docs[uri]
+    try:
+        with open(path_of(uri), encoding="utf-8") as f:
+            return f.read()
+    except OSError:
+        return ""
+
+
+def span(line_no, line, start, end):
+    return {
+        "start": {"line": line_no, "character": utf16(line[:start])},
+        "end": {"line": line_no, "character": utf16(line[:end])},
+    }
+
+
+def word_at(uri, position):
+    lines = text_of(uri).split("\n")
+    if position["line"] >= len(lines):
+        return None
+    line = lines[position["line"]]
+    at = from_utf16(line, position["character"])
+    for m in re.finditer(r"\w+", line):
+        if m.start() <= at <= m.end():
+            return m.group()
+    return None
+
+
+def occurrences(uri, word):
+    found = []
+    for n, line in enumerate(text_of(uri).split("\n")):
+        for m in re.finditer(r"\b%s\b" % re.escape(word), line):
+            found.append(span(n, line, m.start(), m.end()))
+    return found
+
+
+def searched(uri):
+    """The documents a search from `uri` covers: those open, and other.c."""
+    uris = list(docs)
+    other = uri_of(os.path.join(os.path.dirname(path_of(uri)), "other.c"))
+    if other not in uris and os.path.exists(path_of(other)):
+        uris.append(other)
+    return uris
+
+
+def publish(uri, version=None):
+    problems = []
+    for n, line in enumerate(text_of(uri).split("\n")):
+        for word, severity in (("bad", 1), ("meh", 2)):
+            for m in re.finditer(word, line):
+                problems.append({
+                    "range": span(n, line, m.start(), m.end()),
+                    "severity": severity,
+                    "source": "fake",
+                    "message": "%s is %s" % (word, "an error" if severity == 1 else "a warning"),
+                })
+    params = {"uri": uri, "diagnostics": problems}
+    if version is not None:
+        params["version"] = version
+    send({"method": "textDocument/publishDiagnostics", "params": params})
+
+
+def answer(method, params):
+    if method == "initialize":
+        return {
+            "capabilities": {
+                "positionEncoding": "utf-16",
+                "textDocumentSync": {"openClose": True, "change": 1, "save": {}},
+                "completionProvider": {"triggerCharacters": ["."], "resolveProvider": False},
+                "hoverProvider": True,
+                "definitionProvider": True,
+                "referencesProvider": True,
+                "renameProvider": True,
+                "documentFormattingProvider": True,
+            },
+            "serverInfo": {"name": "fake"},
+        }
+    if method == "shutdown":
+        return None
+    if method == "textDocument/completion":
+        return {"isIncomplete": False, "items": [
+            {"label": "alpha", "kind": 3, "detail": "alpha(x)", "insertTextFormat": 2,
+             "insertText": "alpha(${1:x})$0", "documentation": {"kind": "markdown", "value": "Does **alpha**."}},
+            {"label": "beta", "kind": 6, "detail": "int"},
+        ]}
+    if method == "textDocument/hover":
+        word = word_at(params["textDocument"]["uri"], params["position"])
+        if not word:
+            return None
+        return {"contents": {"kind": "markdown", "value": "**%s** is a word" % word}}
+    if method == "textDocument/definition":
+        uri = params["textDocument"]["uri"]
+        word = word_at(uri, params["position"])
+        if not word:
+            return None
+        places = [uri]
+        for line in text_of(uri).split("\n"):
+            if line.startswith("see "):
+                places.append(uri_of(os.path.join(os.path.dirname(path_of(uri)), line[4:].strip())))
+        for place in places:
+            for n, line in enumerate(text_of(place).split("\n")):
+                if line.startswith("def " + word):
+                    return [{"uri": place, "range": span(n, line, 4, 4 + len(word))}]
+        return []
+    if method == "textDocument/references":
+        uri = params["textDocument"]["uri"]
+        word = word_at(uri, params["position"])
+        return [{"uri": u, "range": r} for u in searched(uri) for r in occurrences(u, word)] if word else []
+    if method == "textDocument/rename":
+        uri = params["textDocument"]["uri"]
+        word = word_at(uri, params["position"])
+        if not word:
+            raise ValueError("There is nothing to rename here")
+        changes = {}
+        for u in searched(uri):
+            edits = [{"range": r, "newText": params["newName"]} for r in occurrences(u, word)]
+            if edits:
+                changes[u] = edits
+        return {"changes": changes}
+    if method == "textDocument/formatting":
+        edits = []
+        for n, line in enumerate(text_of(params["textDocument"]["uri"]).split("\n")):
+            stripped = line.rstrip(" ")
+            if stripped != line:
+                edits.append({"range": span(n, line, len(stripped), len(line)), "newText": ""})
+        return edits
+    if method == "fake/never":
+        return Ellipsis
+    raise NotImplementedError(method)
+
+
+def main():
+    asked = 0
+    while True:
+        message = receive()
+        if message is None:
+            return
+        LOG.write(json.dumps(message) + "\n")
+        method = message.get("method")
+        params = message.get("params") or {}
+        if method is None:
+            continue  # an answer to one of our requests; the log has it
+        if "id" in message:
+            try:
+                result = answer(method, params)
+            except NotImplementedError:
+                send({"id": message["id"], "error": {"code": -32601, "message": "unknown method " + method}})
+                continue
+            except ValueError as e:
+                send({"id": message["id"], "error": {"code": -32803, "message": str(e)}})
+                continue
+            if result is not Ellipsis:
+                send({"id": message["id"], "result": result})
+            continue
+        if method == "initialized":
+            # Ask the editor something, as servers do, to see it answer.
+            asked += 1
+            send({"id": "ask-%d" % asked, "method": "workspace/configuration",
+                  "params": {"items": [{"section": "fake"}, {"section": "other"}]}})
+        elif method == "textDocument/didOpen":
+            doc = params["textDocument"]
+            docs[doc["uri"]] = doc["text"]
+            publish(doc["uri"], doc["version"])
+        elif method == "textDocument/didChange":
+            doc = params["textDocument"]
+            docs[doc["uri"]] = params["contentChanges"][-1]["text"]
+            publish(doc["uri"], doc["version"])
+        elif method == "textDocument/didClose":
+            docs.pop(params["textDocument"]["uri"], None)
+        elif method == "exit":
+            return
+        elif method == "fake/progress":
+            send({"method": "$/progress", "params": params})
+        elif method == "fake/publish":
+            publish(params["uri"])
+        elif method == "fake/crash":
+            sys.exit(3)
+
+
+if __name__ == "__main__":
+    main()

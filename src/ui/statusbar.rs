@@ -39,6 +39,14 @@ impl StatusBar {
         spacer.set_hexpand(true);
         self.append(&spacer);
 
+        // The language server and what it reports, when there is one.
+        let server_label = gtk4::Label::new(None);
+        server_label.add_css_class("dim-label");
+        server_label.set_ellipsize(pango::EllipsizeMode::End);
+        server_label.set_max_width_chars(48);
+        self.append(&server_label);
+        self.imp().server_label.replace(Some(server_label));
+
         let language_label = gtk4::Label::new(Some("Plain Text"));
         language_label.add_css_class("dim-label");
         self.append(&language_label);
@@ -118,6 +126,21 @@ impl StatusBar {
         }
     }
 
+    /// Show `text` about the document's language server, or nothing.
+    pub fn update_server(&self, text: Option<&str>) {
+        if let Some(label) = self.imp().server_label.borrow().as_ref() {
+            label.set_text(text.unwrap_or(""));
+            label.set_tooltip_text(text);
+            label.set_visible(text.is_some());
+        }
+    }
+
+    /// The language server text shown, for tests.
+    #[cfg(test)]
+    pub(crate) fn server_text(&self) -> String {
+        self.imp().server_label.borrow().as_ref().map(|l| l.text().to_string()).unwrap_or_default()
+    }
+
     pub fn update_from_editor(&self, editor: &EditorView) {
         let (line, col) = editor.cursor_position();
         self.update_position(line, col);
@@ -133,6 +156,8 @@ impl StatusBar {
 
         let (use_tabs, columns) = editor.indentation();
         self.update_indent(!use_tabs, columns);
+
+        self.update_server(crate::lsp::manager().status(editor).as_deref());
     }
 
     /// The indentation shown, for tests.
@@ -170,6 +195,7 @@ mod imp {
         pub encoding_label: RefCell<Option<gtk4::Label>>,
         pub line_ending_label: RefCell<Option<gtk4::Label>>,
         pub indent_label: RefCell<Option<gtk4::Label>>,
+        pub server_label: RefCell<Option<gtk4::Label>>,
     }
 
     #[glib::object_subclass]

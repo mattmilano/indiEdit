@@ -20,7 +20,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 /// Run the main loop for a while so windows get laid out and list items bound.
-fn pump(ms: u64) {
+pub(super) fn pump(ms: u64) {
     let context = glib::MainContext::default();
     let deadline = Instant::now() + Duration::from_millis(ms);
     while Instant::now() < deadline {
@@ -30,7 +30,7 @@ fn pump(ms: u64) {
 }
 
 /// Run the main loop until `done` holds, or give up after `timeout_ms`.
-fn pump_until(done: impl Fn() -> bool, timeout_ms: u64) -> bool {
+pub(super) fn pump_until(done: impl Fn() -> bool, timeout_ms: u64) -> bool {
     let context = glib::MainContext::default();
     let deadline = Instant::now() + Duration::from_millis(timeout_ms);
     while Instant::now() < deadline {
@@ -82,6 +82,8 @@ fn widgets() {
         eprintln!("skipping widget tests: no display (run under xvfb-run to exercise them)");
         return;
     }
+    // Real language servers stay out of these tests.
+    crate::lsp::manager().use_servers_in(Vec::new());
 
     check_sidebar();
     check_results_table();
@@ -99,6 +101,7 @@ fn widgets() {
     check_run_tab();
     check_build_marks();
     check_replace_in_files();
+    super::lsp_tests::check_language_server_sync();
 }
 
 /// Replace All changes closed files on disk (keeping their line endings),
