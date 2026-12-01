@@ -239,33 +239,78 @@ impl TabView {
     /// `done(true)` once it is saved, or `done(false)` if the user cancelled or
     /// the save failed (failures are reported to the user).
     ///
-    /// If saving would change parts of the file the user never edited (it had
-    /// bytes that could not be read in its encoding), asks first.
+    /// Asks first if saving would overwrite changes another program made to
+    /// the file, or change parts of it the user never edited (bytes that could
+    /// not be read in its encoding).
     pub fn save_interactive<F: FnOnce(bool) + 'static>(&self, editor: &EditorView, done: F) {
+        if self.path_of(editor).is_none() || !editor.changed_on_disk() {
+            self.save_unless_risky(editor, done);
+            return;
+        }
+        let tab_view = self.clone();
+        let target = editor.clone();
+        self.ask(
+            format!("\u{201c}{}\u{201d} was changed by another program", self.title_of(editor)),
+            "Saving replaces that program's changes with yours.".to_string(),
+            "Overwrite",
+            move |overwrite| {
+                if overwrite {
+                    target.keep_my_version();
+                    tab_view.save_unless_risky(&target, done);
+                } else {
+                    done(false);
+                }
+            },
+        );
+    }
+
+    fn save_unless_risky<F: FnOnce(bool) + 'static>(&self, editor: &EditorView, done: F) {
         let Some(risk) = editor.save_risk() else {
             self.save_unchecked(editor, done);
             return;
         };
-        let dialog = gtk4::AlertDialog::builder()
-            .modal(true)
-            .message(format!("Save \u{201c}{}\u{201d} anyway?", self.title_of(editor)))
-            .detail(format!(
+        let tab_view = self.clone();
+        let target = editor.clone();
+        self.ask(
+            format!("Save \u{201c}{}\u{201d} anyway?", self.title_of(editor)),
+            format!(
                 "{}\n\nTo read the file differently instead, choose Document \u{25b8} Reopen with Encoding.",
                 risk
-            ))
-            .buttons(["Cancel", "Save Anyway"])
+            ),
+            "Save Anyway",
+            move |save| {
+                if save {
+                    tab_view.save_unchecked(&target, done);
+                } else {
+                    done(false);
+                }
+            },
+        );
+    }
+
+    /// Ask a yes-or-no question whose "yes" is `confirm_label`; Cancel is the
+    /// default, as the "yes" here always risks losing something.
+    fn ask<F: FnOnce(bool) + 'static>(&self, message: String, detail: String, confirm_label: &str, then: F) {
+        let dialog = gtk4::AlertDialog::builder()
+            .modal(true)
+            .message(message)
+            .detail(detail)
+            .buttons(["Cancel", confirm_label])
             .cancel_button(0)
             .default_button(0)
             .build();
-        let tab_view = self.clone();
-        let editor = editor.clone();
         dialog.choose(self.parent_window().as_ref(), gio::Cancellable::NONE, move |result| {
-            if matches!(result, Ok(1)) {
-                tab_view.save_unchecked(&editor, done);
-            } else {
-                done(false);
-            }
+            then(matches!(result, Ok(1)));
         });
+    }
+
+    /// Look for outside changes to every open file (see
+    /// [`EditorView::check_disk`]).
+    pub fn check_disk_changes(&self) {
+        let editors = self.imp().editors.borrow().clone();
+        for editor in editors {
+            editor.check_disk();
+        }
     }
 
     fn save_unchecked<F: FnOnce(bool) + 'static>(&self, editor: &EditorView, done: F) {
@@ -398,6 +443,12 @@ impl TabView {
         for editor in self.unsaved_editors() {
             let Some(path) = self.path_of(&editor) else { continue };
             if editor.save_risk().is_some() {
+                continue;
+            }
+            if editor.changed_on_disk() {
+                // Never overwrite another program's changes unasked; make
+                // sure the user hears about them instead.
+                editor.check_disk();
                 continue;
             }
             match self.save_editor(&editor, &path) {

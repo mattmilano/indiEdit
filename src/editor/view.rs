@@ -5,6 +5,7 @@
 
 use crate::config::Settings;
 use crate::editor::codec::{self, EncodingChoice, FileFormat, Inexact, LineEnding};
+use crate::editor::disk::{self, DiskState};
 use glib::subclass::prelude::ObjectSubclassIsExt;
 use gtk4::prelude::*;
 use gtk4::glib;
@@ -258,6 +259,15 @@ impl EditorView {
                     view.on_cursor_moved();
                 },
             );
+
+            // Counts edits, to tell whether the user has typed since a moment
+            // of interest (see `check_disk`).
+            let view = self.downgrade();
+            source_view.buffer().connect_changed(move |_| {
+                if let Some(view) = view.upgrade() {
+                    view.imp().edits.set(view.imp().edits.get() + 1);
+                }
+            });
         }
     }
 
@@ -277,7 +287,8 @@ impl EditorView {
 
     /// Open `path`, detecting its encoding and line endings.
     pub fn load_file(&self, path: &Path) -> Result<(), Box<dyn std::error::Error>> {
-        let decoded = codec::decode(&std::fs::read(path)?, None)?;
+        let (bytes, disk_state) = disk::read(path)?;
+        let decoded = codec::decode(&bytes, None)?;
         self.replace_text(&decoded.text)?;
 
         if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
@@ -303,7 +314,8 @@ impl EditorView {
             buffer.place_cursor(&buffer.start_iter());
         }
 
-        self.finish_load(path, &decoded);
+        self.imp().forced_encoding.set(None);
+        self.finish_load(path, &decoded, disk_state);
         Ok(())
     }
 
@@ -314,13 +326,59 @@ impl EditorView {
         &self,
         encoding: &'static encoding_rs::Encoding,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let path = self.imp().file_path.borrow().clone().ok_or("This document has not been saved to a file yet.")?;
-        let decoded = codec::decode(&std::fs::read(&path)?, Some(encoding))?;
+        let path = self.saved_path()?;
+        let (bytes, disk_state) = disk::read(&path)?;
+        let decoded = codec::decode(&bytes, Some(encoding))?;
         let line = self.cursor_position().0;
         self.replace_text(&decoded.text)?;
         self.place_cursor_on_line(line);
-        self.finish_load(&path, &decoded);
+        self.imp().forced_encoding.set(Some(encoding));
+        self.finish_load(&path, &decoded, disk_state);
         Ok(())
+    }
+
+    /// Read this document's file again, replacing the text as one step that
+    /// Undo reverses, so unsaved changes it discards can be brought back.
+    /// The cursor stays on the same line.
+    pub fn reload(&self) -> Result<(), Box<dyn std::error::Error>> {
+        let path = self.saved_path()?;
+        let (bytes, disk_state) = disk::read(&path)?;
+        self.reload_from(&path, &bytes, disk_state)
+    }
+
+    fn reload_from(
+        &self,
+        path: &Path,
+        bytes: &[u8],
+        disk_state: DiskState,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // Keep an encoding the user chose; otherwise detect afresh, as the
+        // other program may have written a different one.
+        let decoded = codec::decode(bytes, self.imp().forced_encoding.get())?;
+        let line = self.cursor_position().0;
+        let scroll = self.imp().scrolled_window.borrow().as_ref().map(|s| s.vadjustment().value());
+
+        if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
+            let buffer = source_view.buffer();
+            buffer.begin_user_action();
+            buffer.delete(&mut buffer.start_iter(), &mut buffer.end_iter());
+            buffer.insert(&mut buffer.start_iter(), &decoded.text);
+            buffer.end_user_action();
+        }
+        self.place_cursor_on_line(line);
+        if let (Some(value), Some(scrolled)) = (scroll, self.imp().scrolled_window.borrow().as_ref()) {
+            scrolled.vadjustment().set_value(value);
+        }
+        self.finish_load(path, &decoded, disk_state);
+        Ok(())
+    }
+
+    fn saved_path(&self) -> Result<std::path::PathBuf, String> {
+        self.imp()
+            .file_path
+            .borrow()
+            .clone()
+            .ok_or_else(|| "This document has not been saved to a file yet.".to_string())
     }
 
     /// Put `text` in the buffer, replacing everything, as a step that cannot
@@ -350,7 +408,7 @@ impl EditorView {
 
     /// Record what was just read from `path`, and warn if saving it back
     /// unchanged would not reproduce the file.
-    fn finish_load(&self, path: &Path, decoded: &codec::Decoded) {
+    fn finish_load(&self, path: &Path, decoded: &codec::Decoded, disk_state: DiskState) {
         if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
             // Replacing the text marks the buffer modified, but it now matches
             // what is on disk.
@@ -359,6 +417,9 @@ impl EditorView {
         self.imp().file_path.replace(Some(path.to_path_buf()));
         self.imp().format.set(decoded.format);
         self.imp().inexact.set(decoded.inexact);
+        self.imp().disk_state.set(Some(disk_state));
+        self.imp().deleted_at.set(None);
+        self.watch(path);
 
         let encoding = decoded.format.encoding_label();
         let warning = match decoded.inexact {
@@ -401,11 +462,172 @@ impl EditorView {
         self.imp().file_path.replace(Some(path.to_path_buf()));
         // The file now holds exactly what was saved.
         self.imp().inexact.set(None);
+        self.imp().disk_state.set(Some(DiskState::written(path, &bytes)));
+        self.imp().deleted_at.set(None);
+        self.watch(path);
         self.hide_banner();
         if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
             source_view.buffer().set_modified(false);
         }
         Ok(())
+    }
+
+    /// Whether another program has changed the file since it was opened or
+    /// last saved (or since the user chose to keep their version). Saving now
+    /// would overwrite that program's changes.
+    pub fn changed_on_disk(&self) -> bool {
+        let (Some(path), Some(known)) = (self.imp().file_path.borrow().clone(), self.imp().disk_state.get())
+        else {
+            return false;
+        };
+        matches!(disk::compare(&path, &known), disk::Change::Modified(..))
+    }
+
+    /// Look for changes to the file on disk and respond to them: reload a
+    /// document without unsaved changes; offer a choice for one with them;
+    /// and flag a file that has disappeared. Runs when the file monitor
+    /// reports activity and when the window regains focus.
+    pub fn check_disk(&self) {
+        let (Some(path), Some(known)) = (self.imp().file_path.borrow().clone(), self.imp().disk_state.get())
+        else {
+            return;
+        };
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| path.display().to_string());
+
+        let (bytes, current) = match disk::compare(&path, &known) {
+            disk::Change::Unchanged(current) => {
+                self.imp().disk_state.set(Some(current));
+                if self.imp().deleted_at.get().is_some() {
+                    // The file is back as it was, such as after a checkout of
+                    // another branch and back.
+                    self.recover_from_deletion();
+                }
+                return;
+            }
+            disk::Change::Missing => {
+                if self.imp().deleted_at.get().is_none() {
+                    self.imp().deleted_at.set(Some((self.is_modified(), self.imp().edits.get())));
+                    // Keep the file known as it was, so that when it comes
+                    // back the same, nothing needs saying.
+                    self.mark_modified();
+                    self.show_banner(
+                        &format!(
+                            "\u{201c}{}\u{201d} was deleted or moved by another program. \
+                             Save to keep this document.",
+                            name
+                        ),
+                        vec![dismiss_action()],
+                    );
+                }
+                return;
+            }
+            disk::Change::Modified(bytes, current) => (bytes, current),
+        };
+
+        let untouched_since_deletion = self.recover_from_deletion();
+        if !self.is_modified() || untouched_since_deletion {
+            // Nothing of the user's to lose: show the new version.
+            if let Err(e) = self.reload_from(&path, &bytes, current) {
+                log::warn!("Could not reload {:?}: {}", path, e);
+            }
+            return;
+        }
+
+        self.show_banner(
+            &format!(
+                "\u{201c}{}\u{201d} was changed by another program. Reload to see its version \
+                 (Undo brings yours back), or keep yours and overwrite it when you save.",
+                name
+            ),
+            vec![
+                (
+                    "Reload".to_string(),
+                    Box::new(|editor: &EditorView| {
+                        if let Err(e) = editor.reload() {
+                            log::warn!("Could not reload: {}", e);
+                        }
+                    }),
+                ),
+                (
+                    "Keep Mine".to_string(),
+                    Box::new(|editor: &EditorView| editor.keep_my_version()),
+                ),
+            ],
+        );
+    }
+
+    /// Accept the file as it now is on disk without loading it, so the next
+    /// save overwrites it without asking.
+    pub fn keep_my_version(&self) {
+        if let Some(path) = self.imp().file_path.borrow().clone() {
+            if let Ok((_, state)) = disk::read(&path) {
+                self.imp().disk_state.set(Some(state));
+            }
+        }
+        self.hide_banner();
+    }
+
+    /// After the file reappears, undo what noticing its deletion did. Returns
+    /// whether the document had no unsaved changes when the file disappeared
+    /// and none since, in which case it is safe to treat as unmodified.
+    fn recover_from_deletion(&self) -> bool {
+        let Some((was_modified, edits)) = self.imp().deleted_at.take() else {
+            return false;
+        };
+        self.hide_banner();
+        let untouched = !was_modified && self.imp().edits.get() == edits;
+        if untouched {
+            if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
+                source_view.buffer().set_modified(false);
+            }
+        }
+        untouched
+    }
+
+    /// Watch `path` for changes by other programs. File monitors report in
+    /// bursts while a file is written, so checks wait for a short lull.
+    fn watch(&self, path: &Path) {
+        if self.imp().monitor.borrow().as_ref().map(|(p, _)| p.as_path()) == Some(path) {
+            return;
+        }
+        let monitor = match gio::File::for_path(path)
+            .monitor_file(gio::FileMonitorFlags::NONE, gio::Cancellable::NONE)
+        {
+            Ok(monitor) => monitor,
+            Err(e) => {
+                // The focus check still catches changes, just later.
+                log::warn!("Cannot watch {:?} for changes: {}", path, e);
+                self.imp().monitor.replace(None);
+                return;
+            }
+        };
+        let editor = self.downgrade();
+        monitor.connect_changed(move |_, _, _, _| {
+            if let Some(editor) = editor.upgrade() {
+                editor.schedule_disk_check();
+            }
+        });
+        if let Some((_, old)) = self.imp().monitor.replace(Some((path.to_path_buf(), monitor))) {
+            old.cancel();
+        }
+    }
+
+    fn schedule_disk_check(&self) {
+        const SETTLE: std::time::Duration = std::time::Duration::from_millis(150);
+        if let Some(pending) = self.imp().disk_check.take() {
+            pending.remove();
+        }
+        let editor = self.downgrade();
+        let source = glib::timeout_add_local_once(SETTLE, move || {
+            if let Some(editor) = editor.upgrade() {
+                editor.imp().disk_check.replace(None);
+                editor.check_disk();
+            }
+        });
+        self.imp().disk_check.replace(Some(source));
     }
 
     /// How the document will be written: encoding, byte order mark, and line
@@ -1413,6 +1635,18 @@ mod imp {
         pub inexact: Cell<Option<Inexact>>,
         pub banner: RefCell<Option<Banner>>,
         pub format_callback: RefCell<Option<Box<dyn Fn()>>>,
+        /// An encoding the user picked with Reopen with Encoding, kept when
+        /// the file is reloaded.
+        pub forced_encoding: Cell<Option<&'static encoding_rs::Encoding>>,
+        /// The file as last read or written, to recognise outside changes.
+        pub disk_state: Cell<Option<DiskState>>,
+        /// Set while the file is missing from disk: whether the document had
+        /// unsaved changes then, and the edit count at the time.
+        pub deleted_at: Cell<Option<(bool, u64)>>,
+        /// Number of edits ever made to the buffer.
+        pub edits: Cell<u64>,
+        pub monitor: RefCell<Option<(PathBuf, gio::FileMonitor)>>,
+        pub disk_check: RefCell<Option<glib::SourceId>>,
         pub language_name: RefCell<String>,
         pub css_provider: RefCell<Option<gtk4::CssProvider>>,
         pub search_context: RefCell<Option<sourceview5::SearchContext>>,
@@ -1432,6 +1666,12 @@ mod imp {
                 inexact: Cell::new(None),
                 banner: RefCell::new(None),
                 format_callback: RefCell::new(None),
+                forced_encoding: Cell::new(None),
+                disk_state: Cell::new(None),
+                deleted_at: Cell::new(None),
+                edits: Cell::new(0),
+                monitor: RefCell::new(None),
+                disk_check: RefCell::new(None),
                 language_name: RefCell::new("Plain Text".to_string()),
                 css_provider: RefCell::new(None),
                 search_context: RefCell::new(None),

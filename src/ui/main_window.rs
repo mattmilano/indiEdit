@@ -192,7 +192,14 @@ impl MainWindow {
     /// Read the current document again as `id` (an encoding from the Document
     /// menu), after confirming if that would discard unsaved changes.
     fn reopen_with_encoding(&self, id: &str) {
-        let Some(choice) = codec::encoding_choice(id) else { return };
+        if let Some(choice) = codec::encoding_choice(id) {
+            self.reload_current(Some(choice.encoding));
+        }
+    }
+
+    /// Read the current document from disk again, as `encoding` if given,
+    /// after confirming if that would discard unsaved changes.
+    fn reload_current(&self, encoding: Option<&'static encoding_rs::Encoding>) {
         let Some(editor) = self.current_editor() else { return };
         let tab_view = self.imp().tab_view.borrow().clone();
         if tab_view.as_ref().and_then(|t| t.path_of(&editor)).is_none() {
@@ -205,9 +212,15 @@ impl MainWindow {
 
         let window = self.clone();
         let target = editor.clone();
-        let reopen = move || match target.reload_with_encoding(choice.encoding) {
-            Ok(()) => window.show_document_state(&target),
-            Err(e) => window.show_message("Could Not Reopen", &e.to_string()),
+        let reopen = move || {
+            let result = match encoding {
+                Some(encoding) => target.reload_with_encoding(encoding),
+                None => target.reload(),
+            };
+            match result {
+                Ok(()) => window.show_document_state(&target),
+                Err(e) => window.show_message("Could Not Reopen", &e.to_string()),
+            }
         };
         if !editor.is_modified() {
             reopen();
@@ -489,6 +502,10 @@ impl MainWindow {
         }
         document_menu.append_submenu(Some("Encoding"), &encoding_menu);
         document_menu.append_submenu(Some("Reopen with Encoding"), &reopen_menu);
+
+        let reload_section = gio::Menu::new();
+        reload_section.append(Some("Reload from Disk"), Some("win.reload-file"));
+        document_menu.append_section(None, &reload_section);
 
         menu.append_submenu(Some("Document"), &document_menu);
 
@@ -1005,7 +1022,22 @@ impl MainWindow {
             })
             .build();
 
-        self.add_action_entries([line_ending, encoding, reopen]);
+        let reload = gio::ActionEntry::builder("reload-file")
+            .activate(|win: &Self, _, _| win.reload_current(None))
+            .build();
+
+        self.add_action_entries([line_ending, encoding, reopen, reload]);
+
+        // Changes made while the user was in another program are picked up as
+        // soon as they come back, even where file monitoring is unavailable
+        // (some network file systems).
+        self.connect_is_active_notify(|win| {
+            if win.is_active() {
+                if let Some(tab_view) = win.imp().tab_view.borrow().as_ref() {
+                    tab_view.check_disk_changes();
+                }
+            }
+        });
     }
 
     fn editor_action<F: Fn(&EditorView)>(&self, f: F) {

@@ -89,6 +89,115 @@ fn widgets() {
     check_find_in_files_dialog();
     check_unsaved_changes();
     check_file_formats();
+    check_disk_changes();
+}
+
+/// Press the notice button labelled `label`.
+fn press(editor: &EditorView, label: &str) {
+    let buttons = editor.banner_buttons();
+    let button = buttons
+        .iter()
+        .find(|b| b.label().as_deref() == Some(label))
+        .unwrap_or_else(|| panic!("no {label:?} button in the notice"));
+    button.emit_clicked();
+}
+
+/// Other programs change, delete, and restore an open file. Documents without
+/// unsaved changes follow along; ones with them are never overwritten unasked.
+fn check_disk_changes() {
+    use crate::editor::codec::LineEnding;
+
+    let tree = TempTree::new(&[]);
+    tree.write("watched.txt", "first\n");
+    let path = tree.path().join("watched.txt");
+
+    let tabs = TabView::new(&Settings::default());
+    let window = gtk4::Window::new();
+    window.set_default_size(600, 400);
+    window.set_child(Some(&tabs));
+    window.present();
+    tabs.open_file(&path);
+    let editor = tabs.current_editor().expect("watched.txt open");
+    let wait = |done: &dyn Fn() -> bool, what: &str| assert!(pump_until(done, 3000), "{what}");
+    let notice = || editor.banner_text().unwrap_or_default();
+
+    // Another program rewrites the file: a document without unsaved changes
+    // shows the new version straight away.
+    tree.write("watched.txt", "second version\n");
+    wait(&|| editor.text() == "second version\n", "unmodified document did not reload");
+    assert!(!editor.is_modified());
+    assert_eq!(editor.banner_text(), None);
+
+    // A new timestamp on the same contents (touch) is not a change.
+    type_at_end(&editor, "mine\n");
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() + Duration::from_secs(10))
+        .unwrap();
+    pump(400);
+    assert_eq!(editor.banner_text(), None);
+    assert!(!editor.changed_on_disk());
+
+    // With unsaved changes, the document is left alone and the user is told.
+    tree.write("watched.txt", "third version, theirs\n");
+    wait(&|| notice().contains("changed by another program"), "no notice of the outside change");
+    assert_eq!(editor.text(), "second version\nmine\n");
+    assert!(editor.changed_on_disk());
+    // Auto-save does not overwrite the other program's change.
+    assert_eq!(tabs.auto_save(), 0);
+    assert_eq!(read(&path), "third version, theirs\n");
+
+    // Keep Mine: the next save overwrites without asking.
+    press(&editor, "Keep Mine");
+    assert_eq!(editor.banner_text(), None);
+    assert!(!editor.changed_on_disk());
+    assert_eq!(tabs.auto_save(), 1);
+    assert_eq!(read(&path), "second version\nmine\n");
+    // The editor's own save is not mistaken for an outside change.
+    pump(400);
+    assert_eq!(editor.banner_text(), None);
+    assert!(!editor.is_modified());
+
+    // Reload shows their version, line endings and all; Undo brings ours back.
+    type_at_end(&editor, "more mine\n");
+    tree.write("watched.txt", "fourth, from elsewhere\r\n");
+    wait(&|| notice().contains("changed by another program"), "no notice of the second change");
+    press(&editor, "Reload");
+    assert_eq!(editor.text(), "fourth, from elsewhere\n");
+    assert_eq!(editor.format().line_ending, LineEnding::CrLf);
+    assert!(!editor.is_modified());
+    assert_eq!(editor.banner_text(), None);
+    editor.undo();
+    assert_eq!(editor.text(), "second version\nmine\nmore mine\n");
+    assert!(editor.is_modified());
+    editor.reload().unwrap();
+    assert!(!editor.is_modified());
+
+    // A deleted file leaves the document unsaved, so closing asks about it.
+    // When the file comes back unchanged, all is as before.
+    std::fs::remove_file(&path).unwrap();
+    wait(&|| notice().contains("deleted or moved"), "no notice of the deletion");
+    assert!(editor.is_modified());
+    assert_eq!(tabs.unsaved_editors(), vec![editor.clone()]);
+    std::fs::write(&path, "fourth, from elsewhere\r\n").unwrap();
+    wait(&|| editor.banner_text().is_none(), "notice stayed after the file came back");
+    assert!(!editor.is_modified());
+
+    // Deleted, then back with new contents (a branch switch, say): reloads.
+    std::fs::remove_file(&path).unwrap();
+    wait(&|| notice().contains("deleted or moved"), "no notice of the second deletion");
+    tree.write("watched.txt", "fifth, on another branch\n");
+    wait(&|| editor.text() == "fifth, on another branch\n", "did not reload the recreated file");
+    assert!(!editor.is_modified());
+    assert_eq!(editor.banner_text(), None);
+
+    // A check needs no monitor event, as when the window regains focus.
+    tree.write("watched.txt", "sixth, checked directly\n");
+    editor.check_disk();
+    assert_eq!(editor.text(), "sixth, checked directly\n");
+    window.close();
 }
 
 fn read_bytes(path: &std::path::Path) -> Vec<u8> {
