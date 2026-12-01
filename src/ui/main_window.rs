@@ -1,5 +1,6 @@
 use crate::app::IndiEditApp;
-use crate::config::{BuildCommands, RecentFiles, Session, Settings};
+use crate::config::project::{self, RecentProjects};
+use crate::config::{BuildCommands, Project, RecentFiles, Session, Settings};
 use crate::editor::build::{self, Commands};
 use crate::editor::codec::{self, LineEnding};
 use crate::editor::vim::VimCommand;
@@ -357,8 +358,14 @@ impl MainWindow {
     /// The project the current document belongs to (see
     /// [`build::project_root`]), the document, and the project's commands:
     /// the user's own if set, otherwise indiEdit's suggestions.
-    fn build_context(&self) -> (PathBuf, Option<PathBuf>, Commands) {
+    pub(crate) fn build_context(&self) -> (PathBuf, Option<PathBuf>, Commands) {
         let document = self.current_file_path();
+        // The open project's commands, run in its folder, for its documents.
+        if let Some(project) = self.project_for(document.as_deref()) {
+            if let Some(commands) = project.commands() {
+                return (project.root(), document, commands);
+            }
+        }
         let root = build::project_root(document.as_deref(), &self.search_root());
         let commands = BuildCommands::load()
             .get(&root)
@@ -487,6 +494,10 @@ impl MainWindow {
     /// Edit the project's build and run commands.
     fn show_build_commands_dialog(&self) {
         let (root, document, current) = self.build_context();
+        // With a project open (and the document in it), the commands are
+        // the project's, kept in its file.
+        let in_project = self.project_for(document.as_deref());
+        let root = in_project.as_ref().map(|p| p.root()).unwrap_or(root);
         let defaults = build::default_commands(&root, document.as_deref());
 
         let dialog = gtk4::Window::builder()
@@ -498,7 +509,10 @@ impl MainWindow {
         let content = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
         content.set_margin_all(16);
 
-        let heading = gtk4::Label::new(Some(&format!("Commands for {}", root.display())));
+        let heading = gtk4::Label::new(Some(&match &in_project {
+            Some(project) => format!("Commands for the project \u{201c}{}\u{201d}", project.name),
+            None => format!("Commands for {}", root.display()),
+        }));
         heading.set_xalign(0.0);
         heading.set_wrap(true);
         heading.add_css_class("heading");
@@ -549,17 +563,33 @@ impl MainWindow {
         let dlg = dialog.clone();
         cancel.connect_clicked(move |_| dlg.close());
         let dlg = dialog.clone();
+        let window = self.downgrade();
         save.connect_clicked(move |_| {
             let chosen = Commands {
                 build: build_entry.text().trim().to_string(),
                 run: run_entry.text().trim().to_string(),
             };
-            let mut store = BuildCommands::load();
             // Matching the suggestions means "follow the suggestions", so a
             // later change to the project (a new build file) is picked up.
-            store.set(&root, (chosen != defaults).then_some(chosen));
-            if let Err(e) = store.save() {
-                log::warn!("Failed to save build commands: {}", e);
+            let chosen = (chosen != defaults).then_some(chosen);
+            match (&in_project, window.upgrade()) {
+                (Some(project), Some(window)) => {
+                    let mut project = project.clone();
+                    let chosen = chosen.unwrap_or_default();
+                    project.build = chosen.build;
+                    project.run = chosen.run;
+                    match project.save() {
+                        Ok(()) => window.adopt_project(project),
+                        Err(e) => window.show_message("Build Commands", &format!("The project file could not be saved: {}", e)),
+                    }
+                }
+                _ => {
+                    let mut store = BuildCommands::load();
+                    store.set(&root, chosen);
+                    if let Err(e) = store.save() {
+                        log::warn!("Failed to save build commands: {}", e);
+                    }
+                }
             }
             dlg.close();
         });
@@ -979,6 +1009,25 @@ impl MainWindow {
         code_server.append(Some("Configure Language Servers..."), Some("win.configure-language-servers"));
         code_menu.append_section(None, &code_server);
         menu.append_submenu(Some("Code"), &code_menu);
+
+        // Project menu
+        let project_menu = gio::Menu::new();
+        let project_open = gio::Menu::new();
+        project_open.append(Some("New Project..."), Some("win.new-project"));
+        project_open.append(Some("Open Project..."), Some("win.open-project"));
+        let recent_projects_menu = gio::Menu::new();
+        self.imp().recent_projects_menu.replace(Some(recent_projects_menu.clone()));
+        project_open.append_submenu(Some("Open Recent Project"), &recent_projects_menu);
+        project_menu.append_section(None, &project_open);
+        let project_files = gio::Menu::new();
+        project_files.append(Some("Go to File..."), Some("win.go-to-file"));
+        project_menu.append_section(None, &project_files);
+        let project_manage = gio::Menu::new();
+        project_manage.append(Some("Project Settings..."), Some("win.project-settings"));
+        project_manage.append(Some("Close Project"), Some("win.close-project"));
+        project_menu.append_section(None, &project_manage);
+        menu.append_submenu(Some("Project"), &project_menu);
+        self.populate_recent_projects_menu();
 
         // Build menu
         let build_menu = gio::Menu::new();
@@ -1681,6 +1730,28 @@ impl MainWindow {
         ];
         self.add_action_entries(spell_actions);
 
+        let project_actions = [
+            gio::ActionEntry::builder("new-project").activate(|win: &Self, _, _| {
+                win.show_new_project();
+            }).build(),
+            gio::ActionEntry::builder("open-project").activate(|win: &Self, _, _| win.show_open_project()).build(),
+            gio::ActionEntry::builder("open-recent-project")
+                .parameter_type(Some(glib::VariantTy::STRING))
+                .activate(|win: &Self, _, value| {
+                    if let Some(file) = value.and_then(|v| v.get::<String>()) {
+                        win.open_project_file(Path::new(&file));
+                    }
+                })
+                .build(),
+            gio::ActionEntry::builder("go-to-file").activate(|win: &Self, _, _| win.show_go_to_file()).build(),
+            gio::ActionEntry::builder("project-settings").activate(|win: &Self, _, _| {
+                win.show_project_settings();
+            }).build(),
+            gio::ActionEntry::builder("close-project").activate(|win: &Self, _, _| win.close_project()).build(),
+        ];
+        self.add_action_entries(project_actions);
+        self.update_project_state();
+
         let bookmark_actions = [
             gio::ActionEntry::builder("toggle-bookmark")
                 .activate(|win: &Self, _, _| win.editor_action(|e| e.toggle_bookmark()))
@@ -1717,7 +1788,7 @@ impl MainWindow {
         }
     }
 
-    fn current_editor(&self) -> Option<EditorView> {
+    pub(crate) fn current_editor(&self) -> Option<EditorView> {
         self.imp()
             .tab_view
             .borrow()
@@ -1896,20 +1967,43 @@ impl MainWindow {
         }
 
         let session = Session::load();
-        if session.files.is_empty() {
-            self.new_file();
+        // The project open at the end, if there was one.
+        if let Some(project) = session.project.as_deref().and_then(|f| Project::load(f).ok()) {
+            let project_session = Session::load_from(&project.session_file());
+            self.adopt_project(project);
+            self.open_session(&project_session);
             return;
         }
+        if let Some(folder) = session.current_directory.as_ref().filter(|d| d.is_dir()) {
+            self.set_sidebar_path(folder);
+        }
+        self.open_session(&session);
+    }
 
-        for file in &session.files {
-            if file.path.exists() {
-                self.open_file(&file.path);
+    /// Open the documents in `session`, with their cursors where they were,
+    /// or an empty document if none is left.
+    fn open_session(&self, session: &Session) {
+        for file in session.files.iter().filter(|f| f.path.is_file()) {
+            self.open_file(&file.path);
+            if file.cursor_line > 0 {
+                if let Some(editor) = self.open_editor_for(&file.path) {
+                    editor.goto_position(file.cursor_line, Some(file.cursor_column.max(1) as u32));
+                }
             }
         }
-
-        if let Some(active) = session.files.iter().find(|f| f.active) {
+        if let Some(active) = session.files.iter().find(|f| f.active && f.path.is_file()) {
             self.focus_file(&active.path);
         }
+        let empty = self.imp().tab_view.borrow().as_ref().is_none_or(|t| t.editors().is_empty());
+        if empty {
+            self.new_file();
+        }
+    }
+
+    /// The document open for `path`, without opening it.
+    fn open_editor_for(&self, path: &Path) -> Option<EditorView> {
+        let tabs = self.imp().tab_view.borrow().clone()?;
+        tabs.open_files().into_iter().find(|(p, _)| same_file(p, path)).map(|(_, e)| e)
     }
 
     fn save_state(&self) {
@@ -1935,12 +2029,17 @@ impl MainWindow {
         self.save_session();
     }
 
-    fn save_session(&self) {
+    /// Remember what is open: in the project's session while a project is
+    /// open (noting the project, to open it next time), otherwise in the
+    /// session of documents outside projects.
+    pub(crate) fn save_session(&self) {
         let mut session = Session::default();
 
         if let Some(tab_view) = self.imp().tab_view.borrow().as_ref() {
-            for (path, _) in tab_view.open_files() {
+            for (path, editor) in tab_view.open_files() {
                 session.add_file(path.clone());
+                let (line, column) = editor.cursor_position();
+                session.update_file(&path, line, column, 0.0);
             }
             if let Some(path) = tab_view.current_file_path() {
                 session.set_active(&path);
@@ -1951,7 +2050,15 @@ impl MainWindow {
             session.current_directory = sidebar.current_directory();
         }
 
-        if let Err(e) = session.save() {
+        let saved = match self.project() {
+            Some(project) => session.save_to(&project.session_file()).and_then(|_| {
+                let mut outside = Session::load();
+                outside.project = Some(project.file.clone());
+                outside.save()
+            }),
+            None => session.save(),
+        };
+        if let Err(e) = saved {
             log::error!("Failed to save session: {}", e);
         }
     }
@@ -1963,6 +2070,17 @@ impl MainWindow {
     }
 
     pub fn open_file(&self, path: &Path) {
+        // A project file opens the project (its text is opened only while
+        // the project is open, to edit it by hand); a folder shows in the
+        // sidebar.
+        if project::is_project_file(path) && !self.project().is_some_and(|p| same_file(&p.file, path)) {
+            self.open_project_file(path);
+            return;
+        }
+        if path.is_dir() {
+            self.set_sidebar_path(path);
+            return;
+        }
         if let Some(tab_view) = self.imp().tab_view.borrow().as_ref() {
             tab_view.open_file(path);
         }
@@ -2183,7 +2301,7 @@ impl MainWindow {
         )
     }
 
-    fn current_file_path(&self) -> Option<PathBuf> {
+    pub(crate) fn current_file_path(&self) -> Option<PathBuf> {
         self.imp()
             .tab_view
             .borrow()
@@ -2827,6 +2945,247 @@ impl MainWindow {
         }
 
         dialog.present();
+    }
+
+    /// The project open, if any.
+    pub fn project(&self) -> Option<Project> {
+        self.imp().project.borrow().clone()
+    }
+
+    /// The files open, for tests.
+    #[cfg(test)]
+    pub(crate) fn open_paths(&self) -> Vec<PathBuf> {
+        self.imp().tab_view.borrow().as_ref().map(|t| t.open_files().into_iter().map(|(p, _)| p).collect()).unwrap_or_default()
+    }
+
+    /// The folder in the sidebar, for tests.
+    #[cfg(test)]
+    pub(crate) fn sidebar_folder(&self) -> Option<PathBuf> {
+        self.imp().sidebar.borrow().as_ref().and_then(|s| s.current_directory())
+    }
+
+    /// The Open Recent Project menu's labels, for tests.
+    #[cfg(test)]
+    pub(crate) fn recent_project_labels(&self) -> Vec<String> {
+        let Some(menu) = self.imp().recent_projects_menu.borrow().clone() else { return Vec::new() };
+        (0..menu.n_items())
+            .filter_map(|i| menu.item_attribute_value(i, "label", None).and_then(|v| v.get::<String>()))
+            .collect()
+    }
+
+    /// The open project, if `document` is in it (or there is no document).
+    fn project_for(&self, document: Option<&Path>) -> Option<Project> {
+        self.project().filter(|p| document.is_none_or(|d| p.contains(d)))
+    }
+
+    /// The window's title and the Project menu, for the project open.
+    fn update_project_state(&self) {
+        let project = self.project();
+        for name in ["project-settings", "close-project"] {
+            if let Some(action) = self.lookup_action(name).and_downcast::<gio::SimpleAction>() {
+                action.set_enabled(project.is_some());
+            }
+        }
+        let title = match &project {
+            Some(project) => format!("{} \u{2014} indiEdit", project.name),
+            None => "indiEdit".to_string(),
+        };
+        self.set_title(Some(&title));
+    }
+
+    fn populate_recent_projects_menu(&self) {
+        let Some(menu) = self.imp().recent_projects_menu.borrow().clone() else { return };
+        menu.remove_all();
+        let home = dirs::home_dir();
+        for file in RecentProjects::load().projects.iter().filter(|f| f.is_file()) {
+            let name = Project::load(file)
+                .map(|p| p.name)
+                .unwrap_or_else(|_| file.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default());
+            let folder = file.parent().unwrap_or(file);
+            let shown = match home.as_ref().and_then(|h| folder.strip_prefix(h).ok()) {
+                Some(inside) => format!("~/{}", inside.display()),
+                None => folder.display().to_string(),
+            };
+            let item = gio::MenuItem::new(Some(&format!("{} \u{2014} {}", name, shown)), None);
+            item.set_action_and_target_value(
+                Some("win.open-recent-project"),
+                Some(&file.to_string_lossy().to_string().to_variant()),
+            );
+            menu.append_item(&item);
+        }
+        if menu.n_items() == 0 {
+            // An action that does not exist: shown greyed out.
+            menu.append(Some("No Recent Projects"), Some("win.no-recent-projects"));
+        }
+    }
+
+    /// Make `project` the open one, keeping the documents open now: a new
+    /// project, one just opened, or the same one with new settings.
+    fn adopt_project(&self, project: Project) {
+        if let Some(old) = self.imp().project.borrow().as_ref() {
+            project::unregister(&old.root());
+        }
+        project::register(&project);
+        let mut recent = RecentProjects::load();
+        recent.add(&project.file);
+        if let Err(e) = recent.save() {
+            log::warn!("Failed to save recent projects: {}", e);
+        }
+        let root = project.root();
+        let showing = self.imp().sidebar.borrow().as_ref().and_then(|s| s.current_directory());
+        if showing.as_deref() != Some(root.as_path()) {
+            self.set_sidebar_path(&root);
+        }
+        self.imp().project.replace(Some(project));
+        self.update_project_state();
+        self.populate_recent_projects_menu();
+    }
+
+    /// New Project: a project for the folder in the sidebar (or the
+    /// document's), keeping the documents open now.
+    pub(crate) fn show_new_project(&self) -> std::rc::Rc<crate::ui::project_dialog::ProjectDialog> {
+        let folder = project::normalize(&self.search_root());
+        let name = folder.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "Project".into());
+        let suggested = build::default_commands(&folder, self.current_file_path().as_deref());
+        let window = self.downgrade();
+        let dialog = crate::ui::project_dialog::show(self, Project::create(&folder, &name), true, suggested, move |project| {
+            let Some(window) = window.upgrade() else { return };
+            // What was open belongs to the project now; the old project (if
+            // one was open) keeps what it had.
+            if window.project().is_some() {
+                window.save_session();
+            }
+            let name = project.name.clone();
+            window.adopt_project(project);
+            window.save_session();
+            window.notice(&format!("Created the project \u{201c}{}\u{201d}", name));
+        });
+        dialog.window.present();
+        dialog
+    }
+
+    pub(crate) fn show_project_settings(&self) -> Option<std::rc::Rc<crate::ui::project_dialog::ProjectDialog>> {
+        let project = self.project()?;
+        let suggested = build::default_commands(&project.root(), self.current_file_path().as_deref());
+        let window = self.downgrade();
+        let dialog = crate::ui::project_dialog::show(self, project, false, suggested, move |project| {
+            if let Some(window) = window.upgrade() {
+                window.adopt_project(project);
+            }
+        });
+        dialog.window.present();
+        Some(dialog)
+    }
+
+    fn show_open_project(&self) {
+        let filter = gtk4::FileFilter::new();
+        filter.set_name(Some("indiEdit projects"));
+        filter.add_suffix(project::EXTENSION);
+        let filters = gio::ListStore::new::<gtk4::FileFilter>();
+        filters.append(&filter);
+        let dialog = gtk4::FileDialog::builder()
+            .title("Open Project")
+            .modal(true)
+            .filters(&filters)
+            .default_filter(&filter)
+            .build();
+        if let Some(dir) = self.start_folder() {
+            dialog.set_initial_folder(Some(&gio::File::for_path(&dir)));
+        }
+        let window = self.downgrade();
+        dialog.open(Some(self), gio::Cancellable::NONE, move |result| {
+            if let (Some(window), Ok(file)) = (window.upgrade(), result) {
+                if let Some(path) = file.path() {
+                    window.open_project_file(&path);
+                }
+            }
+        });
+    }
+
+    /// Open the project in `file`.
+    pub fn open_project_file(&self, file: &Path) {
+        if self.project().is_some_and(|p| same_file(&p.file, file)) {
+            self.notice("That project is open already");
+            return;
+        }
+        match Project::load(file) {
+            Ok(project) => self.switch_to(Some(project)),
+            Err(e) => {
+                if !file.exists() {
+                    let mut recent = RecentProjects::load();
+                    recent.remove(file);
+                    let _ = recent.save();
+                    self.populate_recent_projects_menu();
+                }
+                self.show_message("Open Project", &format!("{} could not be opened: {}", file.display(), e));
+            }
+        }
+    }
+
+    pub(crate) fn close_project(&self) {
+        if self.project().is_some() {
+            self.switch_to(None);
+        }
+    }
+
+    /// Put away the documents open now (asking about unsaved changes
+    /// first), and open `project`'s, or with none, those last open outside
+    /// projects.
+    fn switch_to(&self, project: Option<Project>) {
+        let Some(tab_view) = self.imp().tab_view.borrow().clone() else { return };
+        let window = self.downgrade();
+        let unsaved = tab_view.unsaved_editors();
+        let tabs = tab_view.clone();
+        tab_view.confirm_close(unsaved, move |go_on| {
+            let Some(window) = window.upgrade() else { return };
+            if !go_on {
+                return;
+            }
+            window.save_session();
+            for editor in tabs.editors() {
+                tabs.close_editor(&editor, true);
+            }
+            match project {
+                Some(project) => {
+                    let session = Session::load_from(&project.session_file());
+                    let name = project.name.clone();
+                    window.adopt_project(project);
+                    window.open_session(&session);
+                    window.notice(&format!("Opened the project \u{201c}{}\u{201d}", name));
+                }
+                None => {
+                    if let Some(old) = window.imp().project.take() {
+                        project::unregister(&old.root());
+                    }
+                    window.update_project_state();
+                    let session = Session::load();
+                    if let Some(folder) = session.current_directory.as_ref().filter(|d| d.is_dir()) {
+                        window.set_sidebar_path(folder);
+                    }
+                    window.open_session(&session);
+                    // Not to be reopened next time.
+                    window.save_session();
+                }
+            }
+        });
+    }
+
+    /// Go to File: open a file in the project (or the sidebar's folder) by
+    /// typing part of its name.
+    fn show_go_to_file(&self) {
+        let root = self.project().map(|p| p.root()).unwrap_or_else(|| project::normalize(&self.search_root()));
+        // Recent files first, the current one last (it is open already).
+        let current = self.current_file_path();
+        let mut first: Vec<PathBuf> =
+            RecentFiles::load().get_files().iter().filter(|f| Some(*f) != current.as_ref()).cloned().collect();
+        first.extend(current);
+        let window = self.downgrade();
+        let finder = crate::ui::go_to_file::GoToFile::new(self, &root, &first, move |path| {
+            if let Some(window) = window.upgrade() {
+                window.open_file(&path);
+            }
+        });
+        finder.present();
     }
 
     /// Insert Snippet: choose one of the current language's snippets.
@@ -3947,6 +4306,9 @@ mod imp {
         pub problems_refresh: RefCell<Option<glib::SourceId>>,
         /// The pending refresh of the files' Git status and branch.
         pub git_refresh: RefCell<Option<glib::SourceId>>,
+        /// The project open, if any.
+        pub project: RefCell<Option<crate::config::Project>>,
+        pub recent_projects_menu: RefCell<Option<gio::Menu>>,
     }
 
     #[glib::object_subclass]

@@ -99,8 +99,22 @@ impl Default for Settings {
     }
 }
 
+/// A configuration folder for tests, so they never touch the real one.
+#[cfg(test)]
+static TEST_CONFIG_DIR: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+/// Keep the configuration in `dir` from now on (for tests).
+#[cfg(test)]
+pub fn use_config_dir(dir: PathBuf) {
+    TEST_CONFIG_DIR.lock().unwrap_or_else(|e| e.into_inner()).replace(dir);
+}
+
 impl Settings {
     pub fn config_dir() -> PathBuf {
+        #[cfg(test)]
+        if let Some(dir) = TEST_CONFIG_DIR.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            return dir;
+        }
         let base = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
         base.join("indiedit")
     }

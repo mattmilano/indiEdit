@@ -217,6 +217,28 @@ Languages are named as indiEdit names them (`rust`, `c`, `cpp`, `python3`,
 `go`, `js`, `typescript`, and so on). Code ▸ Restart Language Server applies
 the change. Language servers can be turned off altogether in Preferences.
 
+### Projects
+
+- **Projects**: Project ▸ New Project makes a project of a folder: its name,
+  files and folders to leave out (`target`, `node_modules`, `*.min.js`,
+  `docs/api`), and its build and run commands, kept in a
+  `.indiedit-project` file in the folder that can be committed and shared.
+  Opening the project (Project ▸ Open Project, Open Recent Project, or simply
+  opening the file) shows its folder in the sidebar, puts the title in the
+  window, and brings back the documents that were open in it, cursors and
+  all; the documents open before are put away (after asking about unsaved
+  changes) and come back on Close Project. A project open at quitting opens
+  again next time.
+- Within a project, Find in Files and Go to File leave out what it leaves
+  out, and Build and Run use its commands, for its documents (Build ▸
+  Configure Build Commands sets them for the project). Project ▸ Project
+  Settings changes any of it.
+- **Go to File** (Ctrl+E): open a file in the project, or the sidebar's
+  folder, by typing a few letters of its name or path (`mwin` for
+  `main_window.rs`, `ui/tabs` for `src/ui/tabs.rs`). Recent files come first
+  before anything is typed. In a Git checkout it lists what Git knows of,
+  leaving out what Git ignores.
+
 ### Search and Compare
 
 - **Live Highlighting**: every match highlights as you type, with a match count
@@ -378,6 +400,13 @@ Or after installation:
 indiedit
 ```
 
+Files named on the command line open in tabs; a folder opens in the sidebar,
+and a `.indiedit-project` file opens that project:
+
+```bash
+indiedit notes.txt ~/code/app ~/code/site/site.indiedit-project
+```
+
 ## Testing
 
 ```bash
@@ -467,6 +496,7 @@ flatpak-builder --user --install build-dir flatpak/com.indomitusgroup.indiedit.j
 | Ctrl+Shift+F | Find in files |
 | Ctrl+Shift+H | Replace in files |
 | Ctrl+G | Go to line |
+| Ctrl+E | Go to file |
 | Ctrl+Shift+O | Go to symbol in this file |
 | Ctrl+Shift+D | Find differences |
 

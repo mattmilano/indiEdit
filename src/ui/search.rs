@@ -530,12 +530,22 @@ pub(crate) fn search_files(
         .collect();
     let has_patterns = file_pattern.split(',').any(|s| !s.trim().is_empty());
 
+    // What the open project this folder is in leaves out.
+    let excluded = crate::config::project::exclusions_for(root);
+    let root_normalized = crate::config::project::normalize(root);
+    let left_out = |path: &Path| {
+        excluded.as_ref().is_some_and(|(project, exclusions)| {
+            let full = root_normalized.join(path.strip_prefix(root).unwrap_or(path));
+            full.strip_prefix(project).is_ok_and(|relative| exclusions.excludes(relative))
+        })
+    };
+
     let mut files_searched = 0;
     let mut total = 0;
     for entry in WalkDir::new(root)
         .sort_by_file_name()
         .into_iter()
-        .filter_entry(|e| e.depth() == 0 || !e.file_name().to_string_lossy().starts_with('.'))
+        .filter_entry(|e| e.depth() == 0 || (!e.file_name().to_string_lossy().starts_with('.') && !left_out(e.path())))
         .filter_map(|e| e.ok())
         .filter(|e| e.file_type().is_file())
     {

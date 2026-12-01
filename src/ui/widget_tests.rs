@@ -113,6 +113,8 @@ fn widgets() {
     super::lsp_tests::check_workspace_symbols();
     super::lsp_tests::check_outline();
     super::lsp_tests::check_problems_panel();
+    // Last: it moves the configuration folder.
+    super::project_tests::check_projects();
 }
 
 /// Snippets: a trigger and Tab, places to type, the selection kept, the

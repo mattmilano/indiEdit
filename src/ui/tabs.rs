@@ -197,6 +197,11 @@ impl TabView {
 
     /// Every open document with changes that have not been saved, in the order
     /// the documents were opened.
+    /// Every document open, saved or not, with a file or not.
+    pub fn editors(&self) -> Vec<EditorView> {
+        self.imp().editors.borrow().clone()
+    }
+
     pub fn unsaved_editors(&self) -> Vec<EditorView> {
         self.imp()
             .editors

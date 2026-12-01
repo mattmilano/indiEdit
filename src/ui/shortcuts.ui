@@ -177,6 +177,12 @@
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">Go to file</property>
+                <property name="accelerator">&lt;Control&gt;e</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Go to symbol</property>
                 <property name="accelerator">&lt;Control&gt;&lt;Shift&gt;o</property>
               </object>
