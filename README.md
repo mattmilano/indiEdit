@@ -19,7 +19,9 @@ A high-performance text editor for Linux, built with GTK4 and Rust.
 ### Working with Files
 
 indiEdit changes nothing in a file that you did not edit: opening a file and
-saving it reproduces it byte for byte.
+saving it reproduces it byte for byte. (The one exception is a project whose
+`.editorconfig` asks for trailing whitespace to be trimmed or a final line
+break added on saving; see below.)
 
 - **Encodings**: opens UTF-8, UTF-16, and legacy encodings such as
   Windows-1252 (Latin-1), ISO-8859, KOI8-R, Shift_JIS, GBK, and Big5, detecting
@@ -44,6 +46,35 @@ saving it reproduces it byte for byte.
 - **Unsaved Work**: closing a tab or window, or quitting, offers to save every
   document with unsaved changes first. Saves replace the file in a single step,
   so a failure part way through leaves the previous version intact.
+
+### Editing
+
+- **Word Completion**: suggests words from every open document as you type,
+  or on Ctrl+Space. Enter or Tab accepts a suggestion; Escape dismisses the
+  list.
+- **Indentation**: each file is edited with the indentation it already uses,
+  tabs or spaces and how wide, detected from its contents. Tab types that at
+  the cursor, or indents the selected lines (Shift+Tab unindents).
+  Document ▸ Indentation overrides it for a document, and the status bar
+  shows what is in effect.
+- **EditorConfig**: follows a project's `.editorconfig` files. Indentation,
+  tab width, and maximum line length (shown as the right margin) apply when a
+  file opens; trimming trailing whitespace and ending with a line break apply
+  when it is saved, as one undoable step; line endings and encoding apply to
+  new files, while existing files keep their own. These settings take
+  precedence over detected indentation.
+- **Bookmarks**: Ctrl+F2 bookmarks the current line (or click the gutter), F2
+  and Shift+F2 move to the next and previous bookmark. Bookmarks follow their
+  lines as you edit.
+- **Vi Mode**: View ▸ Vi Mode turns on Vim key bindings (normal, insert,
+  visual and replace modes, motions, counts, registers, `:s` and more), with
+  a command bar under the text. `:w`, `:e`, `:q`, `:wq`, `:x`, `:wa`, `:qa`
+  and their `!` forms work on files, tabs, and the window. While it is on,
+  Vim's own Ctrl keys take priority over the menu shortcuts that share them
+  (Ctrl+A, B, D, E, F, I, O, R, U, V, W, X, Y and Ctrl+[); those commands
+  remain in the menus.
+- **Printing**: prints with syntax colours, line numbers, and wrapped lines,
+  with the document's name and page numbers in the header and footer.
 
 ### Text Transformations
 
@@ -175,8 +206,9 @@ cargo test --bin indiedit
 ```
 
 The text transformations, symbol scanner, folding, diff engine, markup
-renderer, file encoding and line-ending handling, and on-disk change detection
-are implemented as UI-free modules under `src/editor/` so they can be tested
+renderer, file encoding and line-ending handling, on-disk change detection,
+indentation detection, EditorConfig handling, and Vim command parsing are
+implemented as UI-free modules under `src/editor/` so they can be tested
 without a display. The suite also checks that every shortcut advertised in the
 keyboard-shortcuts window is actually bound to an action, and that no
 accelerator is bound twice.
@@ -185,7 +217,9 @@ One test (`ui::widget_tests`) builds the real widgets (the sidebar file tree,
 the find-in-files results table, editor tabs) in a window and checks both what
 they show and what they write to disk: unsaved changes being tracked and saved
 to the right files, encodings and line endings surviving an edit and a save,
-and the response to files that other programs change, delete, and restore. It
+the response to files that other programs change, delete, and restore,
+bookmarks, indentation and `.editorconfig` rules, printing to PDF, and vi
+mode. It
 needs a display: from a desktop session it runs as part of the normal command
 above, and without one it skips. On a headless machine, run the suite under a
 virtual display instead:
@@ -234,6 +268,10 @@ flatpak-builder --user --install build-dir flatpak/com.indomitusgroup.indiedit.j
 | Alt+Up | Move line up |
 | Alt+Down | Move line down |
 | Ctrl+/ | Toggle comment |
+| Tab / Shift+Tab | Indent / unindent selected lines |
+| Ctrl+] | Indent lines |
+| Ctrl+[ | Unindent lines |
+| Ctrl+Space | Show completions |
 
 ### Search
 | Shortcut | Action |
@@ -246,6 +284,13 @@ flatpak-builder --user --install build-dir flatpak/com.indomitusgroup.indiedit.j
 | Ctrl+Shift+D | Find differences |
 
 In the find field, Up and Down recall previous searches.
+
+### Bookmarks
+| Shortcut | Action |
+|----------|--------|
+| Ctrl+F2 | Toggle bookmark |
+| F2 | Next bookmark |
+| Shift+F2 | Previous bookmark |
 
 ### Text
 | Shortcut | Action |
@@ -287,6 +332,9 @@ In the find field, Up and Down recall previous searches.
 |----------|--------|
 | Ctrl+Page Down | Next tab |
 | Ctrl+Page Up | Previous tab |
+
+In vi mode, Vim's own Ctrl keys (Ctrl+A, B, D, E, F, I, O, R, U, V, W, X, Y
+and Ctrl+[) replace the shortcuts above that use the same keys.
 
 ## License
 
