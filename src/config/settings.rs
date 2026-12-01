@@ -48,6 +48,11 @@ pub struct Settings {
     pub language_servers: bool,
     /// Mark lines changed since the last Git commit in the gutter.
     pub git_changes: bool,
+    /// Underline misspelled words as you type.
+    pub spell_check: bool,
+    /// The dictionary to check with, such as "en_GB"; empty for the one of
+    /// the user's language.
+    pub spell_language: String,
 }
 
 impl Default for Settings {
@@ -85,6 +90,8 @@ impl Default for Settings {
             use_editorconfig: true,
             language_servers: true,
             git_changes: true,
+            spell_check: true,
+            spell_language: String::new(),
         }
     }
 }

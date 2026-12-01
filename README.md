@@ -243,6 +243,22 @@ the change. Language servers can be turned off altogether in Preferences.
   is the current file, `%d` its folder, `%e` the file without its extension,
   `%n` its name, and `%p` the project folder.
 
+### Spelling
+
+Misspelled words are underlined as you type: everywhere in prose (plain
+text, Markdown, LaTeX...), but in code only in comments and strings, and
+never in code spans, web addresses, file names, or names like
+`snake_case`, `camelCase`, and `ALLCAPS`. The word you are typing is left
+alone until you move on. Right-click one for spellings to choose from, to
+add it to your dictionary (kept in `~/.config/indiedit/dictionary.txt`), or
+to ignore it until indiEdit quits.
+
+Document ▸ Check Spelling (Shift+F7) turns it off for a document, and
+Preferences for all of them. Document ▸ Spelling Language chooses the
+dictionary; by default it is your own language's. indiEdit uses the Hunspell
+dictionaries LibreOffice and Firefox use: if none is installed, install one
+for your language, such as `hunspell-en-us` or `hunspell-en-gb`.
+
 ### Git
 
 In a Git checkout (indiEdit runs the `git` program):
@@ -301,6 +317,9 @@ sudo apt install libgtk-4-dev libgtksourceview-5-dev libvte-2.91-gtk4-dev meson 
   gettext desktop-file-utils
 ```
 
+For spell checking, a Hunspell dictionary for your language (most desktops
+have one already): `sudo apt install hunspell-en-us`.
+
 ### Arch Linux
 
 ```bash
@@ -353,7 +372,8 @@ cargo test --bin indiedit
 The text transformations, symbol scanner, folding, diff engine, markup
 renderer, file encoding and line-ending handling, on-disk change detection,
 indentation detection, EditorConfig handling, Vim command parsing, Git
-(line changes, blame and status parsing), build
+(line changes, blame and status parsing), spelling (which words are
+checked, dictionaries), build
 commands and error parsing, Replace in Files, and the language server
 protocol (messages, positions, and results) are implemented as UI-free
 modules under `src/editor/` and `src/lsp/` so they can be tested without a display. The suite also checks that every shortcut advertised in the
@@ -417,6 +437,7 @@ flatpak-builder --user --install build-dir flatpak/com.indomitusgroup.indiedit.j
 | Alt+Up | Move line up |
 | Alt+Down | Move line down |
 | Ctrl+/ | Toggle comment |
+| Shift+F7 | Check spelling (on or off) |
 | Tab / Shift+Tab | Indent / unindent selected lines |
 | Ctrl+] | Indent lines |
 | Ctrl+[ | Unindent lines |

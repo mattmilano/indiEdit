@@ -181,6 +181,12 @@ impl EditorView {
         self.setup_lsp_marks(&source_view);
         self.setup_definition_click(&source_view);
         self.setup_context_menu(&source_view);
+        // After the right-click menu exists: spellings are added to it.
+        self.imp().spelling.replace(Some(super::spell_view::SpellView::new(
+            &source_view,
+            settings.spell_check,
+            &settings.spell_language,
+        )));
 
         install_completion_css();
 
@@ -286,6 +292,30 @@ impl EditorView {
         handler: F,
     ) {
         self.imp().vim_handler.replace(Some(Box::new(handler)));
+    }
+
+    /// Check this document's spelling, or stop.
+    pub fn set_spell_check(&self, on: bool) {
+        if let Some(spelling) = self.imp().spelling.borrow().clone() {
+            spelling.set_enabled(on);
+        }
+    }
+
+    pub fn spell_check(&self) -> bool {
+        self.imp().spelling.borrow().as_ref().is_some_and(|s| s.enabled())
+    }
+
+    /// Check spelling in `language` ("" for the user's own).
+    pub fn set_spell_language(&self, language: &str) {
+        if let Some(spelling) = self.imp().spelling.borrow().clone() {
+            spelling.set_language(language);
+        }
+    }
+
+    /// The spell checking, for tests.
+    #[cfg(test)]
+    pub(crate) fn spell_view(&self) -> Option<std::rc::Rc<super::spell_view::SpellView>> {
+        self.imp().spelling.borrow().clone()
     }
 
     fn git(&self) -> Option<std::rc::Rc<super::git_view::GitGutter>> {
@@ -1768,6 +1798,10 @@ impl EditorView {
         if let Some(git) = self.git() {
             git.set_enabled(settings.git_changes);
         }
+        if let Some(spelling) = self.imp().spelling.borrow().clone() {
+            spelling.set_language(&settings.spell_language);
+            spelling.set_enabled(settings.spell_check);
+        }
         if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
             // Word wrap
             if settings.word_wrap {
@@ -2787,6 +2821,8 @@ mod imp {
         pub vim_bar: RefCell<Option<(gtk4::Box, gtk4::Label, gtk4::Label)>>,
         pub vim_handler: RefCell<Option<VimHandler>>,
         pub definition_handler: RefCell<Option<Box<dyn Fn(&super::EditorView)>>>,
+        /// Spell checking.
+        pub spelling: RefCell<Option<std::rc::Rc<super::super::spell_view::SpellView>>>,
         /// Changes since the last commit, and blame.
         pub git: RefCell<Option<std::rc::Rc<super::super::git_view::GitGutter>>>,
         /// Parameter hints while a call is typed.
@@ -2833,6 +2869,7 @@ mod imp {
                 definition_handler: RefCell::new(None),
                 signature_hints: RefCell::new(None),
                 git: RefCell::new(None),
+                spelling: RefCell::new(None),
             }
         }
     }

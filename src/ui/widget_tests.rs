@@ -87,6 +87,7 @@ fn widgets() {
 
     check_closed_editors_are_freed();
     check_git();
+    check_spelling();
     check_sidebar();
     check_results_table();
     check_goto_line_on_fresh_editor();
@@ -111,6 +112,80 @@ fn widgets() {
     super::lsp_tests::check_workspace_symbols();
     super::lsp_tests::check_outline();
     super::lsp_tests::check_problems_panel();
+}
+
+/// Spell checking: prose everywhere, code only in comments and strings,
+/// never code spans; spellings to choose from, and words to add or ignore.
+fn check_spelling() {
+    use crate::editor::spell_view;
+    if spell_view::installed().iter().all(|d| !d.language.starts_with("en")) {
+        eprintln!("skipping the spelling checks: no English Hunspell dictionary installed");
+        return;
+    }
+    let tree = TempTree::new(&[]);
+    spell_view::use_personal_path(tree.path().join("dictionary.txt"));
+    let mut settings = Settings::default();
+    settings.spell_language = "en_US".into();
+    let window = gtk4::Window::new();
+    window.set_default_size(700, 400);
+    let column = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    window.set_child(Some(&column));
+    let open = |text: &str, language: Option<&str>| {
+        let editor = EditorView::new(&settings);
+        editor.set_vexpand(true);
+        column.append(&editor);
+        editor.set_text(text);
+        if let Some(language) = language {
+            editor.set_language(language);
+        }
+        let buffer = editor.text_buffer().unwrap();
+        buffer.place_cursor(&buffer.end_iter());
+        editor
+    };
+    let words = |editor: &EditorView| editor.spell_view().unwrap().misspelled();
+    let prose = open("This sentense has a mistake.\nAnother lne here, see https://exmaple.org.\n", None);
+    let code = open("// a commnet here\nint badnamee = 0; /* anothr */ char *s = \"strng\";\n", Some("c"));
+    let markdown = open("Some wrods with `codde` inline.\n\n```\nblokc of code\n```\n", Some("markdown"));
+    window.present();
+    assert!(pump_until(|| words(&prose) == ["sentense", "lne"], 5000), "prose: {:?}", words(&prose));
+    assert!(pump_until(|| words(&code) == ["commnet", "anothr", "strng"], 5000), "code: {:?}", words(&code));
+    assert!(pump_until(|| words(&markdown) == ["wrods"], 5000), "markdown: {:?}", words(&markdown));
+
+    // Right-click a misspelling: spellings to choose from.
+    let spelling = prose.spell_view().unwrap();
+    assert_eq!(spelling.right_click(7).as_deref(), Some("sentense"));
+    assert!(spelling.suggestions("sentense").contains(&"sentence".to_string()));
+    spelling.choose("replace", Some("sentence"));
+    assert!(prose.text().starts_with("This sentence has"));
+    assert!(pump_until(|| words(&prose) == ["lne"], 3000));
+    assert_eq!(spelling.right_click(2), None, "not on a misspelling");
+
+    // Ignore a word, everywhere, until indiEdit quits.
+    let lne = prose.text().find("lne").unwrap() as i32 + 1;
+    assert_eq!(spelling.right_click(lne).as_deref(), Some("lne"));
+    spelling.choose("ignore", None);
+    assert!(words(&prose).is_empty());
+    assert!(!std::fs::read_to_string(tree.path().join("dictionary.txt")).unwrap_or_default().contains("lne"));
+    // Add one to the dictionary file.
+    let code_spelling = code.spell_view().unwrap();
+    assert_eq!(code_spelling.right_click(6).as_deref(), Some("commnet"));
+    code_spelling.choose("add", None);
+    assert!(std::fs::read_to_string(tree.path().join("dictionary.txt")).unwrap().contains("commnet"));
+    assert_eq!(words(&code), ["anothr", "strng"]);
+
+    // The word being typed is left alone until the cursor moves on.
+    let buffer = prose.text_buffer().unwrap();
+    buffer.insert(&mut buffer.end_iter(), "typng");
+    pump(700);
+    assert!(!words(&prose).contains(&"typng".to_string()));
+    buffer.place_cursor(&buffer.start_iter());
+    assert!(pump_until(|| words(&prose).contains(&"typng".to_string()), 3000));
+
+    // Turned off, nothing is underlined.
+    prose.set_spell_check(false);
+    assert!(words(&prose).is_empty());
+    assert!(!prose.spell_check());
+    window.destroy();
 }
 
 /// Git: change bars that follow typing, going between changes, putting one

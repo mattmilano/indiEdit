@@ -1,0 +1,430 @@
+//! Spell checking as you type: misspelled words underlined, and
+//! right-clicking one offers spellings, Add to Dictionary, and Ignore.
+//!
+//! In prose (plain text, Markdown, LaTeX...) every word is checked; in code,
+//! only comments and strings, as GtkSourceView's highlighting marks them.
+//! Only the part of the document on screen (and some way around it) is
+//! checked, so large files cost no more than small ones.
+
+use super::spelling::{self, Installed, Speller};
+use gtk4::prelude::*;
+use sourceview5::prelude::*;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
+use std::rc::{Rc, Weak};
+use std::sync::Arc;
+use std::time::Duration;
+
+/// Languages that are prose, checked throughout.
+const PROSE: &[&str] = &["markdown", "latex", "rst", "asciidoc", "mallard", "texinfo", "gtk-doc", "dtd"];
+/// Lines checked beyond those on screen.
+const MARGIN_LINES: i32 = 150;
+/// Most suggestions offered.
+const SUGGESTIONS: usize = 6;
+
+thread_local! {
+    /// Dictionaries read so far, by language, shared by every document.
+    static DICTIONARIES: RefCell<HashMap<String, Arc<spelling::Dictionary>>> = RefCell::new(HashMap::new());
+    /// Languages being read, and the documents waiting for them.
+    static LOADING: RefCell<HashMap<String, Vec<Weak<SpellView>>>> = RefCell::new(HashMap::new());
+    /// The user's own words, and words ignored until indiEdit quits.
+    static PERSONAL: RefCell<Option<HashSet<String>>> = const { RefCell::new(None) };
+    /// Every document, to check again when the user's words change.
+    static ALL: RefCell<Vec<Weak<SpellView>>> = const { RefCell::new(Vec::new()) };
+    static INSTALLED: RefCell<Option<Vec<Installed>>> = const { RefCell::new(None) };
+}
+
+/// The dictionaries installed (looked for once).
+pub fn installed() -> Vec<Installed> {
+    INSTALLED.with(|i| i.borrow_mut().get_or_insert_with(spelling::installed).clone())
+}
+
+thread_local! {
+    /// Where the user's words are kept (tests keep theirs elsewhere).
+    static PERSONAL_PATH: RefCell<std::path::PathBuf> = RefCell::new(spelling::personal_path());
+}
+
+/// Keep the user's words in `path` instead (for tests).
+#[cfg(test)]
+pub fn use_personal_path(path: std::path::PathBuf) {
+    PERSONAL_PATH.with(|p| p.replace(path));
+    PERSONAL.with(|p| p.replace(None));
+}
+
+fn personal_path() -> std::path::PathBuf {
+    PERSONAL_PATH.with(|p| p.borrow().clone())
+}
+
+fn personal() -> HashSet<String> {
+    PERSONAL.with(|p| p.borrow_mut().get_or_insert_with(|| spelling::load_personal(&personal_path())).clone())
+}
+
+/// Add `word` to the user's words, or (if `!keep`) ignore it until indiEdit
+/// quits, and check every document again.
+fn accept_word(word: &str, keep: bool) {
+    let mut words = personal();
+    words.insert(word.to_string());
+    PERSONAL.with(|p| p.replace(Some(words)));
+    if keep {
+        if let Err(e) = spelling::add_personal(&personal_path(), word) {
+            log::warn!("Could not add {:?} to the dictionary: {}", word, e);
+        }
+    }
+    let all: Vec<Rc<SpellView>> = ALL.with(|a| a.borrow().iter().filter_map(Weak::upgrade).collect());
+    for view in all {
+        if let Some(speller) = view.speller.borrow_mut().as_mut() {
+            *speller = speller.with_personal(personal());
+        }
+        view.recheck();
+    }
+}
+
+pub struct SpellView {
+    view: sourceview5::View,
+    tag: gtk4::TextTag,
+    enabled: Cell<bool>,
+    /// The language chosen ("" for the user's own).
+    language: RefCell<String>,
+    speller: RefCell<Option<Speller>>,
+    timer: RefCell<Option<glib::SourceId>>,
+    /// The right-clicked misspelling: its character range and text.
+    clicked: RefCell<Option<(i32, i32, String)>>,
+    /// The text's right-click menu without spellings.
+    base_menu: RefCell<Option<gio::MenuModel>>,
+}
+
+impl SpellView {
+    pub fn new(view: &sourceview5::View, enabled: bool, language: &str) -> Rc<Self> {
+        let buffer = view.buffer();
+        let tag = gtk4::TextTag::builder()
+            .name("misspelled")
+            .underline(pango::Underline::Error)
+            .underline_rgba(&gtk4::gdk::RGBA::new(0.75, 0.11, 0.16, 1.0))
+            .build();
+        buffer.tag_table().add(&tag);
+        let spell = Rc::new(SpellView {
+            view: view.clone(),
+            tag,
+            enabled: Cell::new(enabled),
+            language: RefCell::new(language.to_string()),
+            speller: RefCell::new(None),
+            timer: RefCell::new(None),
+            clicked: RefCell::new(None),
+            base_menu: RefCell::new(Some(view.extra_menu())),
+        });
+        ALL.with(|a| {
+            let mut all = a.borrow_mut();
+            all.retain(|w| w.strong_count() > 0);
+            all.push(Rc::downgrade(&spell));
+        });
+
+        // Check again after typing, scrolling, or moving off a word.
+        let weak = Rc::downgrade(&spell);
+        buffer.connect_changed(move |_| {
+            if let Some(spell) = weak.upgrade() {
+                spell.schedule(Duration::from_millis(400));
+            }
+        });
+        let weak = Rc::downgrade(&spell);
+        buffer.connect_notify_local(Some("cursor-position"), move |_, _| {
+            if let Some(spell) = weak.upgrade() {
+                spell.schedule(Duration::from_millis(500));
+            }
+        });
+        if let Some(adjustment) = view.vadjustment() {
+            let weak = Rc::downgrade(&spell);
+            adjustment.connect_value_changed(move |_| {
+                if let Some(spell) = weak.upgrade() {
+                    spell.schedule(Duration::from_millis(150));
+                }
+            });
+        }
+        spell.setup_menu();
+        spell.load_dictionary();
+        spell
+    }
+
+    /// Turn checking on or off for this document.
+    pub fn set_enabled(self: &Rc<Self>, enabled: bool) {
+        self.enabled.set(enabled);
+        if enabled {
+            self.load_dictionary();
+        }
+        self.recheck();
+    }
+
+    pub fn enabled(&self) -> bool {
+        self.enabled.get()
+    }
+
+    /// Check in `language` ("" for the user's own).
+    pub fn set_language(self: &Rc<Self>, language: &str) {
+        if *self.language.borrow() != language {
+            self.language.replace(language.to_string());
+            self.speller.replace(None);
+            self.load_dictionary();
+        }
+    }
+
+    /// The language checked in, once its dictionary is read.
+    pub fn language(&self) -> Option<String> {
+        self.speller.borrow().as_ref().map(|s| s.language.clone())
+    }
+
+    fn load_dictionary(self: &Rc<Self>) {
+        if !self.enabled.get() || self.speller.borrow().is_some() {
+            return;
+        }
+        let installed = installed();
+        let locale = std::env::var("LANG").unwrap_or_default();
+        let Some(language) = spelling::pick_language(&installed, &self.language.borrow(), &locale) else { return };
+        if let Some(dictionary) = DICTIONARIES.with(|d| d.borrow().get(&language).cloned()) {
+            self.speller.replace(Some(Speller::new(language, dictionary, personal())));
+            self.recheck();
+            return;
+        }
+        // Read it in the background; documents asking meanwhile wait for it.
+        let first = LOADING.with(|l| {
+            let mut loading = l.borrow_mut();
+            let waiting = loading.entry(language.clone()).or_default();
+            waiting.push(Rc::downgrade(self));
+            waiting.len() == 1
+        });
+        if !first {
+            return;
+        }
+        let Some(dictionary) = installed.into_iter().find(|d| d.language == language) else { return };
+        glib::MainContext::default().spawn_local(async move {
+            let read = gio::spawn_blocking(move || spelling::load(&dictionary)).await;
+            let waiting = LOADING.with(|l| l.borrow_mut().remove(&language)).unwrap_or_default();
+            let dictionary = match read {
+                Ok(Ok(dictionary)) => Arc::new(dictionary),
+                Ok(Err(e)) => {
+                    log::warn!("Could not read the {} dictionary: {}", language, e);
+                    return;
+                }
+                Err(_) => return,
+            };
+            DICTIONARIES.with(|d| d.borrow_mut().insert(language.clone(), dictionary.clone()));
+            for spell in waiting.iter().filter_map(Weak::upgrade) {
+                spell.speller.replace(Some(Speller::new(language.clone(), dictionary.clone(), personal())));
+                spell.recheck();
+            }
+        });
+    }
+
+    fn schedule(self: &Rc<Self>, delay: Duration) {
+        if !self.enabled.get() {
+            return;
+        }
+        if let Some(timer) = self.timer.take() {
+            timer.remove();
+        }
+        let weak = Rc::downgrade(self);
+        let timer = glib::timeout_add_local_once(delay, move || {
+            if let Some(spell) = weak.upgrade() {
+                spell.timer.replace(None);
+                spell.recheck();
+            }
+        });
+        self.timer.replace(Some(timer));
+    }
+
+    /// Underline the misspelled words on screen and around it.
+    pub fn recheck(&self) {
+        let buffer = self.view.buffer();
+        let Some(source_buffer) = buffer.downcast_ref::<sourceview5::Buffer>() else { return };
+        let speller = self.speller.borrow().clone();
+        let (Some(speller), true) = (speller, self.enabled.get()) else {
+            buffer.remove_tag(&self.tag, &buffer.start_iter(), &buffer.end_iter());
+            return;
+        };
+        // The lines to check.
+        let visible = self.view.visible_rect();
+        let (top, _) = self.view.line_at_y(visible.y());
+        let (bottom, _) = self.view.line_at_y(visible.y() + visible.height());
+        let first = (top.line() - MARGIN_LINES).max(0);
+        let last = (bottom.line() + MARGIN_LINES).min(buffer.line_count() - 1);
+        let start = buffer.iter_at_line(first).unwrap_or_else(|| buffer.start_iter());
+        let mut end = buffer.iter_at_line(last).unwrap_or_else(|| buffer.end_iter());
+        end.forward_to_line_end();
+        // Comments and strings are known once highlighted.
+        source_buffer.ensure_highlight(&start, &end);
+        buffer.remove_tag(&self.tag, &start, &end);
+
+        let prose = source_buffer.language().map_or(true, |l| PROSE.contains(&l.id().as_str()));
+        let cursor = buffer.iter_at_mark(&buffer.get_insert()).offset();
+        for line in first..=last {
+            let Some(line_start) = buffer.iter_at_line(line) else { continue };
+            let mut line_end = line_start;
+            if !line_end.ends_line() {
+                line_end.forward_to_line_end();
+            }
+            let text = buffer.text(&line_start, &line_end, false);
+            for word in spelling::words(&text) {
+                let from = buffer.iter_at_offset(line_start.offset() + word.start as i32);
+                let to = buffer.iter_at_offset(line_start.offset() + word.end as i32);
+                // Not the word being typed.
+                if from.offset() <= cursor && cursor <= to.offset() {
+                    continue;
+                }
+                let checked = !source_buffer.iter_has_context_class(&from, "no-spell-check")
+                    && (prose
+                        || source_buffer.iter_has_context_class(&from, "comment")
+                        || source_buffer.iter_has_context_class(&from, "string"));
+                if checked && !speller.check(&word.text) {
+                    buffer.apply_tag(&self.tag, &from, &to);
+                }
+            }
+        }
+    }
+
+    /// The words underlined now, for tests.
+    pub fn misspelled(&self) -> Vec<String> {
+        let buffer = self.view.buffer();
+        let mut found = Vec::new();
+        let mut iter = buffer.start_iter();
+        loop {
+            if iter.starts_tag(Some(&self.tag)) {
+                let mut end = iter;
+                end.forward_to_tag_toggle(Some(&self.tag));
+                found.push(buffer.text(&iter, &end, false).to_string());
+            }
+            if !iter.forward_to_tag_toggle(Some(&self.tag)) {
+                break;
+            }
+        }
+        found
+    }
+
+    /// Spellings in the right-click menu of a misspelled word.
+    fn setup_menu(self: &Rc<Self>) {
+        let group = gio::SimpleActionGroup::new();
+        let weak = Rc::downgrade(self);
+        let replace = gio::SimpleAction::new("replace", Some(glib::VariantTy::STRING));
+        replace.connect_activate(move |_, value| {
+            let (Some(spell), Some(with)) = (weak.upgrade(), value.and_then(|v| v.get::<String>())) else { return };
+            spell.replace_clicked(&with);
+        });
+        group.add_action(&replace);
+        for (name, keep) in [("add", true), ("ignore", false)] {
+            let action = gio::SimpleAction::new(name, None);
+            let weak = Rc::downgrade(self);
+            action.connect_activate(move |_, _| {
+                let Some(spell) = weak.upgrade() else { return };
+                let word = spell.clicked.borrow().as_ref().map(|(_, _, w)| w.clone());
+                if let Some(word) = word {
+                    accept_word(&word, keep);
+                }
+            });
+            group.add_action(&action);
+        }
+        self.view.insert_action_group("spell", Some(&group));
+
+        let gesture = gtk4::GestureClick::new();
+        gesture.set_button(3);
+        gesture.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        let weak = Rc::downgrade(self);
+        gesture.connect_pressed(move |_, _, x, y| {
+            if let Some(spell) = weak.upgrade() {
+                spell.prepare_menu(x, y);
+            }
+        });
+        self.view.add_controller(gesture);
+    }
+
+    /// Before the right-click menu opens: offer spellings if the click is on
+    /// a misspelled word.
+    fn prepare_menu(&self, x: f64, y: f64) {
+        let (bx, by) = self.view.window_to_buffer_coords(gtk4::TextWindowType::Widget, x as i32, y as i32);
+        let word = self.view.iter_at_location(bx, by).and_then(|iter| self.misspelling_at(&iter));
+        self.clicked.replace(word.clone());
+        let base = self.base_menu.borrow().clone();
+        let Some((_, _, word)) = word else {
+            self.view.set_extra_menu(base.as_ref());
+            return;
+        };
+        let speller = self.speller.borrow().clone();
+        let suggestions = speller.map(|s| s.suggest(&word, SUGGESTIONS)).unwrap_or_default();
+        let spellings = gio::Menu::new();
+        if suggestions.is_empty() {
+            spellings.append(Some("(No suggestions)"), Some("spell.none"));
+        }
+        for suggestion in &suggestions {
+            let item = gio::MenuItem::new(Some(suggestion), None);
+            item.set_action_and_target_value(Some("spell.replace"), Some(&suggestion.to_variant()));
+            spellings.append_item(&item);
+        }
+        let choices = gio::Menu::new();
+        choices.append(Some(&format!("Add \u{201c}{}\u{201d} to Dictionary", word)), Some("spell.add"));
+        choices.append(Some("Ignore"), Some("spell.ignore"));
+        let menu = gio::Menu::new();
+        menu.append_section(None, &spellings);
+        menu.append_section(None, &choices);
+        if let Some(base) = base {
+            menu.append_section(None, &base);
+        }
+        self.view.set_extra_menu(Some(&menu));
+    }
+
+    /// The misspelled word at `iter`, if any.
+    fn misspelling_at(&self, iter: &gtk4::TextIter) -> Option<(i32, i32, String)> {
+        if !iter.has_tag(&self.tag) && !(iter.ends_tag(Some(&self.tag))) {
+            return None;
+        }
+        let mut start = *iter;
+        if !start.starts_tag(Some(&self.tag)) {
+            start.backward_to_tag_toggle(Some(&self.tag));
+        }
+        let mut end = start;
+        end.forward_to_tag_toggle(Some(&self.tag));
+        let word = self.view.buffer().text(&start, &end, false).to_string();
+        (!word.is_empty()).then_some((start.offset(), end.offset(), word))
+    }
+
+    /// Put `with` in place of the right-clicked misspelling.
+    fn replace_clicked(&self, with: &str) {
+        let Some((start, end, word)) = self.clicked.take() else { return };
+        let buffer = self.view.buffer();
+        let mut from = buffer.iter_at_offset(start);
+        let mut to = buffer.iter_at_offset(end);
+        // Only if the word is still there.
+        if buffer.text(&from, &to, false) != word {
+            return;
+        }
+        buffer.begin_user_action();
+        buffer.delete(&mut from, &mut to);
+        buffer.insert(&mut buffer.iter_at_offset(start), with);
+        buffer.end_user_action();
+    }
+
+    /// Act as the right-click menu would, for tests: right-click at character
+    /// `offset`, then choose a spelling (or None to read the menu's choices).
+    #[cfg(test)]
+    pub fn right_click(&self, offset: i32) -> Option<String> {
+        let iter = self.view.buffer().iter_at_offset(offset);
+        let word = self.misspelling_at(&iter);
+        self.clicked.replace(word.clone());
+        word.map(|(_, _, w)| w)
+    }
+
+    #[cfg(test)]
+    pub fn suggestions(&self, word: &str) -> Vec<String> {
+        self.speller.borrow().as_ref().map(|s| s.suggest(word, SUGGESTIONS)).unwrap_or_default()
+    }
+
+    #[cfg(test)]
+    pub fn choose(&self, action: &str, value: Option<&str>) {
+        match (action, value) {
+            ("replace", Some(with)) => self.replace_clicked(with),
+            ("add", _) | ("ignore", _) => {
+                let word = self.clicked.borrow().as_ref().map(|(_, _, w)| w.clone());
+                if let Some(word) = word {
+                    accept_word(&word, action == "add");
+                }
+            }
+            _ => {}
+        }
+    }
+}
+

@@ -362,6 +362,13 @@ impl PreferencesDialog {
         Self::add_check(
             &content,
             settings,
+            "Check spelling as you type (in code, comments and strings only)",
+            s.spell_check,
+            |s, on| s.spell_check = on,
+        );
+        Self::add_check(
+            &content,
+            settings,
             "Mark lines changed since the last Git commit",
             s.git_changes,
             |s, on| s.git_changes = on,

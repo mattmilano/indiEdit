@@ -242,6 +242,9 @@ impl MainWindow {
         if let Some(action) = self.lookup_action("git-blame").and_downcast::<gio::SimpleAction>() {
             action.set_state(&editor.git_blame_visible().to_variant());
         }
+        if let Some(action) = self.lookup_action("spell-check").and_downcast::<gio::SimpleAction>() {
+            action.set_state(&editor.spell_check().to_variant());
+        }
         self.schedule_git_status();
 
         let window = self.downgrade();
@@ -925,6 +928,22 @@ impl MainWindow {
         document_menu.append_submenu(Some("Encoding"), &encoding_menu);
         document_menu.append_submenu(Some("Reopen with Encoding"), &reopen_menu);
 
+        let spelling = gio::Menu::new();
+        spelling.append(Some("Check Spelling"), Some("win.spell-check"));
+        let languages = gio::Menu::new();
+        let installed = crate::editor::spell_view::installed();
+        if installed.is_empty() {
+            languages.append(Some("No dictionaries installed (install hunspell-en-us, say)"), Some("win.no-dictionaries"));
+        }
+        languages.append(Some("Your Language"), Some("win.spell-language::"));
+        for dictionary in &installed {
+            let item = gio::MenuItem::new(Some(&dictionary.language), None);
+            item.set_action_and_target_value(Some("win.spell-language"), Some(&dictionary.language.to_variant()));
+            languages.append_item(&item);
+        }
+        spelling.append_submenu(Some("Spelling Language"), &languages);
+        document_menu.append_section(None, &spelling);
+
         let reload_section = gio::Menu::new();
         reload_section.append(Some("Reload from Disk"), Some("win.reload-file"));
         document_menu.append_section(None, &reload_section);
@@ -1601,6 +1620,37 @@ impl MainWindow {
                 .build(),
         ];
         self.add_action_entries(git_actions);
+
+        let spell_actions = [
+            gio::ActionEntry::builder("spell-check")
+                .state(true.to_variant())
+                .activate(|win: &Self, action, _| {
+                    let Some(editor) = win.current_editor() else { return };
+                    let on = !editor.spell_check();
+                    editor.set_spell_check(on);
+                    action.set_state(&on.to_variant());
+                    if on && crate::editor::spell_view::installed().is_empty() {
+                        win.notice("No spelling dictionaries are installed (install hunspell-en-us, say)");
+                    }
+                })
+                .build(),
+            gio::ActionEntry::builder("spell-language")
+                .parameter_type(Some(glib::VariantTy::STRING))
+                .state(String::new().to_variant())
+                .activate(|win: &Self, action, value| {
+                    let Some(language) = value.and_then(|v| v.get::<String>()) else { return };
+                    action.set_state(&language.to_variant());
+                    // For every document, and from now on, as Preferences do.
+                    let mut settings = Settings::load();
+                    settings.spell_language = language;
+                    if let Err(e) = settings.save() {
+                        log::warn!("Failed to save settings: {}", e);
+                    }
+                    win.apply_settings(&settings);
+                })
+                .build(),
+        ];
+        self.add_action_entries(spell_actions);
 
         let bookmark_actions = [
             gio::ActionEntry::builder("toggle-bookmark")
@@ -3079,6 +3129,9 @@ impl MainWindow {
         // and let Vim have its Ctrl keys while it is on.
         if let Some(action) = self.lookup_action("vim-mode").and_downcast::<gio::SimpleAction>() {
             action.set_state(&settings.vim_mode.to_variant());
+        }
+        if let Some(action) = self.lookup_action("spell-language").and_downcast::<gio::SimpleAction>() {
+            action.set_state(&settings.spell_language.to_variant());
         }
         if let Some(app) = self.application().and_downcast::<IndiEditApp>() {
             app.set_vim_keys(settings.vim_mode);
