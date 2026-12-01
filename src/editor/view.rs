@@ -4,13 +4,16 @@
 #![allow(deprecated)]
 
 use crate::config::Settings;
-use crate::editor::TextBuffer;
+use crate::editor::codec::{self, EncodingChoice, FileFormat, Inexact, LineEnding};
 use glib::subclass::prelude::ObjectSubclassIsExt;
 use gtk4::prelude::*;
 use gtk4::glib;
 use sourceview5::prelude::*;
 use std::cell::RefCell;
 use std::path::Path;
+
+/// Something the user can do from the editor's notification banner.
+pub type BannerAction = (String, Box<dyn Fn(&EditorView)>);
 
 glib::wrapper! {
     pub struct EditorView(ObjectSubclass<imp::EditorView>)
@@ -110,12 +113,12 @@ impl EditorView {
         minimap.set_visible(settings.show_minimap);
         editor_box.append(&minimap);
 
+        self.append(&self.build_banner());
         self.append(&editor_box);
 
         self.imp().source_view.replace(Some(source_view.clone()));
         self.imp().scrolled_window.replace(Some(scrolled));
         self.imp().css_provider.replace(Some(css_provider));
-        self.imp().text_buffer.replace(Some(TextBuffer::new()));
         self.imp().minimap.replace(Some(minimap));
         self.imp().auto_close_brackets.set(settings.auto_close_brackets);
 
@@ -272,14 +275,13 @@ impl EditorView {
         }
     }
 
+    /// Open `path`, detecting its encoding and line endings.
     pub fn load_file(&self, path: &Path) -> Result<(), Box<dyn std::error::Error>> {
-        let text_buffer = TextBuffer::load_file(path)?;
-        let content = text_buffer.text();
+        let decoded = codec::decode(&std::fs::read(path)?, None)?;
+        self.replace_text(&decoded.text)?;
 
         if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
             let buffer = source_view.buffer();
-            buffer.set_text(&content);
-
             if let Some(sv_buffer) = buffer.downcast_ref::<sourceview5::Buffer>() {
                 let lang_manager = sourceview5::LanguageManager::default();
 
@@ -299,33 +301,259 @@ impl EditorView {
             }
 
             buffer.place_cursor(&buffer.start_iter());
-            // Replacing the text marks the buffer modified; a freshly opened
-            // file matches what is on disk.
-            buffer.set_modified(false);
         }
 
-        self.imp().text_buffer.replace(Some(text_buffer));
-        self.imp().file_path.replace(Some(path.to_path_buf()));
-
+        self.finish_load(path, &decoded);
         Ok(())
     }
 
-    pub fn save_file(&self, path: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    /// Read this document's file again, decoding it as `encoding`: the fix
+    /// when detection guessed wrong. Unsaved changes are discarded, so ask
+    /// first. The cursor stays on the same line.
+    pub fn reload_with_encoding(
+        &self,
+        encoding: &'static encoding_rs::Encoding,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let path = self.imp().file_path.borrow().clone().ok_or("This document has not been saved to a file yet.")?;
+        let decoded = codec::decode(&std::fs::read(&path)?, Some(encoding))?;
+        let line = self.cursor_position().0;
+        self.replace_text(&decoded.text)?;
+        self.place_cursor_on_line(line);
+        self.finish_load(&path, &decoded);
+        Ok(())
+    }
+
+    /// Put `text` in the buffer, replacing everything, as a step that cannot
+    /// be undone. Checks that all of it arrived: GTK silently drops text it
+    /// cannot hold, and an editor showing half a file would save half a file.
+    fn replace_text(&self, text: &str) -> Result<(), String> {
+        let borrow = self.imp().source_view.borrow();
+        let Some(source_view) = borrow.as_ref() else { return Ok(()) };
+        let buffer = source_view.buffer();
+        buffer.set_text(text);
+        if buffer.char_count() as usize != text.chars().count() {
+            buffer.set_text("");
+            return Err("The file could not be loaded completely, so it was not opened.".into());
+        }
+        Ok(())
+    }
+
+    fn place_cursor_on_line(&self, line: i32) {
         if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
             let buffer = source_view.buffer();
-            let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), true);
-
-            std::fs::write(path, text.as_bytes())?;
-
-            if let Some(tb) = self.imp().text_buffer.borrow_mut().as_mut() {
-                tb.mark_saved();
+            let target = (line - 1).clamp(0, (buffer.line_count() - 1).max(0));
+            if let Some(iter) = buffer.iter_at_line(target) {
+                buffer.place_cursor(&iter);
             }
-
-            self.imp().file_path.replace(Some(path.to_path_buf()));
-            buffer.set_modified(false);
         }
+    }
 
+    /// Record what was just read from `path`, and warn if saving it back
+    /// unchanged would not reproduce the file.
+    fn finish_load(&self, path: &Path, decoded: &codec::Decoded) {
+        if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
+            // Replacing the text marks the buffer modified, but it now matches
+            // what is on disk.
+            source_view.buffer().set_modified(false);
+        }
+        self.imp().file_path.replace(Some(path.to_path_buf()));
+        self.imp().format.set(decoded.format);
+        self.imp().inexact.set(decoded.inexact);
+
+        let encoding = decoded.format.encoding_label();
+        let warning = match decoded.inexact {
+            None => None,
+            Some(Inexact::MixedLineEndings) => Some(format!(
+                "This file mixes line endings. Saving will make them all {}; to use a different \
+                 ending, choose one from Document \u{25b8} Line Endings.",
+                decoded.format.line_ending.label()
+            )),
+            Some(Inexact::InvalidBytes) => Some(format!(
+                "Parts of this file could not be read as {} and are shown as \u{FFFD}. If the text \
+                 looks wrong, choose its encoding from Document \u{25b8} Reopen with Encoding.",
+                encoding
+            )),
+            Some(Inexact::NotRoundTrip) => Some(format!(
+                "Some characters in this file are stored in an unusual form of {}, so saving it \
+                 will change those bytes.",
+                encoding
+            )),
+        };
+        match warning {
+            Some(message) => self.show_banner(&message, vec![dismiss_action()]),
+            None => self.hide_banner(),
+        }
+        self.notify_format_changed();
+    }
+
+    /// Save to `path` in the document's format. The file is replaced in one
+    /// step, so a failure part way through leaves the old version intact.
+    pub fn save_file(&self, path: &Path) -> Result<(), Box<dyn std::error::Error>> {
+        let bytes = codec::encode(&self.text(), &self.format())?;
+        gio::File::for_path(path).replace_contents(
+            &bytes,
+            None,
+            false,
+            gio::FileCreateFlags::NONE,
+            gio::Cancellable::NONE,
+        )?;
+
+        self.imp().file_path.replace(Some(path.to_path_buf()));
+        // The file now holds exactly what was saved.
+        self.imp().inexact.set(None);
+        self.hide_banner();
+        if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
+            source_view.buffer().set_modified(false);
+        }
         Ok(())
+    }
+
+    /// How the document will be written: encoding, byte order mark, and line
+    /// endings. New documents are UTF-8 with LF.
+    pub fn format(&self) -> FileFormat {
+        self.imp().format.get()
+    }
+
+    /// Choose the line ending to save with. Counts as an unsaved change.
+    pub fn set_line_ending(&self, ending: LineEnding) {
+        let mut format = self.format();
+        if format.line_ending == ending {
+            return;
+        }
+        format.line_ending = ending;
+        self.imp().format.set(format);
+        self.mark_modified();
+        self.notify_format_changed();
+    }
+
+    /// Choose the encoding to save with. Counts as an unsaved change. Refused,
+    /// with the first offending character, if the encoding cannot represent
+    /// the document.
+    pub fn set_encoding(&self, choice: &EncodingChoice) -> Result<(), codec::EncodeError> {
+        let mut format = self.format();
+        if format.encoding == choice.encoding && format.bom == choice.bom {
+            return Ok(());
+        }
+        format.encoding = choice.encoding;
+        format.bom = choice.bom;
+        codec::encode(&self.text(), &format)?;
+        self.imp().format.set(format);
+        self.mark_modified();
+        self.notify_format_changed();
+        Ok(())
+    }
+
+    /// Why saving would change parts of the file the user has not edited, if
+    /// it would: the file had bytes that could not be read in its encoding.
+    pub fn save_risk(&self) -> Option<String> {
+        let encoding = self.format().encoding_label();
+        match self.imp().inexact.get()? {
+            Inexact::MixedLineEndings => None,
+            Inexact::InvalidBytes => Some(format!(
+                "Parts of this file could not be read as {} and are shown as \u{FFFD}. Saving \
+                 writes that character in place of the original bytes.",
+                encoding
+            )),
+            Inexact::NotRoundTrip => Some(format!(
+                "Some characters in this file are stored in an unusual form of {}, and saving \
+                 writes them in the standard form.",
+                encoding
+            )),
+        }
+    }
+
+    fn mark_modified(&self) {
+        if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
+            source_view.buffer().set_modified(true);
+        }
+    }
+
+    /// Be told when the encoding or line ending changes, for the status bar.
+    pub fn connect_format_changed<F: Fn() + 'static>(&self, callback: F) {
+        self.imp().format_callback.replace(Some(Box::new(callback)));
+    }
+
+    fn notify_format_changed(&self) {
+        if let Some(callback) = self.imp().format_callback.borrow().as_ref() {
+            callback();
+        }
+    }
+
+    fn build_banner(&self) -> gtk4::Revealer {
+        install_banner_style();
+
+        let label = gtk4::Label::new(None);
+        label.set_wrap(true);
+        label.set_xalign(0.0);
+        label.set_hexpand(true);
+
+        let buttons = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+        buttons.set_valign(gtk4::Align::Center);
+
+        let bar = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
+        bar.add_css_class("indiedit-banner");
+        bar.append(&gtk4::Image::from_icon_name("dialog-warning-symbolic"));
+        bar.append(&label);
+        bar.append(&buttons);
+
+        let revealer = gtk4::Revealer::new();
+        revealer.set_transition_type(gtk4::RevealerTransitionType::SlideDown);
+        revealer.set_child(Some(&bar));
+
+        self.imp().banner.replace(Some(imp::Banner { revealer: revealer.clone(), label, buttons }));
+        revealer
+    }
+
+    /// Show a notice above the text with a button for each action, replacing
+    /// any notice already showing.
+    pub fn show_banner(&self, message: &str, actions: Vec<BannerAction>) {
+        let borrow = self.imp().banner.borrow();
+        let Some(banner) = borrow.as_ref() else { return };
+        banner.label.set_text(message);
+        while let Some(child) = banner.buttons.first_child() {
+            banner.buttons.remove(&child);
+        }
+        for (label, action) in actions {
+            let button = gtk4::Button::with_label(&label);
+            let editor = self.downgrade();
+            button.connect_clicked(move |_| {
+                if let Some(editor) = editor.upgrade() {
+                    action(&editor);
+                }
+            });
+            banner.buttons.append(&button);
+        }
+        banner.revealer.set_reveal_child(true);
+    }
+
+    pub fn hide_banner(&self) {
+        if let Some(banner) = self.imp().banner.borrow().as_ref() {
+            banner.revealer.set_reveal_child(false);
+        }
+    }
+
+    /// The notice showing above the text, if any.
+    #[cfg(test)]
+    pub(crate) fn banner_text(&self) -> Option<String> {
+        let borrow = self.imp().banner.borrow();
+        let banner = borrow.as_ref()?;
+        banner.revealer.reveals_child().then(|| banner.label.text().to_string())
+    }
+
+    /// The banner's buttons, for tests to press.
+    #[cfg(test)]
+    pub(crate) fn banner_buttons(&self) -> Vec<gtk4::Button> {
+        let mut buttons = Vec::new();
+        if let Some(banner) = self.imp().banner.borrow().as_ref() {
+            let mut child = banner.buttons.first_child();
+            while let Some(widget) = child {
+                child = widget.next_sibling();
+                if let Ok(button) = widget.downcast::<gtk4::Button>() {
+                    buttons.push(button);
+                }
+            }
+        }
+        buttons
     }
 
     pub fn is_modified(&self) -> bool {
@@ -1088,6 +1316,34 @@ impl EditorView {
     }
 }
 
+/// A banner button that just closes the banner.
+fn dismiss_action() -> BannerAction {
+    ("OK".to_string(), Box::new(|editor: &EditorView| editor.hide_banner()))
+}
+
+/// Give the editor banner its tint, once per display.
+fn install_banner_style() {
+    thread_local! {
+        static INSTALLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    if INSTALLED.get() {
+        return;
+    }
+    if let Some(display) = gtk4::gdk::Display::default() {
+        let provider = gtk4::CssProvider::new();
+        provider.load_from_string(
+            ".indiedit-banner { padding: 6px 12px; background-color: alpha(#f6d32d, 0.25); \
+             border-bottom: 1px solid alpha(#000000, 0.15); }",
+        );
+        gtk4::style_context_add_provider_for_display(
+            &display,
+            &provider,
+            gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
+        INSTALLED.set(true);
+    }
+}
+
 /// Scroll so the cursor is visible, including in a view that was only just
 /// created, such as the tab a search result opens.
 ///
@@ -1140,11 +1396,23 @@ mod imp {
     use std::cell::Cell;
     use std::path::PathBuf;
 
+    /// The notice area above the text.
+    pub struct Banner {
+        pub revealer: gtk4::Revealer,
+        pub label: gtk4::Label,
+        pub buttons: gtk4::Box,
+    }
+
     pub struct EditorView {
         pub source_view: RefCell<Option<sourceview5::View>>,
         pub scrolled_window: RefCell<Option<gtk4::ScrolledWindow>>,
-        pub text_buffer: RefCell<Option<TextBuffer>>,
         pub file_path: RefCell<Option<PathBuf>>,
+        /// How the document is written when saved.
+        pub format: Cell<FileFormat>,
+        /// Set when the file as read cannot be written back byte for byte.
+        pub inexact: Cell<Option<Inexact>>,
+        pub banner: RefCell<Option<Banner>>,
+        pub format_callback: RefCell<Option<Box<dyn Fn()>>>,
         pub language_name: RefCell<String>,
         pub css_provider: RefCell<Option<gtk4::CssProvider>>,
         pub search_context: RefCell<Option<sourceview5::SearchContext>>,
@@ -1159,8 +1427,11 @@ mod imp {
             Self {
                 source_view: RefCell::new(None),
                 scrolled_window: RefCell::new(None),
-                text_buffer: RefCell::new(None),
                 file_path: RefCell::new(None),
+                format: Cell::new(FileFormat::default()),
+                inexact: Cell::new(None),
+                banner: RefCell::new(None),
+                format_callback: RefCell::new(None),
                 language_name: RefCell::new("Plain Text".to_string()),
                 css_provider: RefCell::new(None),
                 search_context: RefCell::new(None),

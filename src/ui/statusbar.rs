@@ -126,6 +126,19 @@ impl StatusBar {
         self.update_selection(sel_lines, sel_chars);
 
         self.update_language(&editor.language_name());
+
+        let format = editor.format();
+        self.update_encoding(&format.encoding_label());
+        self.update_line_ending(format.line_ending.label());
+    }
+
+    /// The encoding and line ending shown, for tests.
+    #[cfg(test)]
+    pub(crate) fn format_text(&self) -> (String, String) {
+        let text = |label: &RefCell<Option<gtk4::Label>>| {
+            label.borrow().as_ref().map(|l| l.text().to_string()).unwrap_or_default()
+        };
+        (text(&self.imp().encoding_label), text(&self.imp().line_ending_label))
     }
 }
 

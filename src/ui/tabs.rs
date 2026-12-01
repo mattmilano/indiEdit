@@ -49,6 +49,9 @@ impl TabView {
             move |_, page, _| {
                 if let Some(editor) = page.downcast_ref::<EditorView>() {
                     tab_view.update_active_editor(editor);
+                    if let Some(callback) = tab_view.imp().current_changed.borrow().as_ref() {
+                        callback(editor);
+                    }
                 }
             }
         ));
@@ -226,10 +229,46 @@ impl TabView {
         Ok(())
     }
 
+    /// Be told which document a tab switch brings forward. Called during the
+    /// switch, before [`Self::current_editor`] reflects it.
+    pub fn connect_current_changed<F: Fn(&EditorView) + 'static>(&self, callback: F) {
+        self.imp().current_changed.replace(Some(Box::new(callback)));
+    }
+
     /// Save `editor`, first asking for a file name if it is untitled. Calls
     /// `done(true)` once it is saved, or `done(false)` if the user cancelled or
     /// the save failed (failures are reported to the user).
+    ///
+    /// If saving would change parts of the file the user never edited (it had
+    /// bytes that could not be read in its encoding), asks first.
     pub fn save_interactive<F: FnOnce(bool) + 'static>(&self, editor: &EditorView, done: F) {
+        let Some(risk) = editor.save_risk() else {
+            self.save_unchecked(editor, done);
+            return;
+        };
+        let dialog = gtk4::AlertDialog::builder()
+            .modal(true)
+            .message(format!("Save \u{201c}{}\u{201d} anyway?", self.title_of(editor)))
+            .detail(format!(
+                "{}\n\nTo read the file differently instead, choose Document \u{25b8} Reopen with Encoding.",
+                risk
+            ))
+            .buttons(["Cancel", "Save Anyway"])
+            .cancel_button(0)
+            .default_button(0)
+            .build();
+        let tab_view = self.clone();
+        let editor = editor.clone();
+        dialog.choose(self.parent_window().as_ref(), gio::Cancellable::NONE, move |result| {
+            if matches!(result, Ok(1)) {
+                tab_view.save_unchecked(&editor, done);
+            } else {
+                done(false);
+            }
+        });
+    }
+
+    fn save_unchecked<F: FnOnce(bool) + 'static>(&self, editor: &EditorView, done: F) {
         match self.path_of(editor) {
             Some(path) => done(self.save_reporting_errors(editor, &path)),
             None => self.save_as_interactive(editor, done),
@@ -351,11 +390,16 @@ impl TabView {
     }
 
     /// Save every modified document that already has a file, without asking.
-    /// Untitled documents are left alone. Returns how many were saved.
+    /// Untitled documents are left alone, as are documents that need the
+    /// user's go-ahead to save (see [`Self::save_interactive`]). Returns how
+    /// many were saved.
     pub fn auto_save(&self) -> usize {
         let mut saved = 0;
         for editor in self.unsaved_editors() {
             let Some(path) = self.path_of(&editor) else { continue };
+            if editor.save_risk().is_some() {
+                continue;
+            }
             match self.save_editor(&editor, &path) {
                 Ok(()) => {
                     log::debug!("Auto-saved {:?}", path);
@@ -759,6 +803,7 @@ mod imp {
         pub active_editor: RefCell<Option<EditorView>>,
         pub untitled_counter: RefCell<u32>,
         pub default_folder: RefCell<Option<Box<dyn Fn() -> Option<PathBuf>>>>,
+        pub current_changed: RefCell<Option<Box<dyn Fn(&EditorView)>>>,
     }
 
     impl Default for TabView {
@@ -773,6 +818,7 @@ mod imp {
                 active_editor: RefCell::new(None),
                 untitled_counter: RefCell::new(0),
                 default_folder: RefCell::new(None),
+                current_changed: RefCell::new(None),
             }
         }
     }

@@ -6,9 +6,11 @@
 //! the selection (or whole document), applying one of these, and writing the
 //! result back inside a single undo group.
 //!
-//! The GtkTextBuffer always stores text with `\n` line endings internally
-//! (the file's original line ending is only re-applied on save), so these
-//! helpers only ever need to reason about `\n`.
+//! Documents are edited with `\n` line breaks: a file's own line endings are
+//! converted when it is opened and restored when it is saved (see
+//! `editor::codec`), so these helpers only need to reason about `\n`. Text
+//! pasted from elsewhere can still carry a stray `\r`, which they treat as an
+//! ordinary character; saving converts it back to a line break.
 
 /// Split `text` into logical lines, remembering whether it ended with a
 /// trailing newline so it can be faithfully reconstructed.

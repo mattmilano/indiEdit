@@ -1,5 +1,6 @@
 use crate::app::IndiEditApp;
 use crate::config::{RecentFiles, Session, Settings};
+use crate::editor::codec::{self, LineEnding};
 use crate::editor::EditorView;
 use crate::ui::{PreferencesDialog, SearchBar, SearchDialog, Sidebar, StatusBar, TabView, TerminalPanel};
 use crate::utils::WidgetMarginExt;
@@ -122,11 +123,110 @@ impl MainWindow {
 
         self.connect_sidebar_signals();
 
-        // Untitled documents are saved, by default, into the project folder.
-        let window = self.downgrade();
         if let Some(tab_view) = self.imp().tab_view.borrow().as_ref() {
+            // Untitled documents are saved, by default, into the project folder.
+            let window = self.downgrade();
             tab_view.set_default_folder(move || window.upgrade().and_then(|w| w.start_folder()));
+
+            let window = self.downgrade();
+            tab_view.connect_current_changed(move |editor| {
+                if let Some(window) = window.upgrade() {
+                    window.follow_editor(editor);
+                }
+            });
         }
+    }
+
+    /// Point the status bar and the Document menu at `editor`, the document
+    /// now in front, and keep them up to date as it changes.
+    fn follow_editor(&self, editor: &EditorView) {
+        self.imp().followed_editor.set(Some(editor));
+
+        let window = self.downgrade();
+        let followed = editor.downgrade();
+        editor.connect_cursor_moved(move |line, column| {
+            let (Some(window), Some(editor)) = (window.upgrade(), followed.upgrade()) else { return };
+            if !window.is_following(&editor) {
+                return;
+            }
+            let status_bar = window.imp().status_bar.borrow().clone();
+            if let Some(status_bar) = status_bar {
+                status_bar.update_position(line, column);
+                let (lines, chars) = editor.selection_info();
+                status_bar.update_selection(lines, chars);
+            }
+        });
+
+        let window = self.downgrade();
+        let followed = editor.downgrade();
+        editor.connect_format_changed(move || {
+            let (Some(window), Some(editor)) = (window.upgrade(), followed.upgrade()) else { return };
+            if window.is_following(&editor) {
+                window.show_document_state(&editor);
+            }
+        });
+
+        self.show_document_state(editor);
+    }
+
+    fn is_following(&self, editor: &EditorView) -> bool {
+        self.imp().followed_editor.upgrade().as_ref() == Some(editor)
+    }
+
+    /// Show `editor`'s position, language, encoding, and line ending, and tick
+    /// its encoding and line ending in the Document menu.
+    fn show_document_state(&self, editor: &EditorView) {
+        if let Some(status_bar) = self.imp().status_bar.borrow().as_ref() {
+            status_bar.update_from_editor(editor);
+        }
+        let format = editor.format();
+        let set_state = |name: &str, state: &str| {
+            if let Some(action) = self.lookup_action(name).and_downcast::<gio::SimpleAction>() {
+                action.set_state(&state.to_variant());
+            }
+        };
+        set_state("line-ending", format.line_ending.id());
+        set_state("encoding", &format.encoding_id());
+    }
+
+    /// Read the current document again as `id` (an encoding from the Document
+    /// menu), after confirming if that would discard unsaved changes.
+    fn reopen_with_encoding(&self, id: &str) {
+        let Some(choice) = codec::encoding_choice(id) else { return };
+        let Some(editor) = self.current_editor() else { return };
+        let tab_view = self.imp().tab_view.borrow().clone();
+        if tab_view.as_ref().and_then(|t| t.path_of(&editor)).is_none() {
+            self.show_message(
+                "Nothing to Reopen",
+                "This document has not been saved to a file yet, so there is nothing to read again.",
+            );
+            return;
+        }
+
+        let window = self.clone();
+        let target = editor.clone();
+        let reopen = move || match target.reload_with_encoding(choice.encoding) {
+            Ok(()) => window.show_document_state(&target),
+            Err(e) => window.show_message("Could Not Reopen", &e.to_string()),
+        };
+        if !editor.is_modified() {
+            reopen();
+            return;
+        }
+        let name = tab_view.map(|t| t.title_of(&editor)).unwrap_or_default();
+        let dialog = gtk4::AlertDialog::builder()
+            .modal(true)
+            .message(format!("Discard changes to \u{201c}{}\u{201d} and reopen it?", name))
+            .detail("Reopening reads the file from disk again, so your unsaved changes will be lost.")
+            .buttons(["Cancel", "Discard and Reopen"])
+            .cancel_button(0)
+            .default_button(0)
+            .build();
+        dialog.choose(Some(self), gio::Cancellable::NONE, move |result| {
+            if matches!(result, Ok(1)) {
+                reopen();
+            }
+        });
     }
 
     fn create_header_bar(&self) -> gtk4::HeaderBar {
@@ -362,6 +462,35 @@ impl MainWindow {
         view_menu.append_section(None, &view_fold);
 
         menu.append_submenu(Some("View"), &view_menu);
+
+        // Document menu: how the current file is stored on disk.
+        let document_menu = gio::Menu::new();
+
+        let endings_menu = gio::Menu::new();
+        for ending in LineEnding::ALL {
+            endings_menu.append(
+                Some(ending.menu_label()),
+                Some(&format!("win.line-ending::{}", ending.id())),
+            );
+        }
+        document_menu.append_submenu(Some("Line Endings"), &endings_menu);
+
+        let encoding_menu = gio::Menu::new();
+        let reopen_menu = gio::Menu::new();
+        for choice in codec::ENCODINGS {
+            encoding_menu.append(Some(choice.menu_label), Some(&format!("win.encoding::{}", choice.id)));
+            // A byte order mark makes no difference to how a file is read.
+            if !(choice.bom && choice.encoding == encoding_rs::UTF_8) {
+                reopen_menu.append(
+                    Some(choice.menu_label),
+                    Some(&format!("win.reopen-with-encoding::{}", choice.id)),
+                );
+            }
+        }
+        document_menu.append_submenu(Some("Encoding"), &encoding_menu);
+        document_menu.append_submenu(Some("Reopen with Encoding"), &reopen_menu);
+
+        menu.append_submenu(Some("Document"), &document_menu);
 
         // Help menu
         let help_menu = gio::Menu::new();
@@ -832,6 +961,51 @@ impl MainWindow {
             action_markup_close_tag,
             action_markup_entities,
         ]);
+
+        self.setup_document_actions();
+    }
+
+    /// The Document menu's choices. Line ending and encoding are radio
+    /// choices whose state tracks the document in front.
+    fn setup_document_actions(&self) {
+        let string = glib::VariantTy::STRING;
+
+        let line_ending = gio::ActionEntry::builder("line-ending")
+            .parameter_type(Some(string))
+            .state(LineEnding::Lf.id().to_variant())
+            .change_state(|win: &Self, _, value| {
+                let id = value.and_then(|v| v.get::<String>()).unwrap_or_default();
+                if let (Some(ending), Some(editor)) = (LineEnding::from_id(&id), win.current_editor()) {
+                    editor.set_line_ending(ending);
+                    win.show_document_state(&editor);
+                }
+            })
+            .build();
+
+        let encoding = gio::ActionEntry::builder("encoding")
+            .parameter_type(Some(string))
+            .state("utf-8".to_variant())
+            .change_state(|win: &Self, _, value| {
+                let id = value.and_then(|v| v.get::<String>()).unwrap_or_default();
+                if let (Some(choice), Some(editor)) = (codec::encoding_choice(&id), win.current_editor()) {
+                    if let Err(e) = editor.set_encoding(choice) {
+                        win.show_message("Cannot Use This Encoding", &e.to_string());
+                    }
+                    win.show_document_state(&editor);
+                }
+            })
+            .build();
+
+        let reopen = gio::ActionEntry::builder("reopen-with-encoding")
+            .parameter_type(Some(string))
+            .activate(|win: &Self, _, value| {
+                if let Some(id) = value.and_then(|v| v.get::<String>()) {
+                    win.reopen_with_encoding(&id);
+                }
+            })
+            .build();
+
+        self.add_action_entries([line_ending, encoding, reopen]);
     }
 
     fn editor_action<F: Fn(&EditorView)>(&self, f: F) {
@@ -2476,6 +2650,8 @@ mod imp {
         /// Set once the user has dealt with unsaved changes, so the window can
         /// close without asking again.
         pub close_confirmed: std::cell::Cell<bool>,
+        /// The document the status bar and Document menu describe.
+        pub followed_editor: glib::WeakRef<EditorView>,
     }
 
     #[glib::object_subclass]

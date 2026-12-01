@@ -88,6 +88,109 @@ fn widgets() {
     check_goto_line_on_fresh_editor();
     check_find_in_files_dialog();
     check_unsaved_changes();
+    check_file_formats();
+}
+
+fn read_bytes(path: &std::path::Path) -> Vec<u8> {
+    std::fs::read(path).expect("read file")
+}
+
+/// Files keep their encoding and line endings through an edit and a save, and
+/// files that cannot be kept exactly say so before anything is overwritten.
+fn check_file_formats() {
+    use crate::editor::codec::{encoding_choice, LineEnding};
+    use std::os::unix::fs::PermissionsExt;
+
+    let tree = TempTree::new(&[]);
+    let open = |name: &str, bytes: &[u8]| {
+        let path = tree.path().join(name);
+        std::fs::write(&path, bytes).unwrap();
+        let editor = EditorView::new(&Settings::default());
+        editor.load_file(&path).map(|()| (editor, path))
+    };
+
+    // A Latin-1 file opens (it used to fail as invalid UTF-8), and saving an
+    // edit writes Latin-1 again.
+    let (latin, path) = open("latin.txt", b"Caf\xe9\n").expect("Latin-1 file opens");
+    assert_eq!(latin.text(), "Caf\u{e9}\n");
+    assert_eq!(latin.format().encoding_label(), "Windows-1252");
+    assert_eq!(latin.banner_text(), None);
+    type_at_end(&latin, "cr\u{e8}me\n");
+    latin.save_file(&path).unwrap();
+    assert_eq!(read_bytes(&path), b"Caf\xe9\ncr\xe8me\n");
+
+    // The status bar reports the real encoding and line ending.
+    let status = super::statusbar::StatusBar::new();
+    let (windows, path) = open("windows.txt", b"one\r\ntwo\r\n").unwrap();
+    status.update_from_editor(&windows);
+    assert_eq!(status.format_text(), ("UTF-8".to_string(), "CRLF".to_string()));
+
+    // Lines typed into a CRLF file are saved as CRLF, not LF.
+    type_at_end(&windows, "three\n");
+    windows.save_file(&path).unwrap();
+    assert_eq!(read_bytes(&path), b"one\r\ntwo\r\nthree\r\n");
+
+    // Choosing a different line ending is an unsaved change, saved as chosen.
+    windows.set_line_ending(LineEnding::Lf);
+    assert!(windows.is_modified());
+    windows.save_file(&path).unwrap();
+    assert_eq!(read_bytes(&path), b"one\ntwo\nthree\n");
+
+    // An encoding that cannot hold the text is refused, naming the culprit.
+    type_at_end(&windows, "\u{65e5}\n");
+    let err = windows.set_encoding(encoding_choice("windows-1252").unwrap()).unwrap_err();
+    assert_eq!((err.character, err.line), ('\u{65e5}', 4));
+    assert_eq!(windows.format().encoding_label(), "UTF-8");
+    windows.set_encoding(encoding_choice("utf-16le").unwrap()).unwrap();
+    windows.save_file(&path).unwrap();
+    assert_eq!(&read_bytes(&path)[..6], b"\xFF\xFEo\x00n\x00");
+    let (reopened, _) = open("windows.txt", &read_bytes(&path)).unwrap();
+    assert_eq!(reopened.text(), "one\ntwo\nthree\n\u{65e5}\n");
+
+    // Mixed line endings: a notice says what saving will do; OK dismisses it.
+    let (mixed, _) = open("mixed.txt", b"a\r\nb\r\nc\n").unwrap();
+    let notice = mixed.banner_text().expect("mixed line endings notice");
+    assert!(notice.contains("mixes line endings") && notice.contains("CRLF"), "{notice}");
+    assert!(mixed.save_risk().is_none(), "line endings alone need no confirmation");
+    mixed.banner_buttons()[0].emit_clicked();
+    assert_eq!(mixed.banner_text(), None);
+
+    // Reopening with the wrong encoding shows U+FFFD where bytes could not be
+    // read; saving then needs the user's go-ahead, so auto-save skips it.
+    let tabs = TabView::new(&Settings::default());
+    let latin_path = tree.path().join("latin.txt");
+    tabs.open_file(&latin_path);
+    let latin = tabs.current_editor().unwrap();
+    latin.reload_with_encoding(encoding_rs::UTF_8).unwrap();
+    assert_eq!(latin.text(), "Caf\u{FFFD}\ncr\u{FFFD}me\n");
+    assert!(latin.banner_text().expect("invalid bytes notice").contains("Reopen with Encoding"));
+    assert!(latin.save_risk().is_some());
+    type_at_end(&latin, "x");
+    assert_eq!(tabs.auto_save(), 0);
+    assert_eq!(read_bytes(&latin_path), b"Caf\xe9\ncr\xe8me\n");
+    // Reopening with the right encoding restores the text and clears the risk.
+    latin.reload_with_encoding(encoding_rs::WINDOWS_1252).unwrap();
+    assert_eq!(latin.text(), "Caf\u{e9}\ncr\u{e8}me\n");
+    assert!(latin.save_risk().is_none() && !latin.is_modified());
+
+    // Binary files are refused instead of opened half-empty.
+    let err = open("program.bin", b"\x7fELF\x02\x01\x00\x00").err().expect("binary refused");
+    assert!(err.to_string().contains("binary"), "{err}");
+
+    // Saving replaces the file in one step, through a symbolic link if that
+    // is what was opened, keeping the file's permissions.
+    let target = tree.path().join("target.txt");
+    std::fs::write(&target, "linked\n").unwrap();
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o640)).unwrap();
+    let link = tree.path().join("link.txt");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let linked = EditorView::new(&Settings::default());
+    linked.load_file(&link).unwrap();
+    type_at_end(&linked, "edited\n");
+    linked.save_file(&link).unwrap();
+    assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink(), "link replaced by a file");
+    assert_eq!(read(&target), "linked\nedited\n");
+    assert_eq!(std::fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o640);
 }
 
 /// Type `text` at the end of a document, as the user would.
