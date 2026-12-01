@@ -180,6 +180,7 @@ impl EditorView {
         self.setup_build_marks(&source_view);
         self.setup_lsp_marks(&source_view);
         self.setup_definition_click(&source_view);
+        self.setup_context_menu(&source_view);
 
         install_completion_css();
 
@@ -193,6 +194,7 @@ impl EditorView {
         // documents no server follows.
         completion.add_provider(&crate::lsp::completion::LspCompletionProvider::new(self));
         source_view.hover().add_provider(&crate::lsp::hover::LspHoverProvider::new(self));
+        self.imp().signature_hints.replace(Some(crate::lsp::signature::SignatureHints::new(self, &source_view)));
 
         self.imp().style_prefs.set(StylePrefs::from(settings));
         self.apply_style();
@@ -283,10 +285,59 @@ impl EditorView {
         self.imp().vim_handler.replace(Some(Box::new(handler)));
     }
 
+    /// Show the parameters of the call the cursor is in, if the language
+    /// server knows them.
+    pub fn show_signature_hints(&self) {
+        if let Some(hints) = self.imp().signature_hints.borrow().clone() {
+            hints.request(crate::lsp::actions::SignatureTrigger::Invoked);
+        }
+    }
+
+    /// The signature hint showing, if any.
+    pub fn signature_hint(&self) -> Option<String> {
+        self.imp().signature_hints.borrow().as_ref().and_then(|h| h.text())
+    }
+
+    /// The signature hints, for tests.
+    #[cfg(test)]
+    pub(crate) fn signature_hints(&self) -> Option<std::rc::Rc<crate::lsp::signature::SignatureHints>> {
+        self.imp().signature_hints.borrow().clone()
+    }
+
     /// Call `handler` when the text is Ctrl+clicked where a language server
     /// can find definitions, after moving the cursor to the click.
     pub fn connect_definition_click<F: Fn(&EditorView) + 'static>(&self, handler: F) {
         self.imp().definition_handler.replace(Some(Box::new(handler)));
+    }
+
+    /// Code items in the text's right-click menu, and a right-click that
+    /// moves the cursor (outside a selection) so they act where clicked.
+    fn setup_context_menu(&self, source_view: &sourceview5::View) {
+        let code = gio::Menu::new();
+        code.append(Some("Go to Definition"), Some("win.go-to-definition"));
+        code.append(Some("Find References"), Some("win.find-references"));
+        code.append(Some("Quick Fix..."), Some("win.quick-fix"));
+        code.append(Some("Rename Symbol..."), Some("win.rename-symbol"));
+        code.append(Some("Format Document"), Some("win.format-document"));
+        let menu = gio::Menu::new();
+        menu.append_section(None, &code);
+        source_view.set_extra_menu(Some(&menu));
+
+        let gesture = gtk4::GestureClick::new();
+        gesture.set_button(3);
+        gesture.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        let view = source_view.downgrade();
+        gesture.connect_pressed(move |_, _, x, y| {
+            let Some(view) = view.upgrade() else { return };
+            let (bx, by) = view.window_to_buffer_coords(gtk4::TextWindowType::Widget, x as i32, y as i32);
+            let Some(iter) = view.iter_at_location(bx, by) else { return };
+            let buffer = view.buffer();
+            let inside = buffer.selection_bounds().is_some_and(|(a, b)| a <= iter && iter <= b);
+            if !inside {
+                buffer.place_cursor(&iter);
+            }
+        });
+        source_view.add_controller(gesture);
     }
 
     fn setup_definition_click(&self, source_view: &sourceview5::View) {
@@ -561,6 +612,12 @@ impl EditorView {
 
     /// The language server's problems covering `iter`, most severe first.
     pub fn lsp_diagnostics_at(&self, iter: &gtk4::TextIter) -> Vec<Diagnostic> {
+        self.lsp_diagnostics_in(iter.offset(), iter.offset())
+    }
+
+    /// The language server's problems touching the text from character
+    /// offset `from` to `to`, worst first.
+    pub fn lsp_diagnostics_in(&self, from: i32, to: i32) -> Vec<Diagnostic> {
         let Some(buffer) = self.text_buffer() else { return Vec::new() };
         let mut found: Vec<Diagnostic> = self
             .imp()
@@ -569,7 +626,7 @@ impl EditorView {
             .iter()
             .filter(|(start, end, _)| {
                 let (start, end) = (buffer.iter_at_mark(start), buffer.iter_at_mark(end));
-                start.offset() <= iter.offset() && iter.offset() <= end.offset()
+                start.offset() <= to && from <= end.offset()
             })
             .map(|(_, _, d)| d.clone())
             .collect();
@@ -2643,6 +2700,8 @@ mod imp {
         pub vim_bar: RefCell<Option<(gtk4::Box, gtk4::Label, gtk4::Label)>>,
         pub vim_handler: RefCell<Option<VimHandler>>,
         pub definition_handler: RefCell<Option<Box<dyn Fn(&super::EditorView)>>>,
+        /// Parameter hints while a call is typed.
+        pub signature_hints: RefCell<Option<std::rc::Rc<crate::lsp::signature::SignatureHints>>>,
     }
 
     impl Default for EditorView {
@@ -2683,6 +2742,7 @@ mod imp {
                 vim_bar: RefCell::new(None),
                 vim_handler: RefCell::new(None),
                 definition_handler: RefCell::new(None),
+                signature_hints: RefCell::new(None),
             }
         }
     }
@@ -2699,6 +2759,9 @@ mod imp {
             // Stop offering this document's words once its tab is gone.
             if let Some(view) = self.source_view.borrow().as_ref() {
                 super::shared_words().unregister(&view.buffer());
+            }
+            if let Some(hints) = self.signature_hints.take() {
+                hints.detach();
             }
             // And tell its language server it is closed.
             if let Some(uri) = self.lsp_uri.take() {

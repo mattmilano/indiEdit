@@ -75,7 +75,11 @@ pub struct Client {
     errors: Arc<Mutex<VecDeque<String>>>,
     on_notification: RefCell<Option<NotificationHandler>>,
     on_state: RefCell<Option<Box<dyn Fn(&Client)>>>,
+    on_apply_edit: RefCell<Option<ApplyEditHandler>>,
+    on_show_document: RefCell<Option<ApplyEditHandler>>,
 }
+
+type ApplyEditHandler = Box<dyn Fn(&Client, &Value) -> bool>;
 
 thread_local! {
     /// Running clients, for the main loop to deliver their messages to.
@@ -166,6 +170,8 @@ impl Client {
             errors,
             on_notification: RefCell::new(None),
             on_state: RefCell::new(None),
+            on_apply_edit: RefCell::new(None),
+            on_show_document: RefCell::new(None),
         });
         CLIENTS.with(|c| c.borrow_mut().insert(id, Rc::downgrade(&client)));
         client.initialize();
@@ -236,6 +242,18 @@ impl Client {
     /// Be told when the state or progress changes.
     pub fn connect_state_changed<F: Fn(&Client) + 'static>(&self, f: F) {
         self.on_state.replace(Some(Box::new(f)));
+    }
+
+    /// Be asked to make a `WorkspaceEdit` the server sends (as it does to
+    /// carry out some quick fixes); `f` says whether it was made.
+    pub fn connect_apply_edit<F: Fn(&Client, &Value) -> bool + 'static>(&self, f: F) {
+        self.on_apply_edit.replace(Some(Box::new(f)));
+    }
+
+    /// Be asked to show a document or web page (`window/showDocument`);
+    /// `f` gets the request's parameters and says whether it was shown.
+    pub fn connect_show_document<F: Fn(&Client, &Value) -> bool + 'static>(&self, f: F) {
+        self.on_show_document.replace(Some(Box::new(f)));
     }
 
     fn state_changed(&self) {
@@ -330,7 +348,17 @@ impl Client {
                     | "client/unregisterCapability"
                     | "window/workDoneProgress/create"
                     | "window/showMessageRequest" => json!({ "result": null }),
-                    "workspace/applyEdit" => json!({ "result": { "applied": false } }),
+                    "window/showDocument" => {
+                        let shown = self.on_show_document.borrow().as_ref().is_some_and(|f| f(self, params));
+                        json!({ "result": { "success": shown } })
+                    }
+                    "workspace/applyEdit" => {
+                        let applied = self.on_apply_edit.borrow().as_ref().is_some_and(|f| f(self, &params["edit"]));
+                        match applied {
+                            true => json!({ "result": { "applied": true } }),
+                            false => json!({ "result": { "applied": false, "failureReason": "not every change could be made" } }),
+                        }
+                    }
                     _ => json!({ "error": { "code": -32601, "message": format!("{} is not supported", method) } }),
                 };
                 let mut reply = reply;

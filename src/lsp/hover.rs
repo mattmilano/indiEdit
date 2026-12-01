@@ -140,6 +140,24 @@ mod imp {
                     };
                     content.append(&label(&format!("{}: {}", kind, problem.describe()), false, css));
                 }
+                // An offer to fix the problems, when the server makes fixes.
+                let fixes = super::manager().capabilities(&editor).is_some_and(|c| c.code_action);
+                if !problems.is_empty() && fixes {
+                    let button = gtk4::Button::with_label("Quick Fix\u{2026} (Ctrl+.)");
+                    button.add_css_class("flat");
+                    button.set_halign(gtk4::Align::Start);
+                    let target = editor.downgrade();
+                    button.connect_clicked(move |_| {
+                        if let Some(editor) = target.upgrade() {
+                            if let Some(buffer) = editor.text_buffer() {
+                                buffer.place_cursor(&buffer.iter_at_offset(offset));
+                            }
+                            editor.focus_text();
+                            let _ = editor.activate_action("win.quick-fix", None);
+                        }
+                    });
+                    content.append(&button);
+                }
                 if let Some(text) = text {
                     if !problems.is_empty() {
                         content.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));

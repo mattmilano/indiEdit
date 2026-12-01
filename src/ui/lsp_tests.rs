@@ -529,3 +529,193 @@ pub(super) fn check_language_server_navigation() {
     let none = run(async move { actions::definition(&text).await });
     assert_eq!(none.unwrap_err(), "No language server is following this document");
 }
+
+/// Quick fixes: offered for the problems at the cursor, then made directly,
+/// after asking for their edit, or by the server sending the edit back.
+pub(super) fn check_language_server_code_actions() {
+    use crate::lsp::actions;
+
+    let Some(project) = FakeProject::new() else { return };
+    let path = project.file("fix.c");
+    let editor = project.open("fix.c", "int a = bad;\nint b = 2;\nint c = 3;\n");
+    wait_until_ready(&editor);
+    wait(|| editor.lsp_problem_counts() == (1, 0), "the problem was not shown");
+    let offered = || {
+        let editor = editor.clone();
+        run(async move { actions::code_actions(&editor).await }).expect("code actions")
+    };
+    let titles = |list: &[crate::lsp::protocol::CodeAction]| list.iter().map(|a| a.title.clone()).collect::<Vec<_>>();
+    // Makes edits in this document only.
+    let apply = || {
+        let (editor, path) = (editor.clone(), path.clone());
+        move |changes: &actions::WorkspaceChanges| actions::apply(changes, |p| (p == path).then(|| editor.clone()))
+    };
+
+    // At the problem: its fix first, then the rest, unusable ones last.
+    place_cursor(&editor, 0, 9);
+    let list = offered();
+    assert_eq!(titles(&list), ["Replace bad with good", "Uppercase word", "Delete line", "Extract function"]);
+    // The problem went back exactly as the server sent it.
+    let request = project.wait_for("textDocument/codeAction", |_| true, "the code action request");
+    let sent = &request["params"]["context"]["diagnostics"];
+    assert_eq!(sent.as_array().map(Vec::len), Some(1));
+    assert_eq!(sent[0]["message"], "bad is an error");
+    assert_eq!(sent[0]["source"], "fake");
+    assert_eq!(sent[0]["range"], json!({ "start": { "line": 0, "character": 8 }, "end": { "line": 0, "character": 11 } }));
+    assert_eq!(request["params"]["range"]["start"], json!({ "line": 0, "character": 9 }));
+    // Elsewhere, no fix.
+    place_cursor(&editor, 1, 4);
+    assert_eq!(titles(&offered()), ["Uppercase word", "Delete line", "Extract function"]);
+
+    // A fix with its edit.
+    let fix = list[0].clone();
+    let done = {
+        let (editor, apply) = (editor.clone(), apply());
+        run(async move { actions::run_code_action(&editor, &fix, apply).await })
+    };
+    assert_eq!(done, Ok(()));
+    assert_eq!(editor.text(), "int a = good;\nint b = 2;\nint c = 3;\n");
+    wait(|| editor.lsp_problem_counts() == (0, 0), "the fixed problem stayed");
+
+    // One whose edit must be asked for.
+    place_cursor(&editor, 1, 4);
+    let uppercase = offered().into_iter().find(|a| a.title == "Uppercase word").unwrap();
+    assert!(uppercase.edit.is_none());
+    let done = {
+        let (editor, apply) = (editor.clone(), apply());
+        run(async move { actions::run_code_action(&editor, &uppercase, apply).await })
+    };
+    assert_eq!(done, Ok(()));
+    project.wait_for("codeAction/resolve", |_| true, "the resolve request");
+    assert_eq!(editor.text(), "int a = good;\nint B = 2;\nint c = 3;\n");
+
+    // A command the server carries out by sending the edit to make.
+    place_cursor(&editor, 2, 0);
+    let delete = offered().into_iter().find(|a| a.title == "Delete line").unwrap();
+    let done = {
+        let (editor, apply) = (editor.clone(), apply());
+        run(async move { actions::run_code_action(&editor, &delete, apply).await })
+    };
+    assert_eq!(done, Ok(()));
+    let call = project.wait_for("workspace/executeCommand", |_| true, "the command");
+    assert!(project.received("codeAction/resolve").len() == 1, "a command needs no resolving");
+    assert_eq!(call["params"], json!({ "command": "fake.deleteLine", "arguments": [uri(&path), 2] }));
+    assert_eq!(editor.text(), "int a = good;\nint B = 2;\n");
+    assert_eq!(project.wait_for_answer("apply-1")["result"], json!({ "applied": true }));
+
+    // One that cannot be used says why.
+    let disabled = offered().into_iter().find(|a| a.title == "Extract function").unwrap();
+    let refused = {
+        let (editor, apply) = (editor.clone(), apply());
+        run(async move { actions::run_code_action(&editor, &disabled, apply).await })
+    };
+    assert_eq!(refused, Err("Select an expression first".to_string()));
+
+    // A server's edit to a file not open fails without a window to open it.
+    let elsewhere = json!({ "changes": { uri(&project.file("closed.c")): [] } });
+    assert!(!manager().apply_workspace_edit(crate::lsp::protocol::Encoding::Utf16, &elsewhere));
+
+    // An edit that creates a file, then writes in it (as "add a test" does).
+    let new_file = project.file("tests/new_test.c");
+    let creating = json!({ "documentChanges": [
+        { "kind": "create", "uri": uri(&new_file) },
+        { "textDocument": { "uri": uri(&new_file), "version": null }, "edits": [
+            { "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 0 } }, "newText": "int t;\n" }] },
+    ] });
+    let changes = actions::WorkspaceChanges::from_edit(&creating, crate::lsp::protocol::Encoding::Utf16);
+    let opened: Rc<RefCell<Option<EditorView>>> = Rc::default();
+    let failed = actions::apply(&changes, |p| {
+        let editor = EditorView::new(&Settings::default());
+        editor.load_file(p).ok()?;
+        opened.replace(Some(editor.clone()));
+        Some(editor)
+    });
+    assert!(failed.is_empty() && changes.skipped == 0);
+    assert_eq!(opened.borrow().as_ref().unwrap().text(), "int t;\n", "made in the editor");
+    assert_eq!(std::fs::read_to_string(&new_file).unwrap(), "", "created empty, not yet saved");
+
+    // A server asking for a file to be shown at a position.
+    let shown: Rc<RefCell<Vec<(PathBuf, Option<crate::lsp::protocol::Position>)>>> = Rc::default();
+    let log = shown.clone();
+    manager().set_document_opener(Rc::new(move |path, position| {
+        log.borrow_mut().push((path.to_path_buf(), position.map(|(p, _)| p)));
+        true
+    }));
+    let doc = manager().document(&editor).unwrap();
+    let done = {
+        let client = doc.client.clone();
+        let params = json!({ "command": "fake.show", "arguments": [uri(&path), 1] });
+        run(async move { client.call("workspace/executeCommand", params).await })
+    };
+    assert_eq!(done, Ok(Value::Null));
+    assert_eq!(project.wait_for_answer("show-1")["result"], json!({ "success": true }));
+    assert_eq!(*shown.borrow(), [(path.clone(), Some(crate::lsp::protocol::Position { line: 1, character: 2 }))]);
+}
+
+/// Signature hints: what the server says, and the hint shown as a call is
+/// typed.
+pub(super) fn check_signature_hints() {
+    use crate::lsp::actions::{self, SignatureTrigger};
+
+    let Some(project) = FakeProject::new() else { return };
+    let editor = project.open("sig.c", "r = max(1, 2);\ne = emoji(a, b);\n\n");
+    wait_until_ready(&editor);
+    let help = |line, column| {
+        place_cursor(&editor, line, column);
+        let editor = editor.clone();
+        run(async move { actions::signature_help(&editor, SignatureTrigger::Invoked, false).await }).unwrap()
+    };
+    let first = help(0, 8).expect("inside max(");
+    assert_eq!(first.signature().label, "max(int first, int second)");
+    assert_eq!(first.signature().active_parameter, Some(0));
+    assert_eq!(first.markup(), "<tt>max(<b><u>int first</u></b>, int second)</tt>\nthe first");
+    assert_eq!(help(0, 11).unwrap().signature().active_parameter, Some(1));
+    assert_eq!(help(0, 14), None, "after the call");
+    // Offsets counted in UTF-16, past a character that takes two units.
+    let emoji = help(1, 13).unwrap();
+    assert_eq!(emoji.signature().parameters, [Some((6, 12)), Some((14, 19))]);
+    assert_eq!(emoji.signature().active_parameter, Some(1));
+
+    // Typing a call in a window shows the hint, follows the arguments,
+    // and hides it after the call.
+    let window = gtk4::Window::new();
+    window.set_default_size(500, 200);
+    window.set_child(Some(&editor));
+    window.present();
+    editor.focus_text();
+    super::widget_tests::pump(200);
+    let hints = editor.signature_hints().unwrap();
+    let buffer = editor.text_buffer().unwrap();
+    place_cursor(&editor, 2, 0);
+    let type_char = |c: &str| {
+        let mut end = buffer.iter_at_mark(&buffer.get_insert());
+        buffer.insert(&mut end, c);
+    };
+    for c in ["s", "u", "m"] {
+        type_char(c);
+    }
+    super::widget_tests::pump(200);
+    assert_eq!(editor.signature_hint(), None, "no hint before the call");
+    type_char("(");
+    wait(|| editor.signature_hint().is_some(), "no hint after (");
+    assert_eq!(editor.signature_hint().unwrap(), "sum(int first, int second)\nthe first");
+    project.wait_for(
+        "textDocument/signatureHelp",
+        |m| m["params"]["context"]["triggerKind"] == 2 && m["params"]["context"]["triggerCharacter"] == "(",
+        "a request for the ( typed",
+    );
+    type_char("1");
+    type_char(",");
+    wait(|| hints.markup().contains("<b><u>int second</u></b>"), "the hint did not move to the second argument");
+    type_char(" 2");
+    type_char(")");
+    wait(|| editor.signature_hint().is_none(), "the hint stayed after the call");
+    // Asked for again inside the call, it shows; Escape hides it.
+    place_cursor(&editor, 2, 5);
+    editor.show_signature_hints();
+    wait(|| editor.signature_hint().is_some(), "no hint when asked for");
+    hints.hide();
+    assert_eq!(editor.signature_hint(), None);
+    window.set_child(None::<&gtk4::Widget>);
+    window.destroy();
+}

@@ -52,7 +52,18 @@ pub struct Manager {
     search_path: RefCell<Vec<PathBuf>>,
     /// Tests chose where servers are found; keep to that on restart.
     fixed_search_path: Cell<bool>,
+    /// Makes edits servers send; the window opens files to make them in.
+    edit_applier: RefCell<Option<EditApplier>>,
+    /// Opens a file at a position; the window opens it in a tab.
+    document_opener: RefCell<Option<DocumentOpener>>,
 }
+
+/// Opens a file, at a position (in the given encoding) if there is one,
+/// saying whether it could.
+pub type DocumentOpener = Rc<dyn Fn(&Path, Option<(protocol::Position, Encoding)>) -> bool>;
+
+/// Makes a `WorkspaceEdit`, saying whether every change was made.
+pub type EditApplier = Rc<dyn Fn(&super::actions::WorkspaceChanges) -> bool>;
 
 thread_local! {
     static MANAGER: Rc<Manager> = Rc::new(Manager::new());
@@ -79,6 +90,8 @@ impl Manager {
             listeners: RefCell::new(Vec::new()),
             search_path: RefCell::new(servers::search_path()),
             fixed_search_path: Cell::new(false),
+            edit_applier: RefCell::new(None),
+            document_opener: RefCell::new(None),
         }
     }
 
@@ -243,6 +256,48 @@ impl Manager {
         (doc.client.state() == State::Ready).then(|| doc.client.capabilities())
     }
 
+    /// Have `applier` make the edits servers send.
+    pub fn set_edit_applier(&self, applier: EditApplier) {
+        self.edit_applier.replace(Some(applier));
+    }
+
+    /// Have `opener` open the files servers ask to show.
+    pub fn set_document_opener(&self, opener: DocumentOpener) {
+        self.document_opener.replace(Some(opener));
+    }
+
+    /// Show what a server asks to (`window/showDocument`): a file in a tab,
+    /// or a web page in the browser.
+    pub fn show_document(&self, encoding: Encoding, params: &Value) -> bool {
+        let Some(uri) = params["uri"].as_str() else { return false };
+        let external = params["external"].as_bool().unwrap_or(false);
+        let opener = self.document_opener.borrow().clone();
+        match (protocol::uri_to_path(uri), opener) {
+            (Some(path), Some(opener)) if !external => {
+                let start = params["selection"]["start"].clone();
+                let position = start["line"].as_u64().map(|line| protocol::Position {
+                    line: line as u32,
+                    character: start["character"].as_u64().unwrap_or(0) as u32,
+                });
+                opener(&path, position.map(|p| (p, encoding)))
+            }
+            _ => gio::AppInfo::launch_default_for_uri(uri, None::<&gio::AppLaunchContext>).is_ok(),
+        }
+    }
+
+    /// Make a `WorkspaceEdit` a server sent. Without a window to open files
+    /// in, only open documents can be changed.
+    pub fn apply_workspace_edit(&self, encoding: Encoding, edit: &Value) -> bool {
+        let changes = super::actions::WorkspaceChanges::from_edit(edit, encoding);
+        let skipped = changes.skipped;
+        let applier = self.edit_applier.borrow().clone();
+        let made = match applier {
+            Some(applier) => applier(&changes),
+            None => super::actions::apply(&changes, |path| self.editor_for(path)).is_empty(),
+        };
+        made && skipped == 0
+    }
+
     /// The editor showing `path`, if a server is following it.
     pub fn editor_for(&self, path: &Path) -> Option<EditorView> {
         self.docs.borrow().values().find(|d| same_file(&d.path, path)).and_then(|d| d.editor.upgrade())
@@ -334,6 +389,14 @@ impl Manager {
             if let Some(manager) = weak.upgrade() {
                 manager.notification(client, method, params);
             }
+        });
+        let weak = manager.clone();
+        client.connect_apply_edit(move |client, edit| {
+            weak.upgrade().is_some_and(|m| m.apply_workspace_edit(client.capabilities().encoding, edit))
+        });
+        let weak = manager.clone();
+        client.connect_show_document(move |client, params| {
+            weak.upgrade().is_some_and(|m| m.show_document(client.capabilities().encoding, params))
         });
         client.connect_state_changed(move |_| {
             if let Some(manager) = manager.upgrade() {

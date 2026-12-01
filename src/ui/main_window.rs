@@ -149,6 +149,14 @@ impl MainWindow {
             }
         });
         self.imp().references.replace(Some(references));
+
+        // Edits servers send are made in the window in use.
+        self.register_edit_applier();
+        self.connect_is_active_notify(|window| {
+            if window.is_active() {
+                window.register_edit_applier();
+            }
+        });
         self.imp().content_paned.replace(Some(content_paned));
         self.imp().editor_terminal_paned.replace(Some(editor_terminal_paned));
 
@@ -900,7 +908,9 @@ impl MainWindow {
         code_nav.append(Some("Go Back"), Some("win.go-back"));
         code_menu.append_section(None, &code_nav);
         let code_edit = gio::Menu::new();
+        code_edit.append(Some("Quick Fix..."), Some("win.quick-fix"));
         code_edit.append(Some("Show Completions"), Some("win.show-completions"));
+        code_edit.append(Some("Show Signature Hints"), Some("win.signature-help"));
         code_edit.append(Some("Rename Symbol..."), Some("win.rename-symbol"));
         code_edit.append(Some("Format Document"), Some("win.format-document"));
         code_menu.append_section(None, &code_edit);
@@ -1510,6 +1520,8 @@ impl MainWindow {
                     }
                 })
                 .build(),
+            gio::ActionEntry::builder("quick-fix").activate(|win: &Self, _, _| win.show_quick_fixes()).build(),
+            gio::ActionEntry::builder("signature-help").activate(|win: &Self, _, _| win.show_signature_hints()).build(),
             gio::ActionEntry::builder("rename-symbol").activate(|win: &Self, _, _| win.show_rename_dialog()).build(),
             gio::ActionEntry::builder("format-document").activate(|win: &Self, _, _| win.format_document()).build(),
             gio::ActionEntry::builder("restart-language-server")
@@ -3392,6 +3404,175 @@ impl MainWindow {
             }
         }
         self.open_file(&path);
+    }
+}
+
+/// Quick fixes and signature hints.
+impl MainWindow {
+    /// Make edits language servers send (some quick fixes are carried out
+    /// that way) in this window, opening files as needed.
+    fn register_edit_applier(&self) {
+        let window = self.downgrade();
+        lsp::manager().set_document_opener(std::rc::Rc::new(move |path, position| {
+            let Some(window) = window.upgrade() else { return false };
+            window.jump_to(path, 1, 1);
+            let Some(editor) = window.current_editor() else { return false };
+            if !window.current_file_path().is_some_and(|p| same_file(&p, path)) {
+                return false;
+            }
+            if let Some(iter) = position.and_then(|(p, encoding)| editor.iter_at_lsp(p, encoding)) {
+                editor.goto_position(iter.line() + 1, Some(iter.line_offset() as u32 + 1));
+            }
+            true
+        }));
+        let window = self.downgrade();
+        lsp::manager().set_edit_applier(std::rc::Rc::new(move |changes| {
+            let Some(window) = window.upgrade() else { return false };
+            let original = window.current_file_path();
+            let failed = lsp::actions::apply(changes, |path| window.editor_for_path(path));
+            if let Some(original) = original {
+                window.focus_file(&original);
+            }
+            failed.is_empty()
+        }));
+    }
+
+    /// Ask the server what it can fix or change at the cursor, and offer it
+    /// in a menu there.
+    fn show_quick_fixes(&self) {
+        let Some(editor) = self.current_editor() else { return };
+        let window = self.downgrade();
+        glib::MainContext::default().spawn_local(async move {
+            let result = lsp::actions::code_actions(&editor).await;
+            let Some(window) = window.upgrade() else { return };
+            match result {
+                Err(e) => window.notice(&e),
+                Ok(list) if list.is_empty() => window.notice("No quick fixes or refactorings here"),
+                Ok(list) => window.show_code_action_menu(&editor, list),
+            }
+        });
+    }
+
+    fn show_code_action_menu(&self, editor: &EditorView, list: Vec<lsp::protocol::CodeAction>) {
+        let Some(view) = editor.source_view() else { return };
+        let listbox = gtk4::ListBox::new();
+        listbox.set_selection_mode(gtk4::SelectionMode::Browse);
+        listbox.set_activate_on_single_click(true);
+        for action in &list {
+            let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 16);
+            row.set_margin_start(6);
+            row.set_margin_end(6);
+            row.set_margin_top(4);
+            row.set_margin_bottom(4);
+            let title = gtk4::Label::new(None);
+            title.set_xalign(0.0);
+            title.set_hexpand(true);
+            let escaped = glib::markup_escape_text(&action.title);
+            title.set_markup(&if action.preferred { format!("<b>{}</b>", escaped) } else { escaped.to_string() });
+            row.append(&title);
+            let kind = gtk4::Label::new(Some(&code_action_kind_label(action)));
+            kind.add_css_class("dim-label");
+            row.append(&kind);
+            let list_row = gtk4::ListBoxRow::new();
+            list_row.set_child(Some(&row));
+            if let Some(reason) = &action.disabled {
+                list_row.set_sensitive(false);
+                list_row.set_tooltip_text(Some(reason));
+                kind.set_text(reason);
+            }
+            listbox.append(&list_row);
+        }
+        let popover = gtk4::Popover::new();
+        popover.set_has_arrow(false);
+        popover.set_position(gtk4::PositionType::Bottom);
+        // Long lists scroll; short ones fit exactly.
+        if list.len() > 12 {
+            let scrolled = gtk4::ScrolledWindow::new();
+            scrolled.set_hscrollbar_policy(gtk4::PolicyType::Never);
+            scrolled.set_propagate_natural_width(true);
+            scrolled.set_min_content_height(320);
+            scrolled.set_child(Some(&listbox));
+            popover.set_child(Some(&scrolled));
+        } else {
+            popover.set_child(Some(&listbox));
+        }
+        popover.set_parent(&view);
+        let buffer = view.buffer();
+        let location = view.iter_location(&buffer.iter_at_mark(&buffer.get_insert()));
+        let (x, y) = view.buffer_to_window_coords(gtk4::TextWindowType::Widget, location.x(), location.y());
+        popover.set_pointing_to(Some(&gtk4::gdk::Rectangle::new(x, y, 1, location.height().max(1))));
+        popover.connect_closed(|popover| {
+            let popover = popover.clone();
+            glib::idle_add_local_once(move || popover.unparent());
+        });
+
+        let window = self.downgrade();
+        let chosen_editor = editor.clone();
+        let menu = popover.clone();
+        listbox.connect_row_activated(move |_, row| {
+            menu.popdown();
+            let (Some(window), Some(action)) = (window.upgrade(), list.get(row.index() as usize)) else { return };
+            window.run_code_action(&chosen_editor, action.clone());
+        });
+        popover.popup();
+        // Start on the first action that can be used, for the keyboard.
+        let mut index = 0;
+        while let Some(row) = listbox.row_at_index(index) {
+            if row.is_sensitive() {
+                listbox.select_row(Some(&row));
+                row.grab_focus();
+                break;
+            }
+            index += 1;
+        }
+    }
+
+    fn run_code_action(&self, editor: &EditorView, action: lsp::protocol::CodeAction) {
+        let editor = editor.clone();
+        let window = self.downgrade();
+        glib::MainContext::default().spawn_local(async move {
+            let original = editor.file_path();
+            let result = {
+                let Some(opener) = window.upgrade() else { return };
+                lsp::actions::run_code_action(&editor, &action, |changes| {
+                    lsp::actions::apply(changes, |path| opener.editor_for_path(path))
+                })
+                .await
+            };
+            let Some(window) = window.upgrade() else { return };
+            if let Some(original) = original {
+                window.focus_file(&original);
+            }
+            editor.focus_text();
+            if let Err(e) = result {
+                window.notice(&e);
+            }
+        });
+    }
+
+    fn show_signature_hints(&self) {
+        let Some(editor) = self.current_editor() else { return };
+        match lsp::manager().capabilities(&editor) {
+            Some(caps) if caps.signature_help => editor.show_signature_hints(),
+            Some(_) => self.notice("This language server gives no signature hints"),
+            None => self.notice(
+                &lsp::manager().status(&editor).unwrap_or_else(|| "No language server is following this document".into()),
+            ),
+        }
+    }
+}
+
+/// How the quick-fix menu describes an action's kind.
+fn code_action_kind_label(action: &lsp::protocol::CodeAction) -> String {
+    let kind = action.kind.as_deref().unwrap_or("");
+    if action.is_quick_fix() {
+        "Quick fix".into()
+    } else if kind.starts_with("refactor") {
+        "Refactor".into()
+    } else if kind.starts_with("source") {
+        "Source".into()
+    } else {
+        String::new()
     }
 }
 

@@ -120,8 +120,19 @@ up to date as you type. One server serves every open file of a project.
   and similar characters, ahead of word completion, with icons, types, and
   documentation. Functions are inserted as snippets: Tab moves between their
   arguments. Ctrl+Space asks at any time.
+- **Signature hints**: typing a call shows the function's parameters above
+  it, the one being typed in bold, with its documentation. They follow the
+  arguments as you type and go when the call is closed or on Escape;
+  Ctrl+Shift+Space shows them on request.
 - **Hover** over a name to see its type and documentation, together with any
-  problem there.
+  problem there, and a Quick Fix button when the server can fix it.
+- **Quick Fix** (Ctrl+.) lists the server's fixes for the problems at the
+  cursor (its recommended one first, in bold), then its refactorings and
+  other changes (such as "add explicit type", "fill struct", "organize
+  imports", or "add a test"), for the selection if there is one. Choose one
+  to make it; files it changes or creates are opened so the change can be
+  checked before saving. Ctrl+. replaces GTK's emoji shortcut, which is still
+  on Ctrl+;.
 - **Go to Definition** (F12, or Ctrl+click) and **Go Back** (Alt+Left).
 - **Find References** (Shift+F12) lists every use in the References tab of the
   bottom panel.
@@ -130,6 +141,9 @@ up to date as you type. One server serves every open file of a project.
   saving, and one Undo reverses them in each document.
 - **Format Document** (Ctrl+Shift+I) applies the server's formatter (rustfmt,
   clang-format, gofmt, and so on).
+
+These are also in the Code menu, and the main ones in the text's
+right-click menu.
 
 Servers indiEdit finds by itself, on `PATH` or in `~/.cargo/bin`,
 `~/go/bin`, `~/.local/bin`, and similar folders:
@@ -392,6 +406,8 @@ In the find field, Up and Down recall previous searches.
 | Shortcut | Action |
 |----------|--------|
 | Ctrl+Space | Show completions |
+| Ctrl+Shift+Space | Show signature hints |
+| Ctrl+. | Quick fix |
 | F12 or Ctrl+click | Go to definition |
 | Shift+F12 | Find references |
 | Alt+Left | Go back |

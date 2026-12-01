@@ -13,7 +13,14 @@ check what the editor sent, and it answers with predictable results:
   in a "see FILE" line;
 * references and rename: every whole-word occurrence in the documents it has
   open, plus in "other.c" beside them on disk;
-* formatting: removes trailing spaces.
+* formatting: removes trailing spaces;
+* code actions: for a "bad" problem, a preferred quick fix replacing it with
+  "good"; "Uppercase word", whose edit must be asked for (resolved); "Delete
+  line", a command the server carries out by sending the editor an edit; and
+  "Extract function", which is disabled;
+* signature help: inside "name(...", the signature "name(int first, int
+  second)", or for "emoji(", one whose label has a character UTF-16 counts
+  as two, with parameters given as offsets.
 
 Notifications under "fake/" let a test make it misbehave or report progress.
 """
@@ -148,6 +155,9 @@ def answer(method, params):
                 "referencesProvider": True,
                 "renameProvider": True,
                 "documentFormattingProvider": True,
+                "codeActionProvider": {"resolveProvider": True},
+                "executeCommandProvider": {"commands": ["fake.deleteLine", "fake.show"]},
+                "signatureHelpProvider": {"triggerCharacters": ["(", ","], "retriggerCharacters": [")"]},
             },
             "serverInfo": {"name": "fake"},
         }
@@ -210,6 +220,79 @@ def answer(method, params):
             if stripped != line:
                 edits.append({"range": span(n, line, len(stripped), len(line)), "newText": ""})
         return edits
+    if method == "textDocument/codeAction":
+        uri = params["textDocument"]["uri"]
+        start = params["range"]["start"]
+        actions = []
+        for problem in params["context"]["diagnostics"]:
+            if problem["message"] == "bad is an error":
+                actions.append({"title": "Replace bad with good", "kind": "quickfix", "isPreferred": True,
+                                "diagnostics": [problem],
+                                "edit": {"changes": {uri: [{"range": problem["range"], "newText": "good"}]}}})
+        actions.append({"title": "Uppercase word", "kind": "refactor.rewrite",
+                        "data": {"uri": uri, "position": start}})
+        actions.append({"title": "Delete line", "kind": "source",
+                        "command": {"title": "Delete line", "command": "fake.deleteLine",
+                                    "arguments": [uri, start["line"]]}})
+        actions.append({"title": "Extract function", "kind": "refactor.extract",
+                        "disabled": {"reason": "Select an expression first"}})
+        return actions
+    if method == "codeAction/resolve":
+        if "data" not in params:
+            return params
+        data = params["data"]
+        lines = text_of(data["uri"]).split("\n")
+        line = lines[data["position"]["line"]]
+        at = from_utf16(line, data["position"]["character"])
+        for m in re.finditer(r"\w+", line):
+            if m.start() <= at <= m.end():
+                edit = {"range": span(data["position"]["line"], line, m.start(), m.end()), "newText": m.group().upper()}
+                params["edit"] = {"documentChanges": [{"textDocument": {"uri": data["uri"], "version": None}, "edits": [edit]}]}
+        return params
+    if method == "workspace/executeCommand" and params["command"] == "fake.show":
+        uri, line = params["arguments"]
+        send({"id": "show-1", "method": "window/showDocument", "params": {
+            "uri": uri, "takeFocus": True,
+            "selection": {"start": {"line": line, "character": 2}, "end": {"line": line, "character": 2}}}})
+        return None
+    if method == "workspace/executeCommand":
+        uri, line = params["arguments"]
+        # Carried out by asking the editor to make the edit.
+        send({"id": "apply-1", "method": "workspace/applyEdit", "params": {"label": "Delete line", "edit": {
+            "changes": {uri: [{"range": {"start": {"line": line, "character": 0},
+                                         "end": {"line": line + 1, "character": 0}}, "newText": ""}]}}}})
+        return None
+    if method == "textDocument/signatureHelp":
+        position = params["position"]
+        line = text_of(params["textDocument"]["uri"]).split("\n")[position["line"]]
+        before = line[:from_utf16(line, position["character"])]
+        depth, active, i = 0, 0, len(before)
+        while i > 0:
+            i -= 1
+            c = before[i]
+            if c == ")":
+                depth += 1
+            elif c == "(":
+                if depth == 0:
+                    break
+                depth -= 1
+            elif c == "," and depth == 0:
+                active += 1
+        else:
+            return None
+        name = re.search(r"(\w+)$", before[:i])
+        if not name:
+            return None
+        name = name.group(1)
+        if name == "emoji":
+            label = "emoji(\U0001F600 face, int n)"
+            params_ = [{"label": [utf16("emoji("), utf16("emoji(\U0001F600 face")]},
+                       {"label": [utf16("emoji(\U0001F600 face, "), utf16("emoji(\U0001F600 face, int n")]}]
+        else:
+            label = "%s(int first, int second)" % name
+            params_ = [{"label": "int first", "documentation": "the first"}, {"label": "int second"}]
+        return {"signatures": [{"label": label, "documentation": "Calls **%s**." % name, "parameters": params_}],
+                "activeSignature": 0, "activeParameter": active}
     if method == "fake/never":
         return Ellipsis
     raise NotImplementedError(method)

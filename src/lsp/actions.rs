@@ -5,7 +5,7 @@
 //! character columns); the window decides how to show it.
 
 use super::manager::{self, Doc};
-use super::protocol::{self, Encoding, Location, TextEdit};
+use super::protocol::{self, CodeAction, Encoding, Location, SignatureHelp, TextEdit};
 use crate::editor::EditorView;
 use gtk4::prelude::*;
 use serde_json::json;
@@ -24,9 +24,11 @@ pub struct Place {
     pub text: String,
 }
 
-/// The changes a rename makes, by file.
-#[derive(Debug)]
+/// The changes a rename or quick fix makes, by file.
+#[derive(Debug, Default)]
 pub struct WorkspaceChanges {
+    /// Files to create first (empty), and whether to empty existing ones.
+    pub creates: Vec<(PathBuf, bool)>,
     pub files: Vec<(PathBuf, Vec<TextEdit>)>,
     /// Changes indiEdit cannot make, such as renaming files.
     pub skipped: usize,
@@ -34,6 +36,12 @@ pub struct WorkspaceChanges {
 }
 
 impl WorkspaceChanges {
+    /// The changes of a server's `WorkspaceEdit`.
+    pub fn from_edit(edit: &serde_json::Value, encoding: Encoding) -> Self {
+        let (files, skipped) = protocol::parse_workspace_edit(edit);
+        WorkspaceChanges { creates: protocol::workspace_edit_creates(edit), files, skipped, encoding }
+    }
+
     pub fn edit_count(&self) -> usize {
         self.files.iter().map(|(_, edits)| edits.len()).sum()
     }
@@ -46,6 +54,8 @@ enum Feature {
     References,
     Rename,
     Formatting,
+    CodeActions,
+    SignatureHelp,
 }
 
 /// The document's server, if it can do `feature`; otherwise why not.
@@ -64,6 +74,8 @@ fn server_for(editor: &EditorView, feature: Feature) -> Result<Rc<Doc>, String> 
         Feature::References => (caps.references, "find references"),
         Feature::Rename => (caps.rename, "rename symbols"),
         Feature::Formatting => (caps.formatting, "format documents"),
+        Feature::CodeActions => (caps.code_action, "offer quick fixes"),
+        Feature::SignatureHelp => (caps.signature_help, "give signature hints"),
     };
     match doc.client.state() {
         super::client::State::Starting => Err(format!("{} is still starting", doc.client.server.name)),
@@ -152,8 +164,7 @@ pub async fn rename(editor: &EditorView, new_name: &str) -> Result<WorkspaceChan
     if result.is_null() {
         return Err("There is nothing to rename here".to_string());
     }
-    let (files, skipped) = protocol::parse_workspace_edit(&result);
-    Ok(WorkspaceChanges { files, skipped, encoding: doc.encoding() })
+    Ok(WorkspaceChanges::from_edit(&result, doc.encoding()))
 }
 
 /// Make `changes`, each file's in the editor `open` gives for it (opening
@@ -161,6 +172,17 @@ pub async fn rename(editor: &EditorView, new_name: &str) -> Result<WorkspaceChan
 /// files that could not be opened.
 pub fn apply(changes: &WorkspaceChanges, open: impl Fn(&Path) -> Option<EditorView>) -> Vec<PathBuf> {
     let mut failed = Vec::new();
+    for (path, overwrite) in &changes.creates {
+        // An existing file is emptied only if the server says to.
+        let created = match path.exists() {
+            false => path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::write(path, "")),
+            true if *overwrite => std::fs::write(path, ""),
+            true => Ok(()),
+        };
+        if created.is_err() {
+            failed.push(path.clone());
+        }
+    }
     for (path, edits) in &changes.files {
         match open(path) {
             Some(editor) => editor.apply_lsp_edits(edits, changes.encoding),
@@ -204,4 +226,104 @@ pub async fn format(editor: &EditorView) -> Result<usize, String> {
         }
     }
     Ok(edits.len())
+}
+
+/// The quick fixes, refactorings, and other changes the server offers for
+/// the selection, or for the cursor's position and the problems there.
+pub async fn code_actions(editor: &EditorView) -> Result<Vec<CodeAction>, String> {
+    let doc = server_for(editor, Feature::CodeActions)?;
+    let buffer = editor.text_buffer().ok_or("No document")?;
+    let (start, end) = buffer.selection_bounds().unwrap_or_else(|| {
+        let cursor = buffer.iter_at_mark(&buffer.get_insert());
+        (cursor, cursor)
+    });
+    let encoding = doc.encoding();
+    // The problems there, exactly as the server sent them.
+    let diagnostics: Vec<serde_json::Value> =
+        editor.lsp_diagnostics_in(start.offset(), end.offset()).into_iter().map(|d| d.raw).collect();
+    let result = doc
+        .client
+        .call(
+            "textDocument/codeAction",
+            json!({
+                "textDocument": doc.identifier(),
+                "range": {
+                    "start": editor.lsp_position(&start, encoding).to_json(),
+                    "end": editor.lsp_position(&end, encoding).to_json(),
+                },
+                "context": { "diagnostics": diagnostics, "triggerKind": 1 },
+            }),
+        )
+        .await?;
+    Ok(protocol::parse_code_actions(&result))
+}
+
+/// Carry out `action`: make its edit, with `apply` (which returns the files
+/// it could not open), then run its command. Servers may leave the edit to
+/// be asked for now, and may make it by sending one back while the command
+/// runs.
+pub async fn run_code_action(
+    editor: &EditorView,
+    action: &CodeAction,
+    apply: impl Fn(&WorkspaceChanges) -> Vec<PathBuf>,
+) -> Result<(), String> {
+    let doc = server_for(editor, Feature::CodeActions)?;
+    if let Some(reason) = &action.disabled {
+        return Err(reason.clone());
+    }
+    let mut action = action.clone();
+    // An action whose edit is left to be asked for carries data for that,
+    // or else has nothing to run without it.
+    let unresolved = action.raw.get("data").is_some() || action.command.is_none();
+    if action.edit.is_none() && unresolved && doc.client.capabilities().code_action_resolve {
+        let resolved = doc.client.call("codeAction/resolve", action.raw.clone()).await?;
+        if let Some(full) = protocol::parse_code_actions(&json!([resolved])).into_iter().next() {
+            action = full;
+        }
+    }
+    if action.edit.is_none() && action.command.is_none() {
+        return Err(format!("{} gave nothing to do for \u{201c}{}\u{201d}", doc.client.server.name, action.title));
+    }
+    if let Some(edit) = &action.edit {
+        let changes = WorkspaceChanges::from_edit(edit, doc.encoding());
+        let failed = apply(&changes);
+        if !failed.is_empty() {
+            let names: Vec<String> = failed.iter().map(|p| p.display().to_string()).collect();
+            return Err(format!("Could not open {}", names.join(", ")));
+        }
+    }
+    if let Some(command) = &action.command {
+        doc.client.call("workspace/executeCommand", command.params()).await?;
+    }
+    Ok(())
+}
+
+/// Why signature hints are being asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SignatureTrigger {
+    /// Asked for (Ctrl+Shift+Space), or after completing a function.
+    Invoked,
+    /// A trigger character such as "(" or "," was typed.
+    Character(char),
+    /// The text or cursor changed while hints were showing.
+    Changed,
+}
+
+/// The signatures of the call the cursor is in, if it is in one.
+pub async fn signature_help(
+    editor: &EditorView,
+    trigger: SignatureTrigger,
+    showing: bool,
+) -> Result<Option<SignatureHelp>, String> {
+    let doc = server_for(editor, Feature::SignatureHelp)?;
+    let mut params = at_cursor(editor, &doc);
+    params["context"] = match trigger {
+        SignatureTrigger::Invoked => json!({ "triggerKind": 1, "isRetrigger": showing }),
+        SignatureTrigger::Character(c) => {
+            json!({ "triggerKind": 2, "triggerCharacter": c.to_string(), "isRetrigger": showing })
+        }
+        SignatureTrigger::Changed => json!({ "triggerKind": 3, "isRetrigger": showing }),
+    };
+    let result = doc.client.call("textDocument/signatureHelp", params).await?;
+    Ok(protocol::parse_signature_help(&result, doc.encoding()))
 }

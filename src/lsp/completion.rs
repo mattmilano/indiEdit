@@ -219,6 +219,10 @@ pub fn insert(editor: &EditorView, proposal: &Proposal, begin: &gtk4::TextIter, 
         editor.apply_lsp_edits(&item.additional_edits, proposal.encoding);
     }
     buffer.end_user_action();
+    // A function's arguments come next: show what they are.
+    if item.insert_text.contains('(') && !item.insert_text.ends_with("()") {
+        editor.show_signature_hints();
+    }
 }
 
 /// The first paragraph of `text`, on one line.

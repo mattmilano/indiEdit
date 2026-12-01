@@ -190,6 +190,16 @@ pub struct Capabilities {
     pub references: bool,
     pub rename: bool,
     pub formatting: bool,
+    /// Quick fixes and refactorings (`textDocument/codeAction`).
+    pub code_action: bool,
+    /// Code actions come without their edits, which are asked for when one
+    /// is chosen (`codeAction/resolve`).
+    pub code_action_resolve: bool,
+    pub signature_help: bool,
+    /// Characters after which to show signature hints, such as "(" and ",".
+    pub signature_triggers: Vec<String>,
+    /// Characters after which to update hints already showing, such as ")".
+    pub signature_retriggers: Vec<String>,
     /// Whether it wants `didSave` notifications.
     pub save: bool,
 }
@@ -206,17 +216,23 @@ pub fn parse_capabilities(result: &Value) -> Capabilities {
     Capabilities {
         encoding: caps["positionEncoding"].as_str().and_then(Encoding::from_name).unwrap_or_default(),
         completion: on("completionProvider"),
-        completion_triggers: caps["completionProvider"]["triggerCharacters"]
-            .as_array()
-            .map(|a| a.iter().filter_map(|t| t.as_str().map(str::to_string)).collect())
-            .unwrap_or_default(),
+        completion_triggers: strings(&caps["completionProvider"]["triggerCharacters"]),
         hover: on("hoverProvider"),
         definition: on("definitionProvider"),
         references: on("referencesProvider"),
         rename: on("renameProvider"),
         formatting: on("documentFormattingProvider"),
+        code_action: on("codeActionProvider"),
+        code_action_resolve: caps["codeActionProvider"]["resolveProvider"].as_bool().unwrap_or(false),
+        signature_help: on("signatureHelpProvider"),
+        signature_triggers: strings(&caps["signatureHelpProvider"]["triggerCharacters"]),
+        signature_retriggers: strings(&caps["signatureHelpProvider"]["retriggerCharacters"]),
         save,
     }
+}
+
+fn strings(value: &Value) -> Vec<String> {
+    value.as_array().map(|a| a.iter().filter_map(|t| t.as_str().map(str::to_string)).collect()).unwrap_or_default()
 }
 
 /// The client capabilities indiEdit declares.
@@ -239,10 +255,34 @@ pub fn client_capabilities() -> Value {
             "definition": { "linkSupport": true },
             "references": {},
             "rename": { "prepareSupport": false },
-            "formatting": {}
+            "formatting": {},
+            "codeAction": {
+                "codeActionLiteralSupport": { "codeActionKind": { "valueSet": [
+                    "", "quickfix", "refactor", "refactor.extract", "refactor.inline",
+                    "refactor.rewrite", "source", "source.organizeImports", "source.fixAll"
+                ] } },
+                "isPreferredSupport": true,
+                "disabledSupport": true,
+                "dataSupport": true,
+                "resolveSupport": { "properties": ["edit"] }
+            },
+            "signatureHelp": {
+                "signatureInformation": {
+                    "documentationFormat": ["markdown", "plaintext"],
+                    "parameterInformation": { "labelOffsetSupport": true },
+                    "activeParameterSupport": true
+                },
+                "contextSupport": true
+            }
         },
-        "workspace": { "workspaceFolders": true, "configuration": true, "applyEdit": false },
-        "window": { "workDoneProgress": true, "showMessage": {} }
+        "workspace": {
+            "workspaceFolders": true,
+            "configuration": true,
+            "applyEdit": true,
+            "workspaceEdit": { "documentChanges": true },
+            "executeCommand": {}
+        },
+        "window": { "workDoneProgress": true, "showMessage": {}, "showDocument": { "support": true } }
     })
 }
 
@@ -256,7 +296,7 @@ pub enum Severity {
     Hint,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Diagnostic {
     pub range: Range,
     pub severity: Severity,
@@ -264,6 +304,9 @@ pub struct Diagnostic {
     /// The tool that reported it ("rustc", "Pyright"), and its code.
     pub source: Option<String>,
     pub code: Option<String>,
+    /// The diagnostic as the server sent it, to send back when asking for
+    /// quick fixes (servers match it exactly).
+    pub raw: Value,
 }
 
 impl Diagnostic {
@@ -302,6 +345,7 @@ pub fn parse_diagnostics(params: &Value) -> Option<(PathBuf, Vec<Diagnostic>)> {
                     Value::Number(n) => Some(n.to_string()),
                     _ => None,
                 },
+                raw: d.clone(),
             })
         })
         .collect();
@@ -360,6 +404,25 @@ pub fn parse_text_edits(result: &Value) -> Vec<TextEdit> {
 /// The text edits of a `WorkspaceEdit`, per file. Edits come either as a
 /// `changes` map or as `documentChanges`; file creations, renames, and
 /// deletions are not supported and are left out (and counted).
+/// The files a `WorkspaceEdit` creates (such as a new test file), and
+/// whether an existing one is to be emptied first.
+pub fn workspace_edit_creates(edit: &Value) -> Vec<(PathBuf, bool)> {
+    edit["documentChanges"]
+        .as_array()
+        .map(|changes| {
+            changes
+                .iter()
+                .filter(|c| c["kind"] == "create")
+                .filter_map(|c| {
+                    let path = uri_to_path(c["uri"].as_str()?)?;
+                    let overwrite = c["options"]["overwrite"].as_bool().unwrap_or(false);
+                    Some((path, overwrite))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 pub fn parse_workspace_edit(edit: &Value) -> (Vec<(PathBuf, Vec<TextEdit>)>, usize) {
     let mut files = Vec::new();
     let mut unsupported = 0;
@@ -367,6 +430,8 @@ pub fn parse_workspace_edit(edit: &Value) -> (Vec<(PathBuf, Vec<TextEdit>)>, usi
         for change in changes {
             match change.get("textDocument").and_then(|d| d["uri"].as_str()).and_then(uri_to_path) {
                 Some(path) => files.push((path, parse_text_edits(&change["edits"]))),
+                // New files are made separately (see `workspace_edit_creates`).
+                None if change["kind"] == "create" => {}
                 None => unsupported += 1,
             }
         }
@@ -379,6 +444,217 @@ pub fn parse_workspace_edit(edit: &Value) -> (Vec<(PathBuf, Vec<TextEdit>)>, usi
         files.sort_by(|a, b| a.0.cmp(&b.0));
     }
     (files, unsupported)
+}
+
+// ----------------------------------------------------------- code actions --
+
+/// A command the server runs when asked (`workspace/executeCommand`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Command {
+    pub title: String,
+    pub command: String,
+    pub arguments: Value,
+}
+
+impl Command {
+    fn parse(value: &Value) -> Option<Self> {
+        Some(Command {
+            title: value["title"].as_str().unwrap_or("").to_string(),
+            command: value["command"].as_str()?.to_string(),
+            arguments: value.get("arguments").cloned().unwrap_or(Value::Null),
+        })
+    }
+
+    /// The `workspace/executeCommand` parameters.
+    pub fn params(&self) -> Value {
+        match &self.arguments {
+            Value::Null => json!({ "command": self.command }),
+            arguments => json!({ "command": self.command, "arguments": arguments }),
+        }
+    }
+}
+
+/// A quick fix, refactoring, or other change the server offers.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CodeAction {
+    pub title: String,
+    /// "quickfix", "refactor.extract", "source.organizeImports", ...
+    pub kind: Option<String>,
+    /// The server's recommended fix for a problem.
+    pub preferred: bool,
+    /// Why it cannot be used now, if it cannot.
+    pub disabled: Option<String>,
+    /// The `WorkspaceEdit` it makes, unless it is still to be resolved.
+    pub edit: Option<Value>,
+    /// A command to run after the edit, or instead of one.
+    pub command: Option<Command>,
+    /// The action as the server sent it, for `codeAction/resolve`.
+    pub raw: Value,
+}
+
+impl CodeAction {
+    pub fn is_quick_fix(&self) -> bool {
+        self.kind.as_deref().is_some_and(|k| k == "quickfix" || k.starts_with("quickfix."))
+    }
+
+    /// Quick fixes first (the preferred first), then refactorings, then
+    /// the rest; actions that cannot be used now go last.
+    fn order(&self) -> (bool, u8, bool) {
+        let group = match self.kind.as_deref().unwrap_or("") {
+            _ if self.is_quick_fix() => 0,
+            k if k.starts_with("refactor") => 1,
+            k if k.starts_with("source") => 2,
+            _ => 3,
+        };
+        (self.disabled.is_some(), group, !self.preferred)
+    }
+}
+
+/// The actions in a `codeAction` result: `CodeAction`s and bare `Command`s,
+/// in the order they are best offered.
+pub fn parse_code_actions(result: &Value) -> Vec<CodeAction> {
+    let mut actions: Vec<CodeAction> = result
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    let title = item["title"].as_str()?.to_string();
+                    // A bare Command has a string "command".
+                    if item["command"].is_string() {
+                        let command = Command::parse(item)?;
+                        return Some(CodeAction {
+                            title,
+                            kind: None,
+                            preferred: false,
+                            disabled: None,
+                            edit: None,
+                            command: Some(command),
+                            raw: item.clone(),
+                        });
+                    }
+                    Some(CodeAction {
+                        title,
+                        kind: item["kind"].as_str().map(str::to_string),
+                        preferred: item["isPreferred"].as_bool().unwrap_or(false),
+                        disabled: item["disabled"]["reason"].as_str().map(str::to_string),
+                        edit: item.get("edit").filter(|e| !e.is_null()).cloned(),
+                        command: item.get("command").and_then(Command::parse),
+                        raw: item.clone(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    // A stable sort keeps the server's order within each group.
+    actions.sort_by_key(CodeAction::order);
+    actions
+}
+
+// --------------------------------------------------------- signature help --
+
+/// What a server says about the call being typed: the function's
+/// signatures, and which argument the cursor is in.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SignatureHelp {
+    pub signatures: Vec<Signature>,
+    /// The signature that best fits the call.
+    pub active: usize,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Signature {
+    /// Such as "fn greet(name: &str, times: u32) -> String".
+    pub label: String,
+    pub documentation: Option<String>,
+    /// Where each parameter is in `label`, as character offsets.
+    pub parameters: Vec<Option<(usize, usize)>>,
+    pub parameter_docs: Vec<Option<String>>,
+    /// The parameter the cursor is in, if any.
+    pub active_parameter: Option<usize>,
+}
+
+/// A `signatureHelp` result, or `None` when there is no call to help with.
+pub fn parse_signature_help(result: &Value, encoding: Encoding) -> Option<SignatureHelp> {
+    let list = result["signatures"].as_array()?;
+    let help_active_parameter = result["activeParameter"].as_u64();
+    let signatures: Vec<Signature> = list
+        .iter()
+        .filter_map(|s| {
+            let label = s["label"].as_str()?.to_string();
+            let params = s["parameters"].as_array().cloned().unwrap_or_default();
+            let parameters = params
+                .iter()
+                .map(|p| match &p["label"] {
+                    // Offsets into the label, counted in the position encoding.
+                    Value::Array(pair) if pair.len() == 2 => {
+                        let start = from_lsp_column(&label, pair[0].as_u64()? as u32, encoding);
+                        let end = from_lsp_column(&label, pair[1].as_u64()? as u32, encoding);
+                        (start <= end).then_some((start, end))
+                    }
+                    // Or the parameter's text, found after the opening
+                    // parenthesis so "x" is not found in the name "max".
+                    Value::String(text) if !text.is_empty() => {
+                        let chars: Vec<char> = label.chars().collect();
+                        let wanted: Vec<char> = text.chars().collect();
+                        let from = chars.iter().position(|&c| c == '(').map_or(0, |i| i + 1);
+                        (from..=chars.len().saturating_sub(wanted.len()))
+                            .find(|&i| chars[i..].starts_with(&wanted))
+                            .map(|i| (i, i + wanted.len()))
+                    }
+                    _ => None,
+                })
+                .collect();
+            let parameter_docs = params.iter().map(|p| markup_text(&p["documentation"])).collect();
+            let active_parameter = s["activeParameter"]
+                .as_u64()
+                .or(help_active_parameter)
+                .map(|a| a as usize)
+                .filter(|&a| a < params.len());
+            Some(Signature { label, documentation: markup_text(&s["documentation"]), parameters, parameter_docs, active_parameter })
+        })
+        .collect();
+    if signatures.is_empty() {
+        return None;
+    }
+    let active = (result["activeSignature"].as_u64().unwrap_or(0) as usize).min(signatures.len() - 1);
+    Some(SignatureHelp { signatures, active })
+}
+
+impl SignatureHelp {
+    pub fn signature(&self) -> &Signature {
+        &self.signatures[self.active]
+    }
+
+    /// The active signature as Pango markup, its active parameter in bold,
+    /// with "2/3" before it when there are several, and the parameter's
+    /// documentation (or else the function's, in brief) below.
+    pub fn markup(&self) -> String {
+        let signature = self.signature();
+        let escape = |s: &str| glib::markup_escape_text(s).to_string();
+        let chars: Vec<char> = signature.label.chars().collect();
+        let mut text = String::new();
+        if self.signatures.len() > 1 {
+            text.push_str(&format!("<span alpha=\"60%\">{}/{}</span>  ", self.active + 1, self.signatures.len()));
+        }
+        let span = signature.active_parameter.and_then(|a| signature.parameters.get(a).copied().flatten());
+        match span {
+            Some((start, end)) if end <= chars.len() => {
+                let piece = |a: usize, b: usize| escape(&chars[a..b].iter().collect::<String>());
+                text.push_str(&format!("<tt>{}<b><u>{}</u></b>{}</tt>", piece(0, start), piece(start, end), piece(end, chars.len())));
+            }
+            _ => text.push_str(&format!("<tt>{}</tt>", escape(&signature.label))),
+        }
+        let parameter_doc = signature.active_parameter.and_then(|a| signature.parameter_docs.get(a).cloned().flatten());
+        let doc = parameter_doc.or_else(|| {
+            signature.documentation.as_deref().map(|d| d.split("\n\n").next().unwrap_or("").trim().to_string())
+        });
+        if let Some(doc) = doc.filter(|d| !d.is_empty()) {
+            text.push('\n');
+            text.push_str(&escape(&doc));
+        }
+        text
+    }
 }
 
 // ------------------------------------------------------------ completion --
@@ -849,6 +1125,79 @@ mod tests {
     }
 
     #[test]
+    fn code_actions_are_ordered_and_parsed() {
+        let result = json!([
+            { "title": "Organize imports", "command": "pyright.organizeimports", "arguments": ["file:///a.py"] },
+            { "title": "Extract function", "kind": "refactor.extract", "disabled": { "reason": "Select an expression" } },
+            { "title": "Inline variable", "kind": "refactor.inline", "data": { "id": 7 } },
+            { "title": "Add semicolon", "kind": "quickfix", "edit": { "changes": {} } },
+            { "title": "Use 'fopen'", "kind": "quickfix", "isPreferred": true,
+              "edit": { "changes": { "file:///a.c": [] } },
+              "command": { "title": "Report", "command": "clangd.applyFix", "arguments": [1] } },
+        ]);
+        let actions = parse_code_actions(&result);
+        let titles: Vec<&str> = actions.iter().map(|a| a.title.as_str()).collect();
+        assert_eq!(titles, ["Use 'fopen'", "Add semicolon", "Inline variable", "Organize imports", "Extract function"]);
+        assert!(actions[0].preferred && actions[0].is_quick_fix());
+        assert_eq!(actions[0].command.as_ref().unwrap().params(), json!({ "command": "clangd.applyFix", "arguments": [1] }));
+        assert!(actions[2].edit.is_none() && actions[2].raw["data"]["id"] == 7, "to be resolved");
+        let bare = actions[3].command.as_ref().unwrap();
+        assert_eq!((bare.command.as_str(), bare.arguments.clone()), ("pyright.organizeimports", json!(["file:///a.py"])));
+        assert_eq!(actions[4].disabled.as_deref(), Some("Select an expression"));
+        assert!(parse_code_actions(&Value::Null).is_empty());
+    }
+
+    #[test]
+    fn signature_help_finds_the_active_parameter() {
+        // Parameters given as text, the active one on the whole result.
+        let result = json!({
+            "signatures": [{
+                "label": "max(int x, int y) -> int",
+                "documentation": { "kind": "markdown", "value": "The **larger** one.\n\nMore." },
+                "parameters": [{ "label": "int x" }, { "label": "int y", "documentation": "the second" }],
+            }],
+            "activeSignature": 0,
+            "activeParameter": 1,
+        });
+        let help = parse_signature_help(&result, Encoding::Utf16).unwrap();
+        assert_eq!(help.signature().parameters, [Some((4, 9)), Some((11, 16))]);
+        assert_eq!(help.signature().active_parameter, Some(1));
+        assert_eq!(help.markup(), "<tt>max(int x, <b><u>int y</u></b>) -&gt; int</tt>\nthe second");
+        let markup = help.markup();
+        assert!(pango::parse_markup(&markup, '\0').is_ok());
+
+        // Offsets, in UTF-16 units, past a character that takes two; several
+        // signatures; the active parameter on the signature itself.
+        let result = json!({
+            "signatures": [
+                { "label": "f()" },
+                { "label": "f(\u{1f600}: i32, b: &str)", "activeParameter": 1,
+                  "documentation": "Second form.\n\nDetails.",
+                  "parameters": [{ "label": [2, 9] }, { "label": [11, 18] }] },
+            ],
+            "activeSignature": 1,
+        });
+        let help = parse_signature_help(&result, Encoding::Utf16).unwrap();
+        assert_eq!(help.signature().parameters, [Some((2, 8)), Some((10, 17))]);
+        assert_eq!(help.markup(), "<span alpha=\"60%\">2/2</span>  <tt>f(\u{1f600}: i32, <b><u>b: &amp;str</u></b>)</tt>\nSecond form.");
+        assert_eq!(parse_signature_help(&json!({ "signatures": [] }), Encoding::Utf16), None);
+        assert_eq!(parse_signature_help(&Value::Null, Encoding::Utf16), None);
+    }
+
+    #[test]
+    fn new_capabilities_are_read() {
+        let caps = parse_capabilities(&json!({ "capabilities": {
+            "codeActionProvider": { "resolveProvider": true },
+            "signatureHelpProvider": { "triggerCharacters": ["(", ","], "retriggerCharacters": [")"] },
+        } }));
+        assert!(caps.code_action && caps.code_action_resolve && caps.signature_help);
+        assert_eq!(caps.signature_triggers, ["(", ","]);
+        assert_eq!(caps.signature_retriggers, [")"]);
+        let plain = parse_capabilities(&json!({ "capabilities": { "codeActionProvider": true } }));
+        assert!(plain.code_action && !plain.code_action_resolve && !plain.signature_help);
+    }
+
+    #[test]
     fn hover_text() {
         let pyright = json!({"contents": {"kind": "markdown",
             "value": "```python\n(function) def greet(name: str) -> str\n```\n---\nSay **hello**, see [docs](https://x)."}});
@@ -908,6 +1257,16 @@ mod tests {
         let (files, unsupported) = parse_workspace_edit(&document_changes);
         assert_eq!(files[0].1[0].new_text, "size");
         assert_eq!(unsupported, 1);
+        assert!(workspace_edit_creates(&document_changes).is_empty());
+
+        // A new file, then its contents.
+        let with_new_file = json!({"documentChanges": [
+            {"kind": "create", "uri": "file:///p/main_test.go", "options": {"overwrite": false}},
+            {"textDocument": {"uri": "file:///p/main_test.go", "version": null}, "edits": [
+                {"range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 0}}, "newText": "package main\n"}]}]});
+        let (files, unsupported) = parse_workspace_edit(&with_new_file);
+        assert_eq!((files.len(), unsupported), (1, 0));
+        assert_eq!(workspace_edit_creates(&with_new_file), [(PathBuf::from("/p/main_test.go"), false)]);
     }
 
     #[test]

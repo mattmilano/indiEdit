@@ -91,7 +91,6 @@ const BUILTIN: &[Builtin] = &[
 /// "javascript"), so this guards against using the wrong ones. Needs GTK.
 #[cfg(test)]
 pub(crate) fn unknown_builtin_languages() -> Vec<&'static str> {
-    use sourceview5::prelude::*;
     let known = sourceview5::LanguageManager::default().language_ids();
     BUILTIN
         .iter()

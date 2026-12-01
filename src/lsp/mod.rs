@@ -9,5 +9,6 @@ pub mod manager;
 pub mod completion;
 pub mod hover;
 pub mod actions;
+pub mod signature;
 
 pub use manager::manager;

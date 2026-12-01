@@ -223,6 +223,17 @@
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">Show signature hints</property>
+                <property name="accelerator">&lt;Control&gt;&lt;Shift&gt;space</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">Quick fix</property>
+                <property name="accelerator">&lt;Control&gt;period</property>
+              </object>
+            </child>            <child>
+              <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Go to definition (or Ctrl+click)</property>
                 <property name="accelerator">F12</property>
               </object>
