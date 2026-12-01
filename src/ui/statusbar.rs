@@ -131,6 +131,16 @@ impl StatusBar {
         }
     }
 
+    /// With several carets, say how many (in place of the selection).
+    pub fn update_cursors(&self, count: usize) {
+        if count < 2 {
+            return;
+        }
+        if let Some(label) = self.imp().selection_label.borrow().as_ref() {
+            label.set_text(&format!("{} cursors", count));
+        }
+    }
+
     pub fn update_language(&self, language: &str) {
         if let Some(label) = self.imp().language_label.borrow().as_ref() {
             label.set_text(language);
@@ -216,6 +226,7 @@ impl StatusBar {
 
         let (sel_lines, sel_chars) = editor.selection_info();
         self.update_selection(sel_lines, sel_chars);
+        self.update_cursors(editor.cursor_count());
 
         self.update_language(&editor.language_name());
 

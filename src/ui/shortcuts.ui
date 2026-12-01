@@ -136,6 +136,36 @@
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">Add a cursor below</property>
+                <property name="accelerator">&lt;Shift&gt;&lt;Alt&gt;Down</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">Add a cursor above</property>
+                <property name="accelerator">&lt;Shift&gt;&lt;Alt&gt;Up</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">Add a cursor at the next occurrence</property>
+                <property name="accelerator">&lt;Alt&gt;j</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">Select all occurrences</property>
+                <property name="accelerator">&lt;Shift&gt;&lt;Alt&gt;j</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">Split the selection into lines</property>
+                <property name="accelerator">&lt;Shift&gt;&lt;Alt&gt;i</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Record macro (again to stop)</property>
                 <property name="accelerator">&lt;Control&gt;&lt;Alt&gt;r</property>
               </object>

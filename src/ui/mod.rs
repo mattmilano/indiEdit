@@ -26,6 +26,8 @@ mod project_tests;
 mod macro_tests;
 #[cfg(test)]
 mod remote_tests;
+#[cfg(test)]
+mod cursor_tests;
 
 pub use main_window::MainWindow;
 pub use sidebar::Sidebar;

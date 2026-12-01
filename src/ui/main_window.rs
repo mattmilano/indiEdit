@@ -239,6 +239,14 @@ impl MainWindow {
                 status_bar.update_position(line, column);
                 let (lines, chars) = editor.selection_info();
                 status_bar.update_selection(lines, chars);
+                status_bar.update_cursors(editor.cursor_count());
+            }
+        });
+
+        let window = self.downgrade();
+        editor.connect_notice(move |text| {
+            if let Some(window) = window.upgrade() {
+                window.notice(text);
             }
         });
 
@@ -781,6 +789,20 @@ impl MainWindow {
 
         let edit_selection = gio::Menu::new();
         edit_selection.append(Some("Select All"), Some("win.select-all"));
+        let cursors_menu = gio::Menu::new();
+        let cursors_add = gio::Menu::new();
+        cursors_add.append(Some("Add Cursor Above"), Some("win.add-cursor-above"));
+        cursors_add.append(Some("Add Cursor Below"), Some("win.add-cursor-below"));
+        cursors_menu.append_section(None, &cursors_add);
+        let cursors_select = gio::Menu::new();
+        cursors_select.append(Some("Add Next Occurrence"), Some("win.add-next-occurrence"));
+        cursors_select.append(Some("Select All Occurrences"), Some("win.select-all-occurrences"));
+        cursors_select.append(Some("Split Selection into Lines"), Some("win.split-selection-into-lines"));
+        cursors_menu.append_section(None, &cursors_select);
+        let cursors_one = gio::Menu::new();
+        cursors_one.append(Some("Single Cursor"), Some("win.single-cursor"));
+        cursors_menu.append_section(None, &cursors_one);
+        edit_selection.append_submenu(Some("Multiple Cursors"), &cursors_menu);
         edit_menu.append_section(None, &edit_selection);
 
         let edit_lines = gio::Menu::new();
@@ -1761,6 +1783,27 @@ impl MainWindow {
                 .build(),
         ];
         self.add_action_entries(spell_actions);
+
+        use crate::editor::cursors;
+        let cursor_actions = [
+            gio::ActionEntry::builder("add-cursor-above")
+                .activate(|win: &Self, _, _| win.editor_action(|e| cursors::add_vertical(e, false)))
+                .build(),
+            gio::ActionEntry::builder("add-cursor-below")
+                .activate(|win: &Self, _, _| win.editor_action(|e| cursors::add_vertical(e, true)))
+                .build(),
+            gio::ActionEntry::builder("add-next-occurrence")
+                .activate(|win: &Self, _, _| win.editor_action(cursors::add_next_occurrence))
+                .build(),
+            gio::ActionEntry::builder("select-all-occurrences")
+                .activate(|win: &Self, _, _| win.editor_action(cursors::select_all_occurrences))
+                .build(),
+            gio::ActionEntry::builder("split-selection-into-lines")
+                .activate(|win: &Self, _, _| win.editor_action(cursors::split_into_lines))
+                .build(),
+            gio::ActionEntry::builder("single-cursor").activate(|win: &Self, _, _| win.editor_action(cursors::clear)).build(),
+        ];
+        self.add_action_entries(cursor_actions);
 
         let macro_actions = [
             gio::ActionEntry::builder("record-macro")

@@ -94,7 +94,9 @@ impl EditorView {
         scrolled.set_hexpand(true);
         scrolled.set_policy(gtk4::PolicyType::Automatic, gtk4::PolicyType::Automatic);
 
-        let source_view = sourceview5::View::new();
+        // GtkSourceView's view, drawing the carets multiple cursors add.
+        let caret_view = super::caret_view::CaretView::new();
+        let source_view: sourceview5::View = caret_view.clone().upcast();
 
         source_view.set_show_line_numbers(settings.show_line_numbers);
         source_view.set_highlight_current_line(settings.highlight_current_line);
@@ -183,6 +185,7 @@ impl EditorView {
         self.setup_context_menu(&source_view);
         // Ahead of the snippets' Tab handling, which would hide the key.
         self.setup_macro_recording(&source_view);
+        self.setup_cursors(&source_view);
         super::snippet_view::setup(self, &source_view, self.imp().snippets_on.clone());
         self.imp().snippets_on.set(settings.snippets);
         // After the right-click menu exists: spellings are added to it.
@@ -1166,6 +1169,72 @@ impl EditorView {
             }
         });
         source_view.add_controller(click);
+    }
+
+    /// Keys for every caret while there are several; the mouse adds them.
+    fn setup_cursors(&self, source_view: &sourceview5::View) {
+        let keys = gtk4::EventControllerKey::new();
+        keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        let target = self.downgrade();
+        keys.connect_key_pressed(move |_, key, _, state| {
+            let Some(editor) = target.upgrade() else { return glib::Propagation::Proceed };
+            if editor.vim_mode() {
+                return glib::Propagation::Proceed;
+            }
+            if super::cursors::key_pressed(&editor, key, state) {
+                glib::Propagation::Stop
+            } else {
+                glib::Propagation::Proceed
+            }
+        });
+        self.add_controller(keys);
+        if let Some(view) = source_view.downcast_ref::<super::caret_view::CaretView>() {
+            super::cursors::setup_mouse(self, view);
+        }
+    }
+
+    /// Keep completion from popping up while there are several carets.
+    pub(crate) fn block_completion_for_cursors(&self, block: bool) {
+        if self.imp().cursors_block_completion.get() == block {
+            return;
+        }
+        let Some(view) = self.source_view() else { return };
+        let completion = sourceview5::prelude::ViewExt::completion(&view);
+        if block {
+            completion.block_interactive();
+        } else {
+            completion.unblock_interactive();
+        }
+        self.imp().cursors_block_completion.set(block);
+    }
+
+    /// Whether typing an opening bracket or quote adds its closing one.
+    pub fn closes_brackets(&self) -> bool {
+        self.imp().auto_close_brackets.get()
+    }
+
+    /// Tell whoever follows the cursor that it (or the carets) changed.
+    pub(crate) fn notify_cursor_moved(&self) {
+        let (line, column) = self.cursor_position();
+        if let Some(callback) = self.imp().cursor_callback.borrow().as_ref() {
+            callback(line, column);
+        }
+    }
+
+    /// Be told brief news to show (such as "No more places to add").
+    pub fn connect_notice<F: Fn(&str) + 'static>(&self, callback: F) {
+        self.imp().notice_callback.replace(Some(Box::new(callback)));
+    }
+
+    pub(crate) fn notice_for_cursors(&self, text: &str) {
+        if let Some(callback) = self.imp().notice_callback.borrow().as_ref() {
+            callback(text);
+        }
+    }
+
+    /// How many carets the document has.
+    pub fn cursor_count(&self) -> usize {
+        super::cursors::count(self)
     }
 
     /// Keep completion from popping up while a macro is recorded.
@@ -2258,6 +2327,8 @@ impl EditorView {
     }
 
     pub fn undo(&self) {
+        // Back to one caret: the others would be left where the text was.
+        super::cursors::clear(self);
         if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
             if let Some(buffer) = source_view.buffer().downcast_ref::<sourceview5::Buffer>() {
                 if buffer.can_undo() {
@@ -2268,6 +2339,8 @@ impl EditorView {
     }
 
     pub fn redo(&self) {
+        // Back to one caret: the others would be left where the text was.
+        super::cursors::clear(self);
         if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
             if let Some(buffer) = source_view.buffer().downcast_ref::<sourceview5::Buffer>() {
                 if buffer.can_redo() {
@@ -2278,6 +2351,10 @@ impl EditorView {
     }
 
     pub fn cut(&self) {
+        if super::cursors::active(self) {
+            super::cursors::cut(self);
+            return;
+        }
         if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
             let buffer = source_view.buffer();
             let clipboard = source_view.clipboard();
@@ -2286,6 +2363,10 @@ impl EditorView {
     }
 
     pub fn copy(&self) {
+        if super::cursors::active(self) {
+            super::cursors::copy(self);
+            return;
+        }
         if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
             let buffer = source_view.buffer();
             let clipboard = source_view.clipboard();
@@ -2294,6 +2375,10 @@ impl EditorView {
     }
 
     pub fn paste(&self) {
+        if super::cursors::active(self) {
+            super::cursors::paste(self);
+            return;
+        }
         if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
             let buffer = source_view.buffer();
             let clipboard = source_view.clipboard();
@@ -2302,6 +2387,7 @@ impl EditorView {
     }
 
     pub fn select_all(&self) {
+        super::cursors::clear(self);
         if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
             let buffer = source_view.buffer();
             buffer.select_range(&buffer.start_iter(), &buffer.end_iter());
@@ -2912,6 +2998,9 @@ mod imp {
         pub search_context: RefCell<Option<sourceview5::SearchContext>>,
         pub modified_callback: RefCell<Option<Box<dyn Fn(bool)>>>,
         pub cursor_callback: RefCell<Option<Box<dyn Fn(i32, i32)>>>,
+        pub notice_callback: RefCell<Option<Box<dyn Fn(&str)>>>,
+        /// Whether completion is held back for several carets.
+        pub cursors_block_completion: Cell<bool>,
         pub minimap: RefCell<Option<sourceview5::Map>>,
         pub auto_close_brackets: Cell<bool>,
         /// Whether the shared word-completion provider is attached.
@@ -2978,6 +3067,8 @@ mod imp {
                 search_context: RefCell::new(None),
                 modified_callback: RefCell::new(None),
                 cursor_callback: RefCell::new(None),
+                notice_callback: RefCell::new(None),
+                cursors_block_completion: Cell::new(false),
                 minimap: RefCell::new(None),
                 auto_close_brackets: Cell::new(true),
                 word_completion: Cell::new(false),

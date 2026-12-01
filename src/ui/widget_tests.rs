@@ -90,6 +90,7 @@ fn widgets() {
     check_spelling();
     check_snippets();
     super::macro_tests::check_macro_playback();
+    super::cursor_tests::check_cursors();
     check_sidebar();
     check_results_table();
     check_goto_line_on_fresh_editor();

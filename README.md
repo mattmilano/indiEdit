@@ -91,6 +91,20 @@ break added on saving; see below.)
   selection, file name, date, your name, and the language's comment start;
   the file explains them. Preferences ▸ Editor turns Tab expansion and
   completion of snippets off.
+- **Multiple Cursors**: Shift+Alt+Down and Shift+Alt+Up add a cursor on the
+  line below or above; Ctrl+Shift+click adds one anywhere (or takes it
+  away); Alt+J adds a cursor selecting the next place the selected word
+  appears (the first press selects the word at the cursor), and
+  Shift+Alt+J selects every place at once; Shift+Alt+I puts a cursor at the
+  end of each selected line. Typing, Backspace and Delete, Return (indenting
+  like each line), Tab, the arrows, Home and End (with Shift to select, Ctrl
+  to go by word) then work at every cursor together, as one change that
+  Undo takes back. Copy gives a line per cursor, and pasting as many lines
+  as there are cursors gives one to each. Escape, or a click, goes back to
+  one cursor. The status bar shows how many there are.
+- **Column Selection**: drag with the middle mouse button to select a
+  rectangle: a cursor on each line, selecting across (a plain middle click
+  still pastes). Typing then replaces the column.
 - **Macros**: Edit ▸ Macros ▸ Record Macro (Ctrl+Alt+R) records what you
   type and do in a document, until you press it again; the status bar shows
   when it is recording. Play Macro (Ctrl+Shift+P) plays it back at the
@@ -512,6 +526,11 @@ flatpak-builder --user --install build-dir flatpak/com.indomitusgroup.indiedit.j
 | Ctrl+/ | Toggle comment |
 | Shift+F7 | Check spelling (on or off) |
 | Ctrl+Shift+J | Insert snippet |
+| Shift+Alt+Down / Up | Add a cursor below / above |
+| Alt+J | Add a cursor at the next occurrence |
+| Shift+Alt+J | Select all occurrences |
+| Shift+Alt+I | Split the selection into lines (a cursor on each) |
+| Escape | Back to one cursor |
 | Ctrl+Alt+R | Record macro (again to stop) |
 | Ctrl+Shift+P | Play macro |
 | Tab / Shift+Tab | After a snippet's trigger: insert it; in a snippet: next / previous place |

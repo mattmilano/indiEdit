@@ -13,6 +13,8 @@ pub mod snippets;
 pub mod snippet_view;
 pub mod macros;
 pub mod remote;
+pub mod caret_view;
+pub mod cursors;
 pub mod spelling;
 pub mod spell_view;
 pub mod symbols;
