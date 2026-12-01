@@ -440,6 +440,8 @@ mod imp {
 /// One line matching a find-in-files search.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FileMatch {
+    /// Full path of the file, used to open it.
+    pub path: PathBuf,
     /// Path relative to the search root, for display.
     pub file: String,
     /// 1-based line number.
@@ -473,26 +475,30 @@ pub(crate) fn build_search_regex(
 
 /// Search every readable text file under `root` (optionally restricted to the
 /// comma-separated glob list in `file_pattern`) for lines matching `re`.
+/// Hidden files and folders (such as `.git`) are skipped, as in the sidebar.
 /// Files are visited in name order so results are stable.
 pub(crate) fn find_in_files(root: &Path, re: &Regex, file_pattern: &str) -> Vec<FileMatch> {
-    let patterns: Vec<&str> = file_pattern
+    let patterns: Vec<Regex> = file_pattern
         .split(',')
         .map(|s| s.trim())
         .filter(|s| !s.is_empty())
+        .filter_map(glob_to_regex)
         .collect();
+    let has_patterns = file_pattern.split(',').any(|s| !s.trim().is_empty());
 
     let mut matches = Vec::new();
     for entry in WalkDir::new(root)
         .sort_by_file_name()
         .into_iter()
+        .filter_entry(|e| e.depth() == 0 || !e.file_name().to_string_lossy().starts_with('.'))
         .filter_map(|e| e.ok())
         .filter(|e| e.file_type().is_file())
     {
         let path = entry.path();
 
-        if !patterns.is_empty() {
+        if has_patterns {
             let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            if !patterns.iter().any(|p| glob_match(p, name)) {
+            if !patterns.iter().any(|p| p.is_match(name)) {
                 continue;
             }
         }
@@ -503,6 +509,7 @@ pub(crate) fn find_in_files(root: &Path, re: &Regex, file_pattern: &str) -> Vec<
         for (line_num, line) in content.lines().enumerate() {
             if re.is_match(line) {
                 matches.push(FileMatch {
+                    path: path.to_path_buf(),
                     file: display_path.clone(),
                     line: (line_num + 1) as u32,
                     text: line.trim().to_string(),
@@ -559,12 +566,19 @@ pub struct SearchDialog {
 }
 
 impl SearchDialog {
-    pub fn new(parent: &impl IsA<gtk4::Widget>) -> Self {
+    /// `search_root` is asked for the folder to search each time a search
+    /// runs, so it follows the sidebar. `on_open(path, line)` is called when a
+    /// result is activated. The window is not modal, so it can stay open while
+    /// you work through the results in the editor.
+    pub fn new(
+        parent: &impl IsA<gtk4::Widget>,
+        search_root: impl Fn() -> PathBuf + 'static,
+        on_open: impl Fn(PathBuf, u32) + 'static,
+    ) -> Self {
         let window = gtk4::Window::builder()
             .title("Find in Files")
             .default_width(600)
             .default_height(500)
-            .modal(true)
             .build();
 
         if let Some(parent_window) = parent.root().and_downcast::<gtk4::Window>() {
@@ -612,10 +626,18 @@ impl SearchDialog {
 
         content.append(&filter_box);
 
+        let root_label = gtk4::Label::new(None);
+        root_label.set_halign(gtk4::Align::Start);
+        root_label.set_ellipsize(gtk4::pango::EllipsizeMode::Start);
+        root_label.add_css_class("dim-label");
+        root_label.set_text(&format!("Searching in: {}", search_root().display()));
+        content.append(&root_label);
+
         let scrolled = gtk4::ScrolledWindow::new();
         scrolled.set_vexpand(true);
 
         let (results_view, results_store) = build_results_view();
+        connect_result_activation(&results_view, on_open);
         scrolled.set_child(Some(&results_view));
         content.append(&scrolled);
 
@@ -641,10 +663,15 @@ impl SearchDialog {
                 word_check.is_active(),
             ) {
                 Ok(re) => {
-                    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-                    let matches = find_in_files(&cwd, &re, &filter_entry.text());
+                    let root = search_root();
+                    root_label.set_text(&format!("Searching in: {}", root.display()));
+                    let matches = find_in_files(&root, &re, &filter_entry.text());
                     show_results(&results_store, &matches);
-                    status_label.set_text(&format!("Found {} matches", matches.len()));
+                    status_label.set_text(&match matches.len() {
+                        0 => "No matches".to_string(),
+                        1 => "Found 1 match. Double-click it to open it.".to_string(),
+                        n => format!("Found {n} matches. Double-click one to open it."),
+                    });
                 }
                 Err(e) => {
                     show_results(&results_store, &[]);
@@ -661,13 +688,51 @@ impl SearchDialog {
     }
 }
 
-fn glob_match(pattern: &str, name: &str) -> bool {
-    let pattern = pattern.replace(".", r"\.")
-        .replace("*", ".*")
-        .replace("?", ".");
-    Regex::new(&format!("^{}$", pattern))
-        .map(|re| re.is_match(name))
-        .unwrap_or(false)
+/// Turn a file-name glob into a regular expression. Only `*` (any run of
+/// characters) and `?` (any one character) are special; everything else is
+/// matched literally, so patterns like `*.c++` or `notes (1).txt` work.
+fn glob_to_regex(pattern: &str) -> Option<Regex> {
+    let body = regex::escape(pattern)
+        .replace(r"\*", ".*")
+        .replace(r"\?", ".");
+    Regex::new(&format!("^{}$", body)).ok()
+}
+
+/// Where Find in Files should look: the folder open in the sidebar, otherwise
+/// the folder of the current document, otherwise the directory the app was
+/// started from.
+pub(crate) fn pick_search_root(
+    sidebar_folder: Option<PathBuf>,
+    current_file: Option<PathBuf>,
+    launch_dir: Option<PathBuf>,
+) -> PathBuf {
+    sidebar_folder
+        .filter(|dir| dir.is_dir())
+        .or_else(|| {
+            current_file
+                .and_then(|file| file.parent().map(Path::to_path_buf))
+                .filter(|dir| dir.is_dir())
+        })
+        .or(launch_dir)
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// Call `on_open(path, line)` when a result is activated (double-click or
+/// Enter).
+pub(crate) fn connect_result_activation(
+    view: &gtk4::ColumnView,
+    on_open: impl Fn(PathBuf, u32) + 'static,
+) {
+    view.connect_activate(move |view, position| {
+        let Some(result) = view
+            .model()
+            .and_then(|m| m.item(position))
+            .and_downcast::<SearchResult>()
+        else {
+            return;
+        };
+        on_open(result.path(), result.line());
+    });
 }
 
 glib::wrapper! {
@@ -678,10 +743,15 @@ glib::wrapper! {
 impl SearchResult {
     fn from_match(m: &FileMatch) -> Self {
         let result: Self = glib::Object::new();
+        result.imp().path.replace(m.path.clone());
         result.imp().file.replace(m.file.clone());
         result.imp().line.set(m.line);
         result.imp().text.replace(m.text.clone());
         result
+    }
+
+    pub fn path(&self) -> PathBuf {
+        self.imp().path.borrow().clone()
     }
 
     pub fn file(&self) -> String {
@@ -704,6 +774,7 @@ mod result_imp {
 
     #[derive(Default)]
     pub struct SearchResult {
+        pub path: RefCell<std::path::PathBuf>,
         pub file: RefCell<String>,
         pub line: Cell<u32>,
         pub text: RefCell<String>,
@@ -751,14 +822,103 @@ mod tests {
 
         let re = build_search_regex("needle", true, false, false).unwrap();
         let found = find_in_files(tree.path(), &re, "");
+        let hit = |file: &str, line: u32, text: &str| FileMatch {
+            path: tree.path().join(file),
+            file: file.into(),
+            line,
+            text: text.into(),
+        };
         assert_eq!(
             found,
             vec![
-                FileMatch { file: "a.txt".into(), line: 1, text: "needle first".into() },
-                FileMatch { file: "a.txt".into(), line: 3, text: "needle again".into() },
-                FileMatch { file: "b.rs".into(), line: 2, text: "let needle = 1;".into() },
+                hit("a.txt", 1, "needle first"),
+                hit("a.txt", 3, "needle again"),
+                hit("b.rs", 2, "let needle = 1;"),
             ]
         );
+    }
+
+    #[test]
+    fn hidden_files_and_folders_are_skipped() {
+        let tree = TempTree::new(&[]);
+        tree.write("visible.txt", "needle\n");
+        tree.write(".git/config", "needle\n");
+        tree.write(".env", "needle\n");
+        tree.write("src/.cache/x.txt", "needle\n");
+
+        let re = build_search_regex("needle", true, false, false).unwrap();
+        let files: Vec<String> = find_in_files(tree.path(), &re, "").into_iter().map(|m| m.file).collect();
+        assert_eq!(files, vec!["visible.txt".to_string()]);
+    }
+
+    #[test]
+    fn searching_inside_a_hidden_root_still_works() {
+        // Only entries *below* the root are filtered; a root that is itself a
+        // dot-folder (say ~/.config/app) must still be searched.
+        let tree = TempTree::new(&[]);
+        tree.write(".config/app/settings.toml", "needle = 1\n");
+
+        let re = build_search_regex("needle", true, false, false).unwrap();
+        let found = find_in_files(&tree.path().join(".config"), &re, "");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].file, "app/settings.toml");
+    }
+
+    #[test]
+    fn glob_special_characters_are_literal() {
+        let glob = |p: &str| glob_to_regex(p).expect("valid glob");
+
+        assert!(glob("*.c++").is_match("main.c++"));
+        assert!(!glob("*.c++").is_match("main.cpp"));
+
+        assert!(glob("notes (1).txt").is_match("notes (1).txt"));
+        assert!(glob("[draft]*.md").is_match("[draft] plan.md"));
+        assert!(!glob("[draft]*.md").is_match("d.md"), "brackets are literal, not a class");
+
+        assert!(glob("*.rs").is_match("main.rs"));
+        assert!(!glob("*.rs").is_match("main.rs.bak"), "a pattern must match the whole name");
+        assert!(!glob("*.rs").is_match("mainxrs"), "the dot is literal");
+
+        assert!(glob("?.md").is_match("a.md"));
+        assert!(!glob("?.md").is_match("ab.md"));
+    }
+
+    #[test]
+    fn file_pattern_with_special_characters_finds_files() {
+        let tree = TempTree::new(&[]);
+        tree.write("engine.c++", "needle\n");
+        tree.write("engine.cpp", "needle\n");
+
+        let re = build_search_regex("needle", true, false, false).unwrap();
+        let files: Vec<String> = find_in_files(tree.path(), &re, "*.c++").into_iter().map(|m| m.file).collect();
+        assert_eq!(files, vec!["engine.c++".to_string()]);
+    }
+
+    #[test]
+    fn search_root_prefers_sidebar_then_current_file_then_launch_dir() {
+        let tree = TempTree::new(&["project/src/main.rs", "elsewhere/notes.txt"]);
+        let project = tree.path().join("project");
+        let notes = tree.path().join("elsewhere/notes.txt");
+        let launch = Some(PathBuf::from("/launch/dir"));
+
+        // The sidebar's folder wins.
+        assert_eq!(pick_search_root(Some(project.clone()), Some(notes.clone()), launch.clone()), project);
+
+        // No sidebar folder: the current document's folder.
+        assert_eq!(
+            pick_search_root(None, Some(notes.clone()), launch.clone()),
+            tree.path().join("elsewhere")
+        );
+
+        // A sidebar folder that no longer exists is skipped.
+        assert_eq!(
+            pick_search_root(Some(tree.path().join("deleted")), Some(notes), launch.clone()),
+            tree.path().join("elsewhere")
+        );
+
+        // Nothing open at all: where the app was started.
+        assert_eq!(pick_search_root(None, None, launch), PathBuf::from("/launch/dir"));
+        assert_eq!(pick_search_root(None, None, None), PathBuf::from("."));
     }
 
     #[test]

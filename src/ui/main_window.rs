@@ -1328,8 +1328,53 @@ impl MainWindow {
     }
 
     fn show_find_in_files(&self) {
-        let dialog = SearchDialog::new(self);
+        let root_window = self.clone();
+        let open_window = self.clone();
+        let dialog = SearchDialog::new(
+            self,
+            move || root_window.search_root(),
+            move |path, line| open_window.open_at_line(&path, line),
+        );
         dialog.present();
+    }
+
+    /// The folder Find in Files searches: the sidebar's folder, else the
+    /// current document's folder, else the directory the app started in.
+    fn search_root(&self) -> PathBuf {
+        let sidebar_folder = self
+            .imp()
+            .sidebar
+            .borrow()
+            .as_ref()
+            .and_then(|s| s.current_directory());
+        crate::ui::search::pick_search_root(
+            sidebar_folder,
+            self.current_file_path(),
+            std::env::current_dir().ok(),
+        )
+    }
+
+    fn current_file_path(&self) -> Option<PathBuf> {
+        self.imp()
+            .tab_view
+            .borrow()
+            .as_ref()
+            .and_then(|t| t.current_file_path())
+    }
+
+    /// Open `path` (or switch to it if it is already open) and put the cursor
+    /// on `line`, 1-based.
+    fn open_at_line(&self, path: &Path, line: u32) {
+        self.open_file(path);
+        // Only jump if the file is now the active tab. If it failed to open
+        // (deleted since the search, say), moving the cursor in whichever
+        // document happens to be current would be wrong.
+        if self.current_file_path().as_deref() != Some(path) {
+            return;
+        }
+        if let Some(editor) = self.current_editor() {
+            editor.goto_line(line as i32);
+        }
     }
 
     fn show_goto_line(&self) {

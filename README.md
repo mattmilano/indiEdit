@@ -47,6 +47,10 @@ document when nothing is selected. Every transformation is a single undo step.
 - **Live Highlighting**: every match highlights as you type, with a match count
 - **Search History**: recall previous searches with the Up and Down arrows in
   the find field
+- **Find in Files**: searches the folder open in the sidebar (or, with none
+  open, the current document's folder), skipping hidden files such as `.git`.
+  Double-click a result, or select it and press Enter, to open the file at that
+  line. The results window stays open while you work through them.
 - **Find Differences**: compare the current document against another file and
   open the result as a syntax-highlighted unified diff
 

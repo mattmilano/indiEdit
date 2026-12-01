@@ -372,6 +372,11 @@ impl EditorView {
         self.imp().language_name.borrow().clone()
     }
 
+    #[cfg(test)]
+    pub(crate) fn source_view(&self) -> Option<sourceview5::View> {
+        self.imp().source_view.borrow().clone()
+    }
+
     pub fn goto_line(&self, line: i32) {
         if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
             let buffer = source_view.buffer();
@@ -380,7 +385,7 @@ impl EditorView {
             let iter = buffer.iter_at_line(target_line);
             if let Some(iter) = iter {
                 buffer.place_cursor(&iter);
-                source_view.scroll_to_iter(&mut iter.clone(), 0.1, false, 0.0, 0.5);
+                scroll_to_cursor_when_ready(source_view);
             }
         }
     }
@@ -1079,6 +1084,51 @@ impl EditorView {
             tag
         })
     }
+}
+
+/// Scroll so the cursor is visible, including in a view that was only just
+/// created, such as the tab a search result opens.
+///
+/// GTK can only scroll to lines it has already measured, and it measures a new
+/// view's text over its first few frames. A request made before then is
+/// dropped, and how many frames that takes depends on the file. So scroll
+/// now, then re-check on each frame and ask again until the cursor really is
+/// on screen, giving up after about two seconds.
+fn scroll_to_cursor_when_ready(view: &sourceview5::View) {
+    const MAX_FRAMES: u32 = 120;
+
+    fn cursor_on_screen(view: &sourceview5::View) -> bool {
+        if !view.is_mapped() || view.height() == 0 {
+            return false;
+        }
+        let buffer = view.buffer();
+        let cursor = buffer.iter_at_mark(&buffer.get_insert());
+        let (y, height) = view.line_yrange(&cursor);
+        let visible = view.visible_rect();
+        y >= visible.y() && y + height <= visible.y() + visible.height()
+    }
+
+    fn request_scroll(view: &sourceview5::View) {
+        if view.is_mapped() && view.height() > 0 {
+            let insert = view.buffer().get_insert();
+            view.scroll_to_mark(&insert, 0.1, false, 0.0, 0.5);
+        }
+    }
+
+    request_scroll(view);
+    if cursor_on_screen(view) {
+        return;
+    }
+
+    let frames = std::cell::Cell::new(0u32);
+    view.add_tick_callback(move |view, _clock| {
+        if cursor_on_screen(view) || frames.get() >= MAX_FRAMES {
+            return glib::ControlFlow::Break;
+        }
+        frames.set(frames.get() + 1);
+        request_scroll(view);
+        glib::ControlFlow::Continue
+    });
 }
 
 mod imp {

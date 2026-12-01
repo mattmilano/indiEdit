@@ -6,9 +6,11 @@
 //! function. Without a display (a headless container or CI) the test skips;
 //! run it for real with `xvfb-run cargo test --bin indiedit`.
 
-use super::search::{build_results_view, show_results, FileMatch};
+use super::search::{build_results_view, connect_result_activation, show_results, FileMatch};
 use super::sidebar::{FileNode, Sidebar};
 use super::test_support::TempTree;
+use crate::config::Settings;
+use crate::editor::EditorView;
 use gtk4::prelude::*;
 use gtk4::glib;
 use std::cell::RefCell;
@@ -60,13 +62,18 @@ fn row(depth: u32, name: &str) -> (u32, String) {
 }
 
 #[test]
-fn file_tree_and_search_results_widgets() {
+fn widgets() {
     if gtk4::init().is_err() {
         eprintln!("skipping widget tests: no display (run under xvfb-run to exercise them)");
         return;
     }
 
-    // ---------------------------------------------------------------- sidebar
+    check_sidebar();
+    check_results_table();
+    check_goto_line_on_fresh_editor();
+}
+
+fn check_sidebar() {
     let tree = TempTree::new(&[
         "src/main.rs",
         "src/lib.rs",
@@ -129,8 +136,9 @@ fn file_tree_and_search_results_widgets() {
     sidebar.refresh();
     assert!(rows(&model).iter().any(|(_, name)| name == "NEW.txt"));
     window.close();
+}
 
-    // --------------------------------------------------- search results table
+fn check_results_table() {
     let (view, store) = build_results_view();
 
     let columns = view.columns();
@@ -143,11 +151,20 @@ fn file_tree_and_search_results_widgets() {
     show_results(
         &store,
         &[
-            FileMatch { file: "a.txt".into(), line: 3, text: "needle here".into() },
-            FileMatch { file: "src/b.rs".into(), line: 12, text: "let needle = 1;".into() },
+            FileMatch { path: "/p/a.txt".into(), file: "a.txt".into(), line: 3, text: "needle here".into() },
+            FileMatch { path: "/p/src/b.rs".into(), file: "src/b.rs".into(), line: 12, text: "let needle = 1;".into() },
         ],
     );
     assert_eq!(store.n_items(), 2);
+
+    // Activating a result (double-click or Enter) reports its file and line.
+    let opened: Rc<RefCell<Option<(PathBuf, u32)>>> = Rc::new(RefCell::new(None));
+    {
+        let opened = opened.clone();
+        connect_result_activation(&view, move |path, line| *opened.borrow_mut() = Some((path, line)));
+    }
+    view.emit_by_name::<()>("activate", &[&1u32]);
+    assert_eq!(opened.borrow().clone(), Some((PathBuf::from("/p/src/b.rs"), 12)));
 
     let window = gtk4::Window::new();
     window.set_default_size(600, 300);
@@ -160,9 +177,42 @@ fn file_tree_and_search_results_widgets() {
     }
 
     // A new search replaces the previous results rather than appending.
-    show_results(&store, &[FileMatch { file: "only.rs".into(), line: 1, text: "x".into() }]);
+    show_results(&store, &[FileMatch { path: "/p/only.rs".into(), file: "only.rs".into(), line: 1, text: "x".into() }]);
     assert_eq!(store.n_items(), 1);
     show_results(&store, &[]);
     assert_eq!(store.n_items(), 0);
+    window.close();
+}
+
+/// Jumping to a line in a file that was only just opened must still scroll it
+/// into view. This is the state a search result's file is in: the tab is created
+/// and the jump happens before GTK has laid the view out.
+fn check_goto_line_on_fresh_editor() {
+    let tree = TempTree::new(&[]);
+    let text: String = (1..=300).map(|i| format!("line {i}\n")).collect();
+    tree.write("long.txt", &text);
+
+    let editor = EditorView::new(&Settings::default());
+    editor.load_file(&tree.path().join("long.txt")).expect("load file");
+
+    let window = gtk4::Window::new();
+    window.set_default_size(500, 300);
+    window.set_child(Some(&editor));
+    window.present();
+    editor.goto_line(250); // immediately, with no layout pass in between
+    pump(600);
+
+    assert_eq!(editor.cursor_position().0, 250, "cursor not moved to line 250");
+
+    let view = editor.source_view().expect("source view");
+    let line = view.buffer().iter_at_line(249).expect("line 250 exists");
+    let (y, height) = view.line_yrange(&line);
+    let visible = view.visible_rect();
+    assert!(
+        y >= visible.y() && y + height <= visible.y() + visible.height(),
+        "line 250 at y={y} is not on screen (visible y={}..{})",
+        visible.y(),
+        visible.y() + visible.height()
+    );
     window.close();
 }
