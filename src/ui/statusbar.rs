@@ -65,6 +65,13 @@ impl StatusBar {
         self.append(&server_label);
         self.imp().server_label.replace(Some(server_label));
 
+        // The Git branch of the document's checkout, when it is in one.
+        let branch_label = gtk4::Label::new(None);
+        branch_label.add_css_class("dim-label");
+        branch_label.set_visible(false);
+        self.append(&branch_label);
+        self.imp().branch_label.replace(Some(branch_label));
+
         let language_label = gtk4::Label::new(Some("Plain Text"));
         language_label.add_css_class("dim-label");
         self.append(&language_label);
@@ -153,6 +160,15 @@ impl StatusBar {
         }
     }
 
+    /// Show the Git branch, or nothing outside a checkout.
+    pub fn update_branch(&self, branch: Option<&str>, root: Option<&std::path::Path>) {
+        if let Some(label) = self.imp().branch_label.borrow().as_ref() {
+            label.set_text(&branch.map(|b| format!("Git: {}", b)).unwrap_or_default());
+            label.set_tooltip_text(root.map(|r| format!("Git checkout: {}", r.display())).as_deref());
+            label.set_visible(branch.is_some());
+        }
+    }
+
     /// Show `text` for a few seconds.
     pub fn show_notice(&self, text: &str) {
         let Some(label) = self.imp().notice_label.borrow().clone() else { return };
@@ -230,6 +246,7 @@ mod imp {
         pub indent_label: RefCell<Option<gtk4::Label>>,
         pub server_label: RefCell<Option<gtk4::Label>>,
         pub notice_label: RefCell<Option<gtk4::Label>>,
+        pub branch_label: RefCell<Option<gtk4::Label>>,
         pub notice_timer: RefCell<Option<glib::SourceId>>,
     }
 

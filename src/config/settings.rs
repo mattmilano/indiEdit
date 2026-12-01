@@ -46,6 +46,8 @@ pub struct Settings {
     pub use_editorconfig: bool,
     /// Use language servers for completion, problems, and navigation.
     pub language_servers: bool,
+    /// Mark lines changed since the last Git commit in the gutter.
+    pub git_changes: bool,
 }
 
 impl Default for Settings {
@@ -82,6 +84,7 @@ impl Default for Settings {
             detect_indentation: true,
             use_editorconfig: true,
             language_servers: true,
+            git_changes: true,
         }
     }
 }

@@ -163,6 +163,17 @@ impl MainWindow {
         self.connect_is_active_notify(|window| {
             if window.is_active() {
                 window.register_edit_applier();
+                // A commit or a change of branch may have happened meanwhile.
+                if let Some(editor) = window.current_editor() {
+                    editor.git_refresh();
+                }
+                window.schedule_git_status();
+            }
+        });
+        let window = self.downgrade();
+        crate::editor::git_view::connect_refreshed(move || {
+            if let Some(window) = window.upgrade() {
+                window.schedule_git_status();
             }
         });
         self.imp().content_paned.replace(Some(content_paned));
@@ -221,6 +232,17 @@ impl MainWindow {
                 status_bar.update_selection(lines, chars);
             }
         });
+
+        let window = self.downgrade();
+        editor.connect_show_commit(move |root, commit| {
+            if let Some(window) = window.upgrade() {
+                window.show_commit(root, commit);
+            }
+        });
+        if let Some(action) = self.lookup_action("git-blame").and_downcast::<gio::SimpleAction>() {
+            action.set_state(&editor.git_blame_visible().to_variant());
+        }
+        self.schedule_git_status();
 
         let window = self.downgrade();
         editor.connect_definition_click(move |_| {
@@ -947,6 +969,19 @@ impl MainWindow {
         build_menu.append_section(None, &build_config);
         menu.append_submenu(Some("Build"), &build_menu);
 
+        // Git menu
+        let git_menu = gio::Menu::new();
+        let git_view = gio::Menu::new();
+        git_view.append(Some("Compare with Last Commit"), Some("win.git-compare"));
+        git_view.append(Some("Show Blame"), Some("win.git-blame"));
+        git_menu.append_section(None, &git_view);
+        let git_changes = gio::Menu::new();
+        git_changes.append(Some("Next Change"), Some("win.git-next-change"));
+        git_changes.append(Some("Previous Change"), Some("win.git-previous-change"));
+        git_changes.append(Some("Revert Change"), Some("win.git-revert"));
+        git_menu.append_section(None, &git_changes);
+        menu.append_submenu(Some("Git"), &git_menu);
+
         // Help menu
         let help_menu = gio::Menu::new();
         help_menu.append(Some("Keyboard Shortcuts"), Some("win.show-shortcuts"));
@@ -1546,6 +1581,27 @@ impl MainWindow {
         ];
         self.add_action_entries(code_actions);
 
+        let git_actions = [
+            gio::ActionEntry::builder("git-compare").activate(|win: &Self, _, _| win.git_compare()).build(),
+            gio::ActionEntry::builder("git-next-change").activate(|win: &Self, _, _| win.git_step(true)).build(),
+            gio::ActionEntry::builder("git-previous-change").activate(|win: &Self, _, _| win.git_step(false)).build(),
+            gio::ActionEntry::builder("git-revert").activate(|win: &Self, _, _| win.git_revert()).build(),
+            gio::ActionEntry::builder("git-blame")
+                .state(false.to_variant())
+                .activate(|win: &Self, action, _| {
+                    let Some(editor) = win.current_editor() else { return };
+                    let on = !editor.git_blame_visible();
+                    if on && editor.file_path().is_none() {
+                        win.notice("Save the document first: blame needs it in a Git checkout");
+                        return;
+                    }
+                    editor.set_git_blame(on);
+                    action.set_state(&on.to_variant());
+                })
+                .build(),
+        ];
+        self.add_action_entries(git_actions);
+
         let bookmark_actions = [
             gio::ActionEntry::builder("toggle-bookmark")
                 .activate(|win: &Self, _, _| win.editor_action(|e| e.toggle_bookmark()))
@@ -1673,6 +1729,14 @@ impl MainWindow {
             let window = self.clone();
             sidebar.connect_file_activated(move |path| {
                 window.open_file(&path);
+            });
+        }
+        if let Some(sidebar) = self.imp().sidebar.borrow().as_ref() {
+            let window = self.downgrade();
+            sidebar.connect_root_changed(move |_| {
+                if let Some(window) = window.upgrade() {
+                    window.schedule_git_status();
+                }
             });
         }
     }
@@ -3558,6 +3622,112 @@ impl MainWindow {
         }
     }
 
+    /// Update the sidebar's Git status and the branch shown, soon.
+    fn schedule_git_status(&self) {
+        if let Some(timer) = self.imp().git_refresh.take() {
+            timer.remove();
+        }
+        let window = self.downgrade();
+        let timer = glib::timeout_add_local_once(std::time::Duration::from_millis(300), move || {
+            if let Some(window) = window.upgrade() {
+                window.imp().git_refresh.replace(None);
+                window.refresh_git_status();
+            }
+        });
+        self.imp().git_refresh.replace(Some(timer));
+    }
+
+    fn refresh_git_status(&self) {
+        use crate::editor::git;
+        let folder = self.imp().sidebar.borrow().as_ref().and_then(|s| s.current_directory());
+        let file = self.current_file_path();
+        let window = self.downgrade();
+        glib::MainContext::default().spawn_local(async move {
+            let found = gio::spawn_blocking(move || {
+                let status = folder.as_deref().and_then(git::repo_root).and_then(|repo| git::status(&repo));
+                let branch = file
+                    .or(folder)
+                    .as_deref()
+                    .and_then(git::repo_root)
+                    .and_then(|repo| git::branch(&repo).map(|branch| (branch, repo)));
+                (status, branch)
+            })
+            .await;
+            let (Some(window), Ok((status, branch))) = (window.upgrade(), found) else { return };
+            let sidebar = window.imp().sidebar.borrow().clone();
+            if let Some(sidebar) = sidebar {
+                sidebar.set_git_status(status);
+            }
+            let status_bar = window.imp().status_bar.borrow().clone();
+            if let Some(status_bar) = status_bar {
+                status_bar.update_branch(branch.as_ref().map(|(b, _)| b.as_str()), branch.as_ref().map(|(_, r)| r.as_path()));
+            }
+        });
+    }
+
+    /// Open a diff of the document against its last commit.
+    fn git_compare(&self) {
+        let Some(editor) = self.current_editor() else { return };
+        let name = editor
+            .file_path()
+            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
+            .unwrap_or_else(|| "document".to_string());
+        let Some(committed) = editor.git_committed_text() else {
+            self.notice(&format!("\u{201c}{}\u{201d} is not in the last commit of a Git checkout", name));
+            return;
+        };
+        let diff = crate::editor::diff::unified_diff(&committed, &editor.text(), &format!("{} (last commit)", name), &name, 3);
+        if diff.is_empty() {
+            self.notice("No changes since the last commit");
+            return;
+        }
+        self.show_text_tab(&diff, "diff");
+    }
+
+    /// Open `text` in a new tab, with `language`'s highlighting, as nothing
+    /// to save.
+    fn show_text_tab(&self, text: &str, language: &str) {
+        let tab_view = self.imp().tab_view.borrow().clone();
+        if let Some(tab_view) = tab_view {
+            tab_view.add_new_file();
+            if let Some(editor) = tab_view.current_editor() {
+                editor.set_text(text);
+                editor.set_language(language);
+                if let Some(buffer) = editor.text_buffer() {
+                    buffer.place_cursor(&buffer.start_iter());
+                    buffer.set_modified(false);
+                }
+            }
+        }
+    }
+
+    /// Show a commit (as from the blame column): its message and changes.
+    fn show_commit(&self, root: PathBuf, commit: String) {
+        let window = self.downgrade();
+        glib::MainContext::default().spawn_local(async move {
+            let shown = gio::spawn_blocking(move || crate::editor::git::show_commit(&root, &commit)).await;
+            let Some(window) = window.upgrade() else { return };
+            match shown {
+                Ok(Some(text)) => window.show_text_tab(&text, "diff"),
+                _ => window.notice("Could not show that commit"),
+            }
+        });
+    }
+
+    fn git_step(&self, forward: bool) {
+        let Some(editor) = self.current_editor() else { return };
+        if !editor.git_step(forward) {
+            self.notice("No changes since the last commit");
+        }
+    }
+
+    fn git_revert(&self) {
+        let Some(editor) = self.current_editor() else { return };
+        if !editor.git_revert_at_cursor() {
+            self.notice("The cursor is not on a change since the last commit");
+        }
+    }
+
     fn show_signature_hints(&self) {
         let Some(editor) = self.current_editor() else { return };
         match lsp::manager().capabilities(&editor) {
@@ -3649,6 +3819,8 @@ mod imp {
         /// The Problems tab, and the pending refresh of it.
         pub problems: RefCell<Option<std::rc::Rc<crate::ui::problems::ProblemsPanel>>>,
         pub problems_refresh: RefCell<Option<glib::SourceId>>,
+        /// The pending refresh of the files' Git status and branch.
+        pub git_refresh: RefCell<Option<glib::SourceId>>,
     }
 
     #[glib::object_subclass]

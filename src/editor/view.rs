@@ -195,6 +195,9 @@ impl EditorView {
         completion.add_provider(&crate::lsp::completion::LspCompletionProvider::new(self));
         source_view.hover().add_provider(&crate::lsp::hover::LspHoverProvider::new(self));
         self.imp().signature_hints.replace(Some(crate::lsp::signature::SignatureHints::new(self, &source_view)));
+        let git = super::git_view::GitGutter::new(self, &source_view);
+        git.set_enabled(settings.git_changes);
+        self.imp().git.replace(Some(git));
 
         self.imp().style_prefs.set(StylePrefs::from(settings));
         self.apply_style();
@@ -283,6 +286,62 @@ impl EditorView {
         handler: F,
     ) {
         self.imp().vim_handler.replace(Some(Box::new(handler)));
+    }
+
+    fn git(&self) -> Option<std::rc::Rc<super::git_view::GitGutter>> {
+        self.imp().git.borrow().clone()
+    }
+
+    /// Compare with the last commit again (after a save, a commit, a switch
+    /// of branch...).
+    pub fn git_refresh(&self) {
+        if let Some(git) = self.git() {
+            git.refresh();
+        }
+    }
+
+    /// The changes since the last commit.
+    pub fn git_changes(&self) -> Vec<super::git::Hunk> {
+        self.git().map(|g| g.hunks()).unwrap_or_default()
+    }
+
+    /// The text as it was last committed, if the file is in the last commit.
+    pub fn git_committed_text(&self) -> Option<String> {
+        self.git().and_then(|g| g.committed_text())
+    }
+
+    /// Go to the next change since the last commit (or the one before).
+    pub fn git_step(&self, forward: bool) -> bool {
+        self.git().is_some_and(|g| g.step(forward))
+    }
+
+    /// Put the change at the cursor back as it was committed.
+    pub fn git_revert_at_cursor(&self) -> bool {
+        self.git().is_some_and(|g| g.revert_at_cursor())
+    }
+
+    pub fn set_git_blame(&self, visible: bool) {
+        if let Some(git) = self.git() {
+            git.set_blame(visible);
+        }
+    }
+
+    pub fn git_blame_visible(&self) -> bool {
+        self.git().is_some_and(|g| g.blame_visible())
+    }
+
+    /// Call `f` with the checkout folder and commit when a blame line is
+    /// clicked.
+    pub fn connect_show_commit(&self, f: impl Fn(std::path::PathBuf, String) + 'static) {
+        if let Some(git) = self.git() {
+            git.connect_show_commit(f);
+        }
+    }
+
+    /// The Git view, for tests.
+    #[cfg(test)]
+    pub(crate) fn git_view(&self) -> Option<std::rc::Rc<super::git_view::GitGutter>> {
+        self.git()
     }
 
     /// Show the parameters of the call the cursor is in, if the language
@@ -1279,6 +1338,7 @@ impl EditorView {
             None => self.hide_banner(),
         }
         self.notify_format_changed();
+        self.git_refresh();
     }
 
     /// Save to `path` in the document's format. The file is replaced in one
@@ -1320,6 +1380,7 @@ impl EditorView {
         let servers = crate::lsp::manager();
         servers.attach(self);
         servers.saved(self);
+        self.git_refresh();
         Ok(())
     }
 
@@ -1704,6 +1765,9 @@ impl EditorView {
     }
 
     pub fn update_settings(&self, settings: &Settings) {
+        if let Some(git) = self.git() {
+            git.set_enabled(settings.git_changes);
+        }
         if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
             // Word wrap
             if settings.word_wrap {
@@ -2723,6 +2787,8 @@ mod imp {
         pub vim_bar: RefCell<Option<(gtk4::Box, gtk4::Label, gtk4::Label)>>,
         pub vim_handler: RefCell<Option<VimHandler>>,
         pub definition_handler: RefCell<Option<Box<dyn Fn(&super::EditorView)>>>,
+        /// Changes since the last commit, and blame.
+        pub git: RefCell<Option<std::rc::Rc<super::super::git_view::GitGutter>>>,
         /// Parameter hints while a call is typed.
         pub signature_hints: RefCell<Option<std::rc::Rc<crate::lsp::signature::SignatureHints>>>,
     }
@@ -2766,6 +2832,7 @@ mod imp {
                 vim_handler: RefCell::new(None),
                 definition_handler: RefCell::new(None),
                 signature_hints: RefCell::new(None),
+                git: RefCell::new(None),
             }
         }
     }

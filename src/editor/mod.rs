@@ -3,6 +3,8 @@ pub mod codec;
 pub mod diff;
 pub mod disk;
 pub mod editorconfig;
+pub mod git;
+pub mod git_view;
 pub mod folding;
 pub mod indent;
 pub mod markup;

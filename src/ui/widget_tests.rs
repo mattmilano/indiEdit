@@ -86,6 +86,7 @@ fn widgets() {
     crate::lsp::manager().use_servers_in(Vec::new());
 
     check_closed_editors_are_freed();
+    check_git();
     check_sidebar();
     check_results_table();
     check_goto_line_on_fresh_editor();
@@ -110,6 +111,122 @@ fn widgets() {
     super::lsp_tests::check_workspace_symbols();
     super::lsp_tests::check_outline();
     super::lsp_tests::check_problems_panel();
+}
+
+/// Git: change bars that follow typing, going between changes, putting one
+/// back, blame, and the sidebar's file status.
+fn check_git() {
+    use crate::editor::git;
+    if std::process::Command::new("git").arg("--version").output().is_err() {
+        eprintln!("skipping the Git checks: git is not installed");
+        return;
+    }
+    let tree = TempTree::new(&[]);
+    let root = tree.path().to_path_buf();
+    let run = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .current_dir(&root)
+            .args(["-c", "user.name=Tester", "-c", "user.email=t@example.com"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {:?}: {}", args, String::from_utf8_lossy(&out.stderr));
+    };
+    run(&["init", "-q", "-b", "main"]);
+    tree.write("a.txt", "1\n2\n3\n4\n5\n6\n7\n8\n");
+    tree.write("b.txt", "b\n");
+    run(&["add", "."]);
+    run(&["commit", "-q", "-m", "First"]);
+    tree.write("b.txt", "b changed\n");
+    tree.write("c.txt", "new\n");
+
+    let window = gtk4::Window::new();
+    let editor = EditorView::new(&Settings::default());
+    window.set_child(Some(&editor));
+    window.present();
+    editor.load_file(&root.join("a.txt")).unwrap();
+    let git_view = editor.git_view().unwrap();
+    assert!(pump_until(|| git_view.bars_visible(), 5000), "the change bars did not appear");
+    assert_eq!(git_view.bar_marks(), "         ", "nothing changed yet");
+    assert_eq!(editor.git_committed_text().as_deref(), Some("1\n2\n3\n4\n5\n6\n7\n8\n"));
+
+    // A changed line, a removed one, and an added one, as typed.
+    let buffer = editor.text_buffer().unwrap();
+    let replace_line = |line: i32, text: &str| {
+        let mut start = buffer.iter_at_line(line).unwrap();
+        let mut end = buffer.iter_at_line(line + 1).unwrap();
+        buffer.delete(&mut start, &mut end);
+        buffer.insert(&mut buffer.iter_at_line(line).unwrap(), text);
+    };
+    replace_line(1, "two\n");
+    replace_line(4, "");
+    buffer.insert(&mut buffer.end_iter(), "9\n");
+    assert!(pump_until(|| git_view.bar_marks() == " ~  -  + ", 3000), "bars: {:?}", git_view.bar_marks());
+    assert_eq!(editor.git_changes().len(), 3);
+
+    // Next and previous change go round.
+    let line = || editor.cursor_position().0 - 1;
+    buffer.place_cursor(&buffer.start_iter());
+    let mut visited = Vec::new();
+    for _ in 0..4 {
+        assert!(editor.git_step(true));
+        visited.push(line());
+    }
+    assert_eq!(visited, [1, 4, 7, 1]);
+    assert!(editor.git_step(false));
+    assert_eq!(line(), 7, "back from the first goes round to the last");
+
+    // Putting the removed line back, in one undoable step.
+    buffer.place_cursor(&buffer.iter_at_line(4).unwrap());
+    assert!(editor.git_revert_at_cursor());
+    assert_eq!(editor.text(), "1\ntwo\n3\n4\n5\n6\n7\n8\n9\n");
+    assert_eq!(git_view.bar_marks(), " ~      + ");
+    buffer.undo();
+    assert_eq!(editor.text(), "1\ntwo\n3\n4\n6\n7\n8\n9\n");
+    buffer.place_cursor(&buffer.iter_at_line(0).unwrap());
+    assert!(!editor.git_revert_at_cursor(), "not on a change");
+
+    // Blame, of the text as it is now.
+    editor.set_git_blame(true);
+    assert!(pump_until(|| git_view.blame_lines().len() == 8, 5000), "no blame");
+    let blame = git_view.blame_lines();
+    assert_eq!((blame[0].author.as_str(), blame[0].summary.as_str()), ("Tester", "First"));
+    assert!(blame[0].committed() && !blame[1].committed() && !blame[7].committed());
+    editor.set_git_blame(false);
+    assert!(git_view.blame_lines().is_empty());
+
+    // Turned off in Preferences, the bars go.
+    let mut settings = Settings::default();
+    settings.git_changes = false;
+    editor.update_settings(&settings);
+    assert!(pump_until(|| !git_view.bars_visible(), 3000));
+    settings.git_changes = true;
+    editor.update_settings(&settings);
+    assert!(pump_until(|| git_view.bars_visible(), 3000));
+
+    // A file outside any checkout has no bars.
+    let outside = TempTree::new(&[]);
+    outside.write("x.txt", "x\n");
+    if git::repo_root(outside.path()).is_none() {
+        let other = EditorView::new(&Settings::default());
+        other.load_file(&outside.path().join("x.txt")).unwrap();
+        pump(300);
+        assert!(other.git_committed_text().is_none());
+        assert!(!other.git_view().unwrap().bars_visible());
+    }
+
+    // The sidebar marks changed and new files.
+    let sidebar = Sidebar::new();
+    window.set_child(Some(&sidebar));
+    sidebar.set_root_path(&root);
+    pump(300);
+    sidebar.set_git_status(git::status(&root));
+    assert_eq!(sidebar.shown_status(&root.join("b.txt")), Some(("M".into(), true)));
+    assert_eq!(sidebar.shown_status(&root.join("c.txt")), Some(("U".into(), true)));
+    assert_eq!(sidebar.shown_status(&root.join("a.txt")), Some(("".into(), false)), "unchanged on disk");
+    sidebar.set_git_status(None);
+    assert_eq!(sidebar.shown_status(&root.join("b.txt")), Some(("".into(), false)));
+    window.destroy();
 }
 
 /// An editor is freed once nothing holds it, as when its tab closes, so a

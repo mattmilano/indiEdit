@@ -243,6 +243,27 @@ the change. Language servers can be turned off altogether in Preferences.
   is the current file, `%d` its folder, `%e` the file without its extension,
   `%n` its name, and `%p` the project folder.
 
+### Git
+
+In a Git checkout (indiEdit runs the `git` program):
+
+- **Change bars** in the gutter mark lines added (green) or changed (blue)
+  since the last commit, and a red notch where lines were removed. They
+  follow your typing. Git ▸ Next Change and Previous Change go through them;
+  Revert Change puts the change at the cursor back as it was committed, as
+  one step that Undo reverses. They can be turned off in Preferences.
+- **Compare with Last Commit** opens the document's changes as a diff.
+- **Show Blame** adds a column saying who last changed each line, in which
+  commit, and when (lines you have changed say "Not committed yet"). Hover
+  over it for the commit's message; click it to see the whole commit.
+- **The sidebar** colours changed files, and marks them M (modified),
+  A (added), U (untracked), or ! (conflicted); ignored files are dimmed, and
+  folders holding changes are coloured too.
+- **The status bar** shows the current branch.
+
+All of this updates when you save, and when you come back to indiEdit from
+another program (after committing or switching branch in a terminal, say).
+
 ### Web Authoring
 
 - **Live Preview**: a side pane that renders Markdown and HTML as you type
@@ -331,7 +352,8 @@ cargo test --bin indiedit
 
 The text transformations, symbol scanner, folding, diff engine, markup
 renderer, file encoding and line-ending handling, on-disk change detection,
-indentation detection, EditorConfig handling, Vim command parsing, build
+indentation detection, EditorConfig handling, Vim command parsing, Git
+(line changes, blame and status parsing), build
 commands and error parsing, Replace in Files, and the language server
 protocol (messages, positions, and results) are implemented as UI-free
 modules under `src/editor/` and `src/lsp/` so they can be tested without a display. The suite also checks that every shortcut advertised in the

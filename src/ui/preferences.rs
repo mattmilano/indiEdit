@@ -362,6 +362,13 @@ impl PreferencesDialog {
         Self::add_check(
             &content,
             settings,
+            "Mark lines changed since the last Git commit",
+            s.git_changes,
+            |s, on| s.git_changes = on,
+        );
+        Self::add_check(
+            &content,
+            settings,
             "Vim key bindings (vi mode)",
             s.vim_mode,
             |s, on| s.vim_mode = on,
