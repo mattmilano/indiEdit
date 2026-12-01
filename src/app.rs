@@ -19,12 +19,14 @@ impl IndiEditApp {
     }
 
     fn setup_actions(&self) {
+        // Quit by closing every window rather than calling `quit()`, which
+        // would exit at once. Each editor window offers to save its unsaved
+        // documents and can veto; the app exits when the last window closes.
         let action_quit = gio::ActionEntry::builder("quit")
             .activate(|app: &Self, _, _| {
-                if let Some(window) = app.active_window() {
+                for window in app.windows() {
                     window.close();
                 }
-                app.quit();
             })
             .build();
 

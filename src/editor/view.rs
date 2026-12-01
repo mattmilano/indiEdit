@@ -241,9 +241,11 @@ impl EditorView {
 
     fn connect_buffer_signals(&self) {
         if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
+            // GTK tracks whether the text differs from what was last loaded or
+            // saved; follow its flag rather than re-deriving it on every edit.
             let view = self.clone();
-            source_view.buffer().connect_changed(move |_| {
-                view.on_buffer_changed();
+            source_view.buffer().connect_modified_changed(move |_| {
+                view.on_modified_changed();
             });
 
             let view = self.clone();
@@ -256,7 +258,7 @@ impl EditorView {
         }
     }
 
-    fn on_buffer_changed(&self) {
+    fn on_modified_changed(&self) {
         let is_modified = self.is_modified();
         if let Some(callback) = self.imp().modified_callback.borrow().as_ref() {
             callback(is_modified);
@@ -297,6 +299,9 @@ impl EditorView {
             }
 
             buffer.place_cursor(&buffer.start_iter());
+            // Replacing the text marks the buffer modified; a freshly opened
+            // file matches what is on disk.
+            buffer.set_modified(false);
         }
 
         self.imp().text_buffer.replace(Some(text_buffer));
@@ -317,10 +322,7 @@ impl EditorView {
             }
 
             self.imp().file_path.replace(Some(path.to_path_buf()));
-
-            if let Some(callback) = self.imp().modified_callback.borrow().as_ref() {
-                callback(false);
-            }
+            buffer.set_modified(false);
         }
 
         Ok(())

@@ -4,8 +4,9 @@ use crate::utils::WidgetMarginExt;
 use glib::subclass::prelude::ObjectSubclassIsExt;
 use gtk4::prelude::*;
 use gtk4::glib;
+use gtk4::gio;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 
 glib::wrapper! {
@@ -113,8 +114,11 @@ impl TabView {
         let editor = EditorView::new(&settings);
 
         if let Err(e) = editor.load_file(path) {
-            log::error!("Failed to load file: {}", e);
-            self.show_error(&format!("Failed to open file: {}", e));
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| path.display().to_string());
+            self.show_error(&format!("Could not open \u{201c}{}\u{201d}", name), &e.to_string());
             return;
         }
 
@@ -143,9 +147,14 @@ impl TabView {
 
             self.imp().editors.borrow_mut().push(editor.clone());
 
-            let tab_view = self.clone();
+            // Mark this editor's own tab, which need not be the current one:
+            // auto-save, for one, saves tabs in the background.
+            let tab_view = self.downgrade();
+            let page = editor.clone().upcast::<gtk4::Widget>().downgrade();
             editor.connect_modified_changed(move |modified| {
-                tab_view.update_tab_title_modified(modified);
+                if let (Some(tab_view), Some(page)) = (tab_view.upgrade(), page.upgrade()) {
+                    tab_view.set_tab_modified(&page, modified);
+                }
             });
         }
     }
@@ -169,118 +178,281 @@ impl TabView {
         }
     }
 
-    pub fn save_file(&self, path: &Path) {
-        if let Some(editor) = self.current_editor() {
-            if let Err(e) = editor.save_file(path) {
-                log::error!("Failed to save file: {}", e);
-                self.show_error(&format!("Failed to save file: {}", e));
-            }
+    /// The file `editor` is saved to, or `None` for an untitled document.
+    pub fn path_of(&self, editor: &EditorView) -> Option<PathBuf> {
+        self.imp().file_paths.borrow().get(editor.upcast_ref::<gtk4::Widget>()).cloned()
+    }
+
+    /// The name shown on `editor`'s tab, without the unsaved-changes marker.
+    pub fn title_of(&self, editor: &EditorView) -> String {
+        self.tab_label(editor.upcast_ref())
+            .map(|label| label.text().trim_end_matches(MODIFIED_MARKER).to_string())
+            .unwrap_or_else(|| "Untitled".to_string())
+    }
+
+    /// Every open document with changes that have not been saved, in the order
+    /// the documents were opened.
+    pub fn unsaved_editors(&self) -> Vec<EditorView> {
+        self.imp()
+            .editors
+            .borrow()
+            .iter()
+            .filter(|editor| editor.is_modified())
+            .cloned()
+            .collect()
+    }
+
+    /// Supply the folder the Save As dialog starts in for untitled documents,
+    /// such as the folder open in the sidebar.
+    pub fn set_default_folder<F: Fn() -> Option<PathBuf> + 'static>(&self, folder: F) {
+        self.imp().default_folder.replace(Some(Box::new(folder)));
+    }
+
+    /// Write `editor` to `path`. When that is a new location the tab takes the
+    /// new name. On failure nothing changes and the document stays unsaved.
+    pub fn save_editor(&self, editor: &EditorView, path: &Path) -> Result<(), String> {
+        editor.save_file(path).map_err(|e| e.to_string())?;
+
+        let page = editor.clone().upcast::<gtk4::Widget>();
+        let moved = self.imp().file_paths.borrow().get(&page).map(PathBuf::as_path) != Some(path);
+        if moved {
+            self.imp().file_paths.borrow_mut().insert(page.clone(), path.to_path_buf());
+            let title = path
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| path.display().to_string());
+            self.set_tab_title(&page, &title, &path.display().to_string());
+        }
+        Ok(())
+    }
+
+    /// Save `editor`, first asking for a file name if it is untitled. Calls
+    /// `done(true)` once it is saved, or `done(false)` if the user cancelled or
+    /// the save failed (failures are reported to the user).
+    pub fn save_interactive<F: FnOnce(bool) + 'static>(&self, editor: &EditorView, done: F) {
+        match self.path_of(editor) {
+            Some(path) => done(self.save_reporting_errors(editor, &path)),
+            None => self.save_as_interactive(editor, done),
         }
     }
 
-    pub fn save_file_as(&self, path: &Path) {
-        if let Some(editor) = self.current_editor() {
-            if let Err(e) = editor.save_file(path) {
-                log::error!("Failed to save file: {}", e);
-                self.show_error(&format!("Failed to save file: {}", e));
-                return;
+    /// Ask where to save `editor`, then save it there. Calls `done` as
+    /// [`Self::save_interactive`] does.
+    pub fn save_as_interactive<F: FnOnce(bool) + 'static>(&self, editor: &EditorView, done: F) {
+        // Bring the document forward so it is clear which one is being named.
+        self.focus_editor(editor);
+
+        let current = self.path_of(editor);
+        let folder = current
+            .as_ref()
+            .and_then(|p| p.parent().map(Path::to_path_buf))
+            .or_else(|| self.imp().default_folder.borrow().as_ref().and_then(|f| f()))
+            .or_else(dirs::home_dir);
+        let name = current
+            .as_ref()
+            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
+            .unwrap_or_else(|| "untitled.txt".to_string());
+
+        let dialog = gtk4::FileDialog::builder().title("Save As").modal(true).build();
+        if let Some(folder) = folder {
+            dialog.set_initial_folder(Some(&gio::File::for_path(folder)));
+        }
+        dialog.set_initial_name(Some(name.as_str()));
+
+        let tab_view = self.clone();
+        let editor = editor.clone();
+        dialog.save(self.parent_window().as_ref(), gio::Cancellable::NONE, move |result| {
+            match result.ok().and_then(|file| file.path()) {
+                Some(path) => done(tab_view.save_reporting_errors(&editor, &path)),
+                // Dismissing the dialog is how the user cancels.
+                None => done(false),
             }
+        });
+    }
 
-            if let Some(notebook) = self.imp().primary_notebook.borrow().as_ref() {
-                let current = notebook.current_page();
-                if let Some(page) = current.and_then(|n| notebook.nth_page(Some(n))) {
-                    self.imp().file_paths.borrow_mut().remove(&page);
-                    self.imp().file_paths.borrow_mut().insert(page.clone(), path.to_path_buf());
+    /// Before `editors` are closed, ask whether to save their changes. Calls
+    /// `done(true)` when they may close (saved, or the user chose to discard
+    /// the changes) and `done(false)` when they must stay open.
+    pub fn confirm_close<F: FnOnce(bool) + 'static>(&self, editors: Vec<EditorView>, done: F) {
+        if editors.is_empty() {
+            done(true);
+            return;
+        }
 
-                    let title = path.file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or("Unknown");
-                    let label = self.create_tab_label(title, &page);
-                    notebook.set_tab_label(&page, Some(&label));
+        let names: Vec<String> = editors.iter().map(|e| self.title_of(e)).collect();
+        let (message, detail) = if names.len() == 1 {
+            (
+                format!("Save changes to \u{201c}{}\u{201d} before closing?", names[0]),
+                "If you close without saving, your changes will be lost.".to_string(),
+            )
+        } else {
+            let list: String = names.iter().map(|n| format!("\u{2022} {}\n", n)).collect();
+            (
+                format!("Save changes to {} documents before closing?", names.len()),
+                format!("{}\nIf you close without saving, your changes will be lost.", list),
+            )
+        };
+        let any_untitled = editors.iter().any(|e| self.path_of(e).is_none());
+        let save_label = match (editors.len(), any_untitled) {
+            (1, true) => "Save As\u{2026}",
+            (1, false) => "Save",
+            _ => "Save All",
+        };
+
+        let dialog = gtk4::AlertDialog::builder()
+            .modal(true)
+            .message(message)
+            .detail(detail)
+            .buttons(["Cancel", "Close Without Saving", save_label])
+            .cancel_button(0)
+            .default_button(2)
+            .build();
+
+        let tab_view = self.clone();
+        dialog.choose(self.parent_window().as_ref(), gio::Cancellable::NONE, move |result| {
+            let choice = match result {
+                Ok(1) => CloseChoice::Discard,
+                Ok(2) => CloseChoice::Save,
+                _ => CloseChoice::Cancel,
+            };
+            tab_view.resolve_close(editors, choice, done);
+        });
+    }
+
+    /// Carry out the user's answer to [`Self::confirm_close`].
+    pub(crate) fn resolve_close<F: FnOnce(bool) + 'static>(
+        &self,
+        editors: Vec<EditorView>,
+        choice: CloseChoice,
+        done: F,
+    ) {
+        match choice {
+            CloseChoice::Cancel => done(false),
+            CloseChoice::Discard => done(true),
+            CloseChoice::Save => self.save_each(editors.into(), Box::new(done)),
+        }
+    }
+
+    /// Save the documents one at a time, stopping at the first that is not
+    /// saved: a failure, or a Save As dialog the user dismissed.
+    fn save_each(&self, mut editors: VecDeque<EditorView>, done: Box<dyn FnOnce(bool)>) {
+        let Some(editor) = editors.pop_front() else {
+            done(true);
+            return;
+        };
+        let tab_view = self.clone();
+        self.save_interactive(&editor, move |saved| {
+            if saved {
+                tab_view.save_each(editors, done);
+            } else {
+                done(false);
+            }
+        });
+    }
+
+    /// Save every modified document that already has a file, without asking.
+    /// Untitled documents are left alone. Returns how many were saved.
+    pub fn auto_save(&self) -> usize {
+        let mut saved = 0;
+        for editor in self.unsaved_editors() {
+            let Some(path) = self.path_of(&editor) else { continue };
+            match self.save_editor(&editor, &path) {
+                Ok(()) => {
+                    log::debug!("Auto-saved {:?}", path);
+                    saved += 1;
                 }
+                // Reported quietly: a dialog every interval would be worse
+                // than the failure. The tab keeps its unsaved marker.
+                Err(e) => log::warn!("Auto-save of {:?} failed: {}", path, e),
+            }
+        }
+        saved
+    }
+
+    fn save_reporting_errors(&self, editor: &EditorView, path: &Path) -> bool {
+        match self.save_editor(editor, path) {
+            Ok(()) => true,
+            Err(e) => {
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| path.display().to_string());
+                self.show_error(&format!("Could not save \u{201c}{}\u{201d}", name), &e);
+                false
             }
         }
     }
 
     fn close_tab(&self, page: &gtk4::Widget) {
-        if let Some(editor) = page.downcast_ref::<EditorView>() {
-            if editor.is_modified() {
-                self.confirm_close(page);
-                return;
-            }
+        let Some(editor) = page.downcast_ref::<EditorView>() else {
+            self.remove_tab(page);
+            return;
+        };
+        if !editor.is_modified() {
+            self.remove_tab(page);
+            return;
         }
-
-        self.remove_tab(page);
+        let tab_view = self.clone();
+        let page = page.clone();
+        self.confirm_close(vec![editor.clone()], move |close| {
+            if close {
+                tab_view.remove_tab(&page);
+            }
+        });
     }
 
-    fn confirm_close(&self, page: &gtk4::Widget) {
-        let dialog = gtk4::Window::builder()
-            .title("Save Changes?")
-            .modal(true)
-            .resizable(false)
-            .default_width(400)
-            .build();
+    fn parent_window(&self) -> Option<gtk4::Window> {
+        self.root().and_downcast::<gtk4::Window>()
+    }
 
-        // Try to set transient parent for proper centering
-        if let Some(root) = self.root() {
-            if let Some(window) = root.downcast_ref::<gtk4::Window>() {
-                dialog.set_transient_for(Some(window));
-            }
+    /// The notebook holding `page`, which is in the second pane after a split.
+    fn notebook_of(&self, page: &gtk4::Widget) -> Option<gtk4::Notebook> {
+        let imp = self.imp();
+        [imp.primary_notebook.borrow().clone(), imp.secondary_notebook.borrow().clone()]
+            .into_iter()
+            .flatten()
+            .find(|notebook| notebook.page_num(page).is_some())
+    }
+
+    fn focus_editor(&self, editor: &EditorView) {
+        if let Some(notebook) = self.notebook_of(editor.upcast_ref()) {
+            notebook.set_current_page(notebook.page_num(editor));
         }
+    }
 
-        let content = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
-        content.set_margin_all(16);
+    fn tab_label(&self, page: &gtk4::Widget) -> Option<gtk4::Label> {
+        self.notebook_of(page)?
+            .tab_label(page)?
+            .first_child()?
+            .downcast::<gtk4::Label>()
+            .ok()
+    }
 
-        let label = gtk4::Label::new(Some("The document has been modified. Do you want to save your changes?"));
-        label.set_wrap(true);
-        content.append(&label);
+    fn set_tab_title(&self, page: &gtk4::Widget, title: &str, tooltip: &str) {
+        if let Some(label) = self.tab_label(page) {
+            let modified = label.text().ends_with(MODIFIED_MARKER);
+            label.set_text(&format!("{}{}", title, if modified { MODIFIED_MARKER } else { "" }));
+            label.set_tooltip_text(Some(tooltip));
+        }
+        if let Some(notebook) = self.notebook_of(page) {
+            notebook.set_menu_label_text(page, title);
+        }
+    }
 
-        let button_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-        button_box.set_halign(gtk4::Align::End);
+    /// The tab's label exactly as shown, marker included.
+    #[cfg(test)]
+    pub(crate) fn tab_text(&self, editor: &EditorView) -> String {
+        self.tab_label(editor.upcast_ref())
+            .map(|label| label.text().to_string())
+            .unwrap_or_default()
+    }
 
-        let discard_btn = gtk4::Button::with_label("Discard");
-        discard_btn.add_css_class("destructive-action");
-
-        let cancel_btn = gtk4::Button::with_label("Cancel");
-
-        let save_btn = gtk4::Button::with_label("Save");
-        save_btn.add_css_class("suggested-action");
-
-        button_box.append(&discard_btn);
-        button_box.append(&cancel_btn);
-        button_box.append(&save_btn);
-        content.append(&button_box);
-
-        dialog.set_child(Some(&content));
-
-        let page_for_save = page.clone();
-        let page_for_discard = page.clone();
-
-        let tab_view = self.clone();
-        let dlg = dialog.clone();
-        save_btn.connect_clicked(move |_| {
-            if let Some(path) = tab_view.imp().file_paths.borrow().get(&page_for_save) {
-                if let Some(editor) = page_for_save.downcast_ref::<EditorView>() {
-                    let _ = editor.save_file(path);
-                }
-            }
-            tab_view.remove_tab(&page_for_save);
-            dlg.close();
-        });
-
-        let tab_view = self.clone();
-        let dlg = dialog.clone();
-        discard_btn.connect_clicked(move |_| {
-            tab_view.remove_tab(&page_for_discard);
-            dlg.close();
-        });
-
-        let dlg = dialog.clone();
-        cancel_btn.connect_clicked(move |_| {
-            dlg.close();
-        });
-
-        dialog.present();
+    fn set_tab_modified(&self, page: &gtk4::Widget, modified: bool) {
+        if let Some(label) = self.tab_label(page) {
+            let title = label.text().trim_end_matches(MODIFIED_MARKER).to_string();
+            let text = if modified { format!("{}{}", title, MODIFIED_MARKER) } else { title };
+            label.set_text(&text);
+        }
     }
 
     fn remove_tab(&self, page: &gtk4::Widget) {
@@ -487,32 +659,6 @@ impl TabView {
         self.imp().active_editor.replace(Some(editor.clone()));
     }
 
-    fn update_tab_title_modified(&self, modified: bool) {
-        if let Some(notebook) = self.imp().primary_notebook.borrow().as_ref() {
-            if let Some(page_num) = notebook.current_page() {
-                if let Some(page) = notebook.nth_page(Some(page_num)) {
-                    if let Some(label_box) = notebook.tab_label(&page) {
-                        if let Some(label_box) = label_box.downcast_ref::<gtk4::Box>() {
-                            if let Some(label) = label_box.first_child() {
-                                if let Some(label) = label.downcast_ref::<gtk4::Label>() {
-                                    let current = label.text().to_string();
-                                    let new_text = if modified && !current.ends_with(" •") {
-                                        format!("{} •", current)
-                                    } else if !modified && current.ends_with(" •") {
-                                        current.trim_end_matches(" •").to_string()
-                                    } else {
-                                        current
-                                    };
-                                    label.set_text(&new_text);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
     pub fn show_goto_line_dialog(&self, parent: &impl IsA<gtk4::Window>) {
         let dialog = gtk4::Window::builder()
             .title("Go to Line")
@@ -574,9 +720,28 @@ impl TabView {
         dialog.present();
     }
 
-    fn show_error(&self, message: &str) {
-        log::error!("{}", message);
+    /// Tell the user something went wrong. Logging alone is not enough here:
+    /// a failed save the user never hears about is how work gets lost.
+    fn show_error(&self, message: &str, detail: &str) {
+        log::error!("{}: {}", message, detail);
+        let dialog = gtk4::AlertDialog::builder()
+            .modal(true)
+            .message(message)
+            .detail(detail)
+            .build();
+        dialog.show(self.parent_window().as_ref());
     }
+}
+
+/// Appended to a tab's title while its document has unsaved changes.
+const MODIFIED_MARKER: &str = " \u{2022}";
+
+/// The answer to "save changes before closing?".
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CloseChoice {
+    Cancel,
+    Discard,
+    Save,
 }
 
 mod imp {
@@ -593,6 +758,7 @@ mod imp {
         pub editors: RefCell<Vec<EditorView>>,
         pub active_editor: RefCell<Option<EditorView>>,
         pub untitled_counter: RefCell<u32>,
+        pub default_folder: RefCell<Option<Box<dyn Fn() -> Option<PathBuf>>>>,
     }
 
     impl Default for TabView {
@@ -606,6 +772,7 @@ mod imp {
                 editors: RefCell::new(Vec::new()),
                 active_editor: RefCell::new(None),
                 untitled_counter: RefCell::new(0),
+                default_folder: RefCell::new(None),
             }
         }
     }

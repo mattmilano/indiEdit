@@ -8,6 +8,7 @@
 
 use super::search::{build_results_view, connect_result_activation, show_results, FileMatch, SearchDialog, SearchResult};
 use super::sidebar::{FileNode, Sidebar};
+use super::tabs::{CloseChoice, TabView};
 use super::test_support::TempTree;
 use crate::config::Settings;
 use crate::editor::EditorView;
@@ -86,6 +87,101 @@ fn widgets() {
     check_results_table();
     check_goto_line_on_fresh_editor();
     check_find_in_files_dialog();
+    check_unsaved_changes();
+}
+
+/// Type `text` at the end of a document, as the user would.
+fn type_at_end(editor: &EditorView, text: &str) {
+    let buffer = editor.source_view().expect("source view").buffer();
+    buffer.insert(&mut buffer.end_iter(), text);
+}
+
+fn read(path: &std::path::Path) -> String {
+    std::fs::read_to_string(path).expect("read file")
+}
+
+/// Unsaved changes are tracked per document, offered for saving before a
+/// close, and saved to the right file by both Save and auto-save.
+fn check_unsaved_changes() {
+    let tree = TempTree::new(&[]);
+    tree.write("a.txt", "alpha\n");
+    tree.write("b.txt", "beta\n");
+    let a_path = tree.path().join("a.txt");
+    let b_path = tree.path().join("b.txt");
+
+    let tabs = TabView::new(&Settings::default());
+    let window = gtk4::Window::new();
+    window.set_default_size(600, 400);
+    window.set_child(Some(&tabs));
+    window.present();
+
+    tabs.open_file(&a_path);
+    let a = tabs.current_editor().expect("a.txt open");
+    tabs.open_file(&b_path);
+    let b = tabs.current_editor().expect("b.txt open");
+
+    // A file that was only just opened has nothing to save.
+    assert!(tabs.unsaved_editors().is_empty(), "freshly opened files count as unsaved");
+    assert_eq!(tabs.tab_text(&a), "a.txt");
+
+    // Editing a background tab marks that tab, not the one in front.
+    type_at_end(&a, "more a\n");
+    assert_eq!(tabs.unsaved_editors(), vec![a.clone()]);
+    assert_eq!(tabs.tab_text(&a), "a.txt \u{2022}");
+    assert_eq!(tabs.tab_text(&b), "b.txt");
+    assert_eq!(tabs.title_of(&a), "a.txt");
+
+    // Answering a close prompt with Save writes each document to its own file.
+    type_at_end(&b, "more b\n");
+    let outcome: Rc<std::cell::Cell<Option<bool>>> = Rc::default();
+    let answer = |choice| {
+        outcome.set(None);
+        let report = outcome.clone();
+        tabs.resolve_close(tabs.unsaved_editors(), choice, move |close| report.set(Some(close)));
+        outcome.get()
+    };
+    assert_eq!(answer(CloseChoice::Save), Some(true));
+    assert_eq!(read(&a_path), "alpha\nmore a\n");
+    assert_eq!(read(&b_path), "beta\nmore b\n");
+    assert!(tabs.unsaved_editors().is_empty(), "saved documents still count as unsaved");
+    assert_eq!(tabs.tab_text(&a), "a.txt");
+    assert_eq!(tabs.tab_text(&b), "b.txt");
+
+    // Cancel keeps the documents open; Discard lets them close untouched.
+    type_at_end(&a, "unsaved\n");
+    assert_eq!(answer(CloseChoice::Cancel), Some(false));
+    assert_eq!(answer(CloseChoice::Discard), Some(true));
+    assert_eq!(read(&a_path), "alpha\nmore a\n");
+
+    // Auto-save writes each document to its own file, whichever tab is in front.
+    type_at_end(&b, "auto b\n");
+    assert_eq!(tabs.auto_save(), 2);
+    assert_eq!(read(&a_path), "alpha\nmore a\nunsaved\n");
+    assert_eq!(read(&b_path), "beta\nmore b\nauto b\n");
+    assert!(tabs.unsaved_editors().is_empty());
+
+    // An untitled document counts as unsaved, and auto-save leaves it alone.
+    tabs.add_new_file();
+    let draft = tabs.current_editor().expect("untitled document");
+    type_at_end(&draft, "draft\n");
+    assert_eq!(tabs.unsaved_editors(), vec![draft.clone()]);
+    assert_eq!(tabs.title_of(&draft), "Untitled 1");
+    assert_eq!(tabs.auto_save(), 0);
+
+    // A save that fails leaves the document unsaved and where it was.
+    type_at_end(&a, "again\n");
+    assert!(tabs.save_editor(&a, &tree.path().join("missing/dir/a.txt")).is_err());
+    assert!(a.is_modified());
+    assert_eq!(tabs.path_of(&a), Some(a_path.clone()));
+    assert_eq!(tabs.tab_text(&a), "a.txt \u{2022}");
+
+    // Saving to a new file renames the tab.
+    let draft_path = tree.path().join("draft.txt");
+    tabs.save_editor(&draft, &draft_path).expect("save draft");
+    assert_eq!(read(&draft_path), "draft\n");
+    assert_eq!(tabs.path_of(&draft), Some(draft_path));
+    assert_eq!(tabs.tab_text(&draft), "draft.txt");
+    window.close();
 }
 
 fn check_sidebar() {

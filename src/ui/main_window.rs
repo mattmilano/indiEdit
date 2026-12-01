@@ -121,6 +121,12 @@ impl MainWindow {
         self.imp().editor_terminal_paned.replace(Some(editor_terminal_paned));
 
         self.connect_sidebar_signals();
+
+        // Untitled documents are saved, by default, into the project folder.
+        let window = self.downgrade();
+        if let Some(tab_view) = self.imp().tab_view.borrow().as_ref() {
+            tab_view.set_default_folder(move || window.upgrade().and_then(|w| w.start_folder()));
+        }
     }
 
     fn create_header_bar(&self) -> gtk4::HeaderBar {
@@ -977,7 +983,24 @@ impl MainWindow {
     }
 
     fn restore_state(&self, _settings: &Settings) {
+        // Closing the window (its close button, Ctrl+Q, or the desktop asking)
+        // first offers to save any document with unsaved changes, and stays
+        // open if the user cancels or a save fails.
         self.connect_close_request(move |win| {
+            if !win.imp().close_confirmed.get() {
+                let tab_view = win.imp().tab_view.borrow().clone();
+                let unsaved = tab_view.as_ref().map(|t| t.unsaved_editors()).unwrap_or_default();
+                if let (Some(tab_view), false) = (tab_view, unsaved.is_empty()) {
+                    let window = win.clone();
+                    tab_view.confirm_close(unsaved, move |close| {
+                        if close {
+                            window.imp().close_confirmed.set(true);
+                            window.close();
+                        }
+                    });
+                    return glib::Propagation::Stop;
+                }
+            }
             win.save_state();
             glib::Propagation::Proceed
         });
@@ -1271,48 +1294,17 @@ impl MainWindow {
     }
 
     fn save_current_file(&self) {
-        if let Some(tab_view) = self.imp().tab_view.borrow().as_ref() {
-            if let Some(path) = tab_view.current_file_path() {
-                tab_view.save_file(&path);
-            } else {
-                self.show_save_as_dialog();
-            }
+        let tab_view = self.imp().tab_view.borrow().clone();
+        if let (Some(tab_view), Some(editor)) = (tab_view, self.current_editor()) {
+            tab_view.save_interactive(&editor, |_| {});
         }
     }
 
     fn show_save_as_dialog(&self) {
-        let dialog = gtk4::FileDialog::builder()
-            .title("Save As")
-            .modal(true)
-            .build();
-
-        if let Some(dir) = self.start_folder() {
-            dialog.set_initial_folder(Some(&gio::File::for_path(&dir)));
+        let tab_view = self.imp().tab_view.borrow().clone();
+        if let (Some(tab_view), Some(editor)) = (tab_view, self.current_editor()) {
+            tab_view.save_as_interactive(&editor, |_| {});
         }
-
-        let suggested = self
-            .imp()
-            .tab_view
-            .borrow()
-            .as_ref()
-            .and_then(|t| t.current_file_path())
-            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
-            .unwrap_or_else(|| "untitled.txt".to_string());
-        dialog.set_initial_name(Some(suggested.as_str()));
-
-        let window = self.clone();
-        dialog.save(Some(self), gio::Cancellable::NONE, move |result| {
-            match result {
-                Ok(file) => {
-                    if let Some(path) = file.path() {
-                        if let Some(tab_view) = window.imp().tab_view.borrow().as_ref() {
-                            tab_view.save_file_as(&path);
-                        }
-                    }
-                }
-                Err(e) => log::debug!("Save dialog dismissed: {}", e),
-            }
-        });
     }
 
     fn close_current_tab(&self) {
@@ -2455,15 +2447,7 @@ impl MainWindow {
 
     fn auto_save_modified_files(&self) {
         if let Some(tab_view) = self.imp().tab_view.borrow().as_ref() {
-            for (path, editor) in tab_view.open_files() {
-                if editor.is_modified() {
-                    // Only auto-save files that have been saved before (have a path)
-                    if path.exists() || !path.to_string_lossy().starts_with("Untitled") {
-                        tab_view.save_file(&path);
-                        log::debug!("Auto-saved: {:?}", path);
-                    }
-                }
-            }
+            tab_view.auto_save();
         }
     }
 }
@@ -2489,6 +2473,9 @@ mod imp {
         pub preview_paned: RefCell<Option<gtk4::Paned>>,
         pub preview_source_id: RefCell<Option<glib::SourceId>>,
         pub preview_last: RefCell<String>,
+        /// Set once the user has dealt with unsaved changes, so the window can
+        /// close without asking again.
+        pub close_confirmed: std::cell::Cell<bool>,
     }
 
     #[glib::object_subclass]
