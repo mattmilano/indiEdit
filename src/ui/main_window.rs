@@ -33,6 +33,8 @@ impl MainWindow {
 
         window.setup_ui(settings);
         window.setup_actions();
+        // Once every action exists.
+        window.record_commands_in_macros();
         window.wire_search_bar();
         window.setup_drag_and_drop();
         window.restore_state(settings);
@@ -787,12 +789,28 @@ impl MainWindow {
         edit_code.append(Some("Unindent"), Some("win.unindent"));
         edit_menu.append_section(None, &edit_code);
 
+        let macros_menu = gio::Menu::new();
+        let macros_record = gio::Menu::new();
+        macros_record.append(Some("Record Macro"), Some("win.record-macro"));
+        macros_record.append(Some("Play Macro"), Some("win.play-macro"));
+        macros_record.append(Some("Play Macro Repeatedly\u{2026}"), Some("win.play-macro-repeatedly"));
+        macros_menu.append_section(None, &macros_record);
+        let macros_saved = gio::Menu::new();
+        macros_saved.append(Some("Save Macro\u{2026}"), Some("win.save-macro"));
+        let saved_macros_menu = gio::Menu::new();
+        self.imp().saved_macros_menu.replace(Some(saved_macros_menu.clone()));
+        macros_saved.append_submenu(Some("Saved Macros"), &saved_macros_menu);
+        macros_saved.append(Some("Edit Macros"), Some("win.edit-macros"));
+        macros_menu.append_section(None, &macros_saved);
+        self.populate_saved_macros_menu();
+
         let edit_snippets = gio::Menu::new();
         let snippets_menu = gio::Menu::new();
         snippets_menu.append(Some("Insert Snippet\u{2026}"), Some("win.insert-snippet"));
         snippets_menu.append(Some("New Snippet from Selection\u{2026}"), Some("win.new-snippet"));
         snippets_menu.append(Some("Edit Snippets"), Some("win.edit-snippets"));
         edit_snippets.append_submenu(Some("Snippets"), &snippets_menu);
+        edit_snippets.append_submenu(Some("Macros"), &macros_menu);
         edit_menu.append_section(None, &edit_snippets);
 
         let edit_prefs = gio::Menu::new();
@@ -1729,6 +1747,39 @@ impl MainWindow {
                 .build(),
         ];
         self.add_action_entries(spell_actions);
+
+        let macro_actions = [
+            gio::ActionEntry::builder("record-macro")
+                .state(false.to_variant())
+                .activate(|win: &Self, action, _| {
+                    let recording = !crate::editor::macros::is_recording();
+                    win.set_macro_recording(recording);
+                    action.set_state(&recording.to_variant());
+                })
+                .build(),
+            gio::ActionEntry::builder("play-macro")
+                .activate(|win: &Self, _, _| {
+                    win.play_macro(crate::editor::macros::last(), crate::editor::macros::Repeat::Times(1));
+                })
+                .build(),
+            gio::ActionEntry::builder("play-macro-repeatedly")
+                .activate(|win: &Self, _, _| win.show_play_repeatedly())
+                .build(),
+            gio::ActionEntry::builder("save-macro").activate(|win: &Self, _, _| win.show_save_macro()).build(),
+            gio::ActionEntry::builder("play-saved-macro")
+                .parameter_type(Some(glib::VariantTy::STRING))
+                .activate(|win: &Self, _, value| {
+                    let Some(name) = value.and_then(|v| v.get::<String>()) else { return };
+                    match crate::editor::macros::library().get(&name) {
+                        Some(saved) => win.play_macro(saved.steps.clone(), crate::editor::macros::Repeat::Times(1)),
+                        None => win.notice(&format!("There is no macro \u{201c}{}\u{201d} now", name)),
+                    }
+                })
+                .build(),
+            gio::ActionEntry::builder("edit-macros").activate(|win: &Self, _, _| win.edit_macros()).build(),
+        ];
+        self.add_action_entries(macro_actions);
+        self.watch_macros_file();
 
         let project_actions = [
             gio::ActionEntry::builder("new-project").activate(|win: &Self, _, _| {
@@ -3188,6 +3239,284 @@ impl MainWindow {
         finder.present();
     }
 
+    /// Have editing commands noted in a macro being recorded.
+    fn record_commands_in_macros(&self) {
+        use crate::editor::macros::{self, Step};
+        for name in self.list_actions() {
+            if !macros::records_action(&name) {
+                continue;
+            }
+            let Some(action) = self.lookup_action(&name).and_downcast::<gio::SimpleAction>() else { continue };
+            let name = name.to_string();
+            action.connect_activate(move |_, parameter| {
+                macros::record(Step::Action { action: name.clone(), parameter: parameter.map(|p| p.print(true).to_string()) });
+            });
+        }
+    }
+
+    /// Start or stop recording a macro.
+    pub(crate) fn set_macro_recording(&self, recording: bool) {
+        use crate::editor::macros;
+        if recording == macros::is_recording() {
+            return;
+        }
+        if recording {
+            macros::start_recording();
+        } else {
+            let steps = macros::stop_recording();
+            if steps.is_empty() {
+                self.notice("Nothing was recorded");
+            } else {
+                self.notice(&format!(
+                    "Recorded a macro of {} {}: Play Macro (Ctrl+Shift+P) plays it",
+                    steps.len(),
+                    if steps.len() == 1 { "step" } else { "steps" }
+                ));
+            }
+        }
+        if let Some(bar) = self.imp().status_bar.borrow().as_ref() {
+            bar.set_recording(recording);
+        }
+        if let Some(action) = self.lookup_action("record-macro").and_downcast::<gio::SimpleAction>() {
+            action.set_state(&recording.to_variant());
+        }
+        if let Some(editor) = self.current_editor() {
+            editor.focus_text();
+        }
+    }
+
+    /// Play `steps` in the current document, `repeat` times over, as one
+    /// change. Pasting is waited for, so this finishes in the background.
+    pub(crate) fn play_macro(&self, steps: Vec<crate::editor::macros::Step>, repeat: crate::editor::macros::Repeat) {
+        use crate::editor::macros;
+        if macros::is_recording() {
+            self.notice("Stop recording before playing a macro");
+            return;
+        }
+        if macros::is_playing() {
+            return;
+        }
+        if steps.is_empty() {
+            self.notice("No macro to play: record one with Edit \u{25b8} Macros \u{25b8} Record Macro (Ctrl+Alt+R)");
+            return;
+        }
+        let Some(editor) = self.current_editor() else { return };
+        let window = self.downgrade();
+        glib::MainContext::default().spawn_local(async move {
+            let run = |name: &str, parameter: Option<&glib::Variant>| -> bool {
+                let Some(window) = window.upgrade() else { return false };
+                if window.lookup_action(name).is_none() {
+                    return false;
+                }
+                gio::prelude::ActionGroupExt::activate_action(&window, name, parameter);
+                true
+            };
+            let result = macros::play_repeatedly(&editor, &steps, repeat, &run).await;
+            let Some(window) = window.upgrade() else { return };
+            match result {
+                Ok(times) if repeat != macros::Repeat::Times(1) => {
+                    window.notice(&format!("Played the macro {} {}", times, if times == 1 { "time" } else { "times" }))
+                }
+                Ok(_) => {}
+                Err(e) => window.show_message("Play Macro", &format!("The macro stopped: {}", e)),
+            }
+        });
+    }
+
+    fn show_play_repeatedly(&self) {
+        use crate::editor::macros::{self, Repeat};
+        let dialog = gtk4::Window::builder()
+            .title("Play Macro Repeatedly")
+            .modal(true)
+            .transient_for(self)
+            .resizable(false)
+            .build();
+        let content = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
+        content.set_margin_all(16);
+        let times_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        let times = gtk4::CheckButton::with_label("Play it");
+        times.set_active(true);
+        let count = gtk4::SpinButton::with_range(1.0, 100_000.0, 1.0);
+        count.set_value(10.0);
+        times_row.append(&times);
+        times_row.append(&count);
+        times_row.append(&gtk4::Label::new(Some("times")));
+        content.append(&times_row);
+        let to_end = gtk4::CheckButton::with_label("Play it until the end of the document");
+        to_end.set_group(Some(&times));
+        content.append(&to_end);
+        let saved = macros::library();
+        let choice = gtk4::DropDown::from_strings(
+            &std::iter::once("The macro recorded last")
+                .chain(saved.macros.iter().map(|m| m.name.as_str()))
+                .collect::<Vec<_>>(),
+        );
+        let which = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        which.append(&gtk4::Label::new(Some("Macro:")));
+        choice.set_hexpand(true);
+        which.append(&choice);
+        content.append(&which);
+        let buttons = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        buttons.set_halign(gtk4::Align::End);
+        let cancel = gtk4::Button::with_label("Cancel");
+        let play = gtk4::Button::with_label("Play");
+        play.add_css_class("suggested-action");
+        buttons.append(&cancel);
+        buttons.append(&play);
+        content.append(&buttons);
+        dialog.set_child(Some(&content));
+        dialog.set_default_widget(Some(&play));
+        let d = dialog.downgrade();
+        cancel.connect_clicked(move |_| {
+            if let Some(d) = d.upgrade() {
+                d.close();
+            }
+        });
+        let window = self.downgrade();
+        let d = dialog.downgrade();
+        play.connect_clicked(move |_| {
+            let Some(window) = window.upgrade() else { return };
+            let steps = match choice.selected() {
+                0 => macros::last(),
+                n => saved.macros.get(n as usize - 1).map(|m| m.steps.clone()).unwrap_or_default(),
+            };
+            let repeat = if to_end.is_active() { Repeat::ToEnd } else { Repeat::Times(count.value() as u32) };
+            if let Some(d) = d.upgrade() {
+                d.close();
+            }
+            window.play_macro(steps, repeat);
+        });
+        dialog.present();
+    }
+
+    /// Save the macro recorded last under a name.
+    fn show_save_macro(&self) {
+        use crate::editor::macros;
+        let steps = macros::last();
+        if steps.is_empty() {
+            self.notice("No macro to save: record one with Edit \u{25b8} Macros \u{25b8} Record Macro (Ctrl+Alt+R)");
+            return;
+        }
+        let dialog = gtk4::Window::builder()
+            .title("Save Macro")
+            .modal(true)
+            .transient_for(self)
+            .default_width(380)
+            .resizable(false)
+            .build();
+        let content = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
+        content.set_margin_all(16);
+        let name = gtk4::Entry::new();
+        name.set_placeholder_text(Some("Name"));
+        name.set_activates_default(true);
+        content.append(&name);
+        let buttons = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        buttons.set_halign(gtk4::Align::End);
+        let cancel = gtk4::Button::with_label("Cancel");
+        let save = gtk4::Button::with_label("Save");
+        save.add_css_class("suggested-action");
+        buttons.append(&cancel);
+        buttons.append(&save);
+        content.append(&buttons);
+        dialog.set_child(Some(&content));
+        dialog.set_default_widget(Some(&save));
+        let d = dialog.downgrade();
+        cancel.connect_clicked(move |_| {
+            if let Some(d) = d.upgrade() {
+                d.close();
+            }
+        });
+        let window = self.downgrade();
+        let d = dialog.downgrade();
+        save.connect_clicked(move |_| {
+            let title = name.text().trim().to_string();
+            if title.is_empty() {
+                name.add_css_class("error");
+                return;
+            }
+            let Some(window) = window.upgrade() else { return };
+            if let Some(d) = d.upgrade() {
+                d.close();
+            }
+            window.save_macro(&title, steps.clone());
+        });
+        dialog.present();
+    }
+
+    pub(crate) fn save_macro(&self, name: &str, steps: Vec<crate::editor::macros::Step>) {
+        use crate::editor::macros;
+        let path = macros::library_path();
+        let mut library = match macros::Library::load(&path) {
+            Ok(library) => library,
+            Err(e) => {
+                self.show_message("Save Macro", &format!("The macros file cannot be read, so the macro was not saved: {}", e));
+                return;
+            }
+        };
+        library.put(name, steps);
+        match library.save(&path) {
+            Ok(()) => {
+                self.populate_saved_macros_menu();
+                self.notice(&format!("Saved the macro \u{201c}{}\u{201d}: Edit \u{25b8} Macros \u{25b8} Saved Macros plays it", name));
+            }
+            Err(e) => self.show_message("Save Macro", &format!("The macro was not saved: {}", e)),
+        }
+    }
+
+    /// Open the macros file (written first if there is none).
+    fn edit_macros(&self) {
+        use crate::editor::macros;
+        let path = macros::library_path();
+        if !path.exists() {
+            if let Err(e) = macros::Library::default().save(&path) {
+                self.show_message("Edit Macros", &format!("The macros file could not be written: {}", e));
+                return;
+            }
+        }
+        self.open_file(&path);
+    }
+
+    pub(crate) fn populate_saved_macros_menu(&self) {
+        let Some(menu) = self.imp().saved_macros_menu.borrow().clone() else { return };
+        menu.remove_all();
+        for saved in crate::editor::macros::library().macros {
+            let item = gio::MenuItem::new(Some(&saved.name), None);
+            item.set_action_and_target_value(Some("win.play-saved-macro"), Some(&saved.name.to_variant()));
+            menu.append_item(&item);
+        }
+        if menu.n_items() == 0 {
+            // An action that does not exist: shown greyed out.
+            menu.append(Some("No Saved Macros"), Some("win.no-saved-macros"));
+        }
+    }
+
+    /// List the saved macros again whenever their file changes.
+    fn watch_macros_file(&self) {
+        let file = gio::File::for_path(crate::editor::macros::library_path());
+        let Ok(monitor) = file.monitor_file(gio::FileMonitorFlags::NONE, gio::Cancellable::NONE) else { return };
+        let window = self.downgrade();
+        monitor.connect_changed(move |_, _, _, _| {
+            if let Some(window) = window.upgrade() {
+                window.populate_saved_macros_menu();
+            }
+        });
+        self.imp().macros_monitor.replace(Some(monitor));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn status_bar_for_test(&self) -> StatusBar {
+        self.imp().status_bar.borrow().clone().unwrap()
+    }
+
+    /// The saved macros as the menu lists them, for tests.
+    #[cfg(test)]
+    pub(crate) fn saved_macro_labels(&self) -> Vec<String> {
+        let Some(menu) = self.imp().saved_macros_menu.borrow().clone() else { return Vec::new() };
+        (0..menu.n_items())
+            .filter_map(|i| menu.item_attribute_value(i, "label", None).and_then(|v| v.get::<String>()))
+            .collect()
+    }
+
     /// Insert Snippet: choose one of the current language's snippets.
     fn show_insert_snippet(&self) {
         let Some(editor) = self.current_editor() else { return };
@@ -4309,6 +4638,9 @@ mod imp {
         /// The project open, if any.
         pub project: RefCell<Option<crate::config::Project>>,
         pub recent_projects_menu: RefCell<Option<gio::Menu>>,
+        pub saved_macros_menu: RefCell<Option<gio::Menu>>,
+        /// Watches the macros file, to list its macros when it changes.
+        pub macros_monitor: RefCell<Option<gio::FileMonitor>>,
     }
 
     #[glib::object_subclass]

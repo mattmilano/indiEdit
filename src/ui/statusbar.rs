@@ -35,6 +35,14 @@ impl StatusBar {
         selection_label.add_css_class("dim-label");
         self.append(&selection_label);
 
+        // While a macro is being recorded.
+        let recording_label = gtk4::Label::new(Some("\u{25cf} Recording macro"));
+        recording_label.add_css_class("error");
+        recording_label.set_tooltip_text(Some("Edit \u{25b8} Macros \u{25b8} Record Macro (Ctrl+Alt+R) stops"));
+        recording_label.set_visible(false);
+        self.append(&recording_label);
+        self.imp().recording_label.replace(Some(recording_label));
+
         // Brief messages, such as "No definition found".
         let notice_label = gtk4::Label::new(None);
         notice_label.set_ellipsize(pango::EllipsizeMode::End);
@@ -170,6 +178,18 @@ impl StatusBar {
     }
 
     /// Show `text` for a few seconds.
+    /// Show (or stop showing) that a macro is being recorded.
+    pub fn set_recording(&self, recording: bool) {
+        if let Some(label) = self.imp().recording_label.borrow().as_ref() {
+            label.set_visible(recording);
+        }
+    }
+
+    #[cfg(test)]
+    pub fn shows_recording(&self) -> bool {
+        self.imp().recording_label.borrow().as_ref().is_some_and(|l| l.is_visible())
+    }
+
     pub fn show_notice(&self, text: &str) {
         let Some(label) = self.imp().notice_label.borrow().clone() else { return };
         label.set_text(text);
@@ -248,6 +268,7 @@ mod imp {
         pub notice_label: RefCell<Option<gtk4::Label>>,
         pub branch_label: RefCell<Option<gtk4::Label>>,
         pub notice_timer: RefCell<Option<glib::SourceId>>,
+        pub recording_label: RefCell<Option<gtk4::Label>>,
     }
 
     #[glib::object_subclass]

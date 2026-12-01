@@ -11,6 +11,7 @@ pub mod markup;
 pub mod replace;
 pub mod snippets;
 pub mod snippet_view;
+pub mod macros;
 pub mod spelling;
 pub mod spell_view;
 pub mod symbols;

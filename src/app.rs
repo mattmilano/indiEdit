@@ -81,6 +81,8 @@ impl IndiEditApp {
         self.set_accels_for_action("win.spell-check", &["<Shift>F7"]);
         self.set_accels_for_action("win.insert-snippet", &["<Control><Shift>j"]);
         self.set_accels_for_action("win.go-to-file", &["<Control>e"]);
+        self.set_accels_for_action("win.record-macro", &["<Control><Alt>r"]);
+        self.set_accels_for_action("win.play-macro", &["<Control><Shift>p"]);
         self.set_accels_for_action("win.workspace-symbols", &["<Control>t"]);
         self.set_accels_for_action("win.go-to-definition", &["F12"]);
         self.set_accels_for_action("win.find-references", &["<Shift>F12"]);

@@ -130,6 +130,18 @@
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">Record macro (again to stop)</property>
+                <property name="accelerator">&lt;Control&gt;&lt;Alt&gt;r</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">Play macro</property>
+                <property name="accelerator">&lt;Control&gt;&lt;Shift&gt;p</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Indent lines</property>
                 <property name="accelerator">&lt;Control&gt;bracketright</property>
               </object>

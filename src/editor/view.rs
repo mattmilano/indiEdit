@@ -181,6 +181,8 @@ impl EditorView {
         self.setup_lsp_marks(&source_view);
         self.setup_definition_click(&source_view);
         self.setup_context_menu(&source_view);
+        // Ahead of the snippets' Tab handling, which would hide the key.
+        self.setup_macro_recording(&source_view);
         super::snippet_view::setup(self, &source_view, self.imp().snippets_on.clone());
         self.imp().snippets_on.set(settings.snippets);
         // After the right-click menu exists: spellings are added to it.
@@ -1046,58 +1048,139 @@ impl EditorView {
         // Weak: the view the controller is on belongs to this editor.
         let view = self.downgrade();
         let key_controller = gtk4::EventControllerKey::new();
+        // Ahead of the text view's own key handling, which takes every key
+        // that types (through its input method) and lets none go on.
+        key_controller.set_propagation_phase(gtk4::PropagationPhase::Capture);
 
-        key_controller.connect_key_pressed(move |_, key, _keycode, _state| {
+        key_controller.connect_key_pressed(move |_, key, _keycode, state| {
             let Some(view) = view.upgrade() else { return glib::Propagation::Proceed };
-            if !view.imp().auto_close_brackets.get() {
+            let command = state.intersects(
+                gtk4::gdk::ModifierType::CONTROL_MASK
+                    | gtk4::gdk::ModifierType::ALT_MASK
+                    | gtk4::gdk::ModifierType::SUPER_MASK,
+            );
+            // In Vim's Normal mode, brackets are motions.
+            if command || !view.vim_inserting() {
                 return glib::Propagation::Proceed;
             }
-
             if let Some(ch) = key.to_unicode() {
-                let close_char = match ch {
-                    '(' => Some(')'),
-                    '[' => Some(']'),
-                    '{' => Some('}'),
-                    '"' => Some('"'),
-                    '\'' => Some('\''),
-                    '`' => Some('`'),
-                    _ => None,
-                };
-
-                if let Some(closing) = close_char {
-                    // Check if we should skip over closing bracket
-                    if ch == ')' || ch == ']' || ch == '}' || ch == '"' || ch == '\'' || ch == '`' {
-                        if view.should_skip_closing_bracket(ch) {
-                            view.skip_closing_bracket();
-                            return glib::Propagation::Stop;
-                        }
-                    }
-
-                    // For quotes, only auto-close if not already in a quote
-                    if ch == '"' || ch == '\'' || ch == '`' {
-                        if view.is_inside_string(ch) {
-                            return glib::Propagation::Proceed;
-                        }
-                    }
-
-                    // Insert opening and closing bracket
-                    view.insert_bracket_pair(ch, closing);
+                // A macro plays it back by typing it, not by inserting what
+                // it inserted.
+                let typing = view.imp().macro_typing.replace(false);
+                if view.type_bracket(ch) {
+                    super::macros::record(super::macros::Step::Type { typed: ch.to_string() });
                     return glib::Propagation::Stop;
                 }
-
-                // Handle closing bracket skip-over
-                if ch == ')' || ch == ']' || ch == '}' {
-                    if view.should_skip_closing_bracket(ch) {
-                        view.skip_closing_bracket();
-                        return glib::Propagation::Stop;
-                    }
-                }
+                view.imp().macro_typing.set(typing);
             }
-
             glib::Propagation::Proceed
         });
 
         source_view.add_controller(key_controller);
+    }
+
+    /// Type `ch` as the brackets setting has it: an opening bracket or quote
+    /// gets its closing one too, and a closing one already at the cursor is
+    /// stepped over. Returns whether it did either (otherwise `ch` is typed
+    /// as usual).
+    pub fn type_bracket(&self, ch: char) -> bool {
+        if !self.imp().auto_close_brackets.get() {
+            return false;
+        }
+        let closing = match ch {
+            '(' => Some(')'),
+            '[' => Some(']'),
+            '{' => Some('}'),
+            '"' => Some('"'),
+            '\'' => Some('\''),
+            '`' => Some('`'),
+            _ => None,
+        };
+        let quote = matches!(ch, '"' | '\'' | '`');
+        if let Some(closing) = closing {
+            if quote && self.should_skip_closing_bracket(ch) {
+                self.skip_closing_bracket();
+                return true;
+            }
+            // A quote closes another, rather than opening a pair, inside
+            // a string.
+            if quote && self.is_inside_string(ch) {
+                return false;
+            }
+            self.insert_bracket_pair(ch, closing);
+            return true;
+        }
+        if matches!(ch, ')' | ']' | '}') && self.should_skip_closing_bracket(ch) {
+            self.skip_closing_bracket();
+            return true;
+        }
+        false
+    }
+
+    /// Record what is done here in a macro, while one is being recorded:
+    /// editing keys by name, typing as the text it puts in (through an
+    /// input method too). Completion does not pop up meanwhile, so the
+    /// macro plays back the same.
+    fn setup_macro_recording(&self, source_view: &sourceview5::View) {
+        use super::macros;
+        let keys = gtk4::EventControllerKey::new();
+        // On the editor, in the capture phase: ahead of everything the text
+        // view does with keys.
+        keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        let target = self.downgrade();
+        keys.connect_key_pressed(move |_, key, _, state| {
+            let Some(editor) = target.upgrade() else { return glib::Propagation::Proceed };
+            let recording = macros::is_recording();
+            editor.block_completion_for_macro(recording);
+            let in_text = editor.source_view().is_some_and(|v| v.is_focus());
+            let typing = recording && in_text && macros::key_pressed(key, state) == macros::Pressed::Typing;
+            editor.imp().macro_typing.set(typing);
+            glib::Propagation::Proceed
+        });
+        self.add_controller(keys);
+
+        let target = self.downgrade();
+        source_view.buffer().connect_insert_text(move |_, _, text| {
+            let Some(editor) = target.upgrade() else { return };
+            if editor.imp().macro_typing.get() {
+                macros::record(macros::Step::Type { typed: text.to_string() });
+            }
+        });
+        // Text put in other than by typing (a click to paste, a menu
+        // command) is not typing.
+        let target = self.downgrade();
+        let focus = gtk4::EventControllerFocus::new();
+        focus.connect_leave(move |_| {
+            if let Some(editor) = target.upgrade() {
+                editor.imp().macro_typing.set(false);
+            }
+        });
+        source_view.add_controller(focus);
+        let target = self.downgrade();
+        let click = gtk4::GestureClick::new();
+        click.set_button(0);
+        click.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        click.connect_pressed(move |_, _, _, _| {
+            if let Some(editor) = target.upgrade() {
+                editor.imp().macro_typing.set(false);
+            }
+        });
+        source_view.add_controller(click);
+    }
+
+    /// Keep completion from popping up while a macro is recorded.
+    fn block_completion_for_macro(&self, block: bool) {
+        if self.imp().macro_blocks_completion.get() == block {
+            return;
+        }
+        let Some(view) = self.source_view() else { return };
+        let completion = sourceview5::prelude::ViewExt::completion(&view);
+        if block {
+            completion.block_interactive();
+        } else {
+            completion.unblock_interactive();
+        }
+        self.imp().macro_blocks_completion.set(block);
     }
 
     fn insert_bracket_pair(&self, open: char, close: char) {
@@ -1422,6 +1505,13 @@ impl EditorView {
         servers.attach(self);
         servers.saved(self);
         self.git_refresh();
+        // A macros file that cannot be read is reported.
+        if super::macros::library_path() == path {
+            match super::macros::Library::load(path) {
+                Ok(_) => self.hide_banner(),
+                Err(e) => self.show_banner(&format!("These macros cannot be read: {}", e), vec![dismiss_action()]),
+            }
+        }
         // Saving the snippets file puts the changes to use.
         if super::snippet_view::library_path() == path {
             match super::snippet_view::reload() {
@@ -2854,6 +2944,11 @@ mod imp {
         pub snippets_on: std::rc::Rc<Cell<bool>>,
         /// Snippets inserted, until they are finished.
         pub active_snippets: RefCell<Vec<sourceview5::Snippet>>,
+        /// While a macro is recorded: whether the key last pressed types, so
+        /// what it puts in the text is recorded as typing.
+        pub macro_typing: Cell<bool>,
+        /// Whether completion is held back for a macro being recorded.
+        pub macro_blocks_completion: Cell<bool>,
         /// Spell checking.
         pub spelling: RefCell<Option<std::rc::Rc<super::super::spell_view::SpellView>>>,
         /// Changes since the last commit, and blame.
@@ -2905,6 +3000,8 @@ mod imp {
                 spelling: RefCell::new(None),
                 snippets_on: std::rc::Rc::new(Cell::new(true)),
                 active_snippets: RefCell::new(Vec::new()),
+                macro_typing: Cell::new(false),
+                macro_blocks_completion: Cell::new(false),
             }
         }
     }

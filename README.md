@@ -78,6 +78,18 @@ break added on saving; see below.)
   selection, file name, date, your name, and the language's comment start;
   the file explains them. Preferences ▸ Editor turns Tab expansion and
   completion of snippets off.
+- **Macros**: Edit ▸ Macros ▸ Record Macro (Ctrl+Alt+R) records what you
+  type and do in a document, until you press it again; the status bar shows
+  when it is recording. Play Macro (Ctrl+Shift+P) plays it back at the
+  cursor, and Play Macro Repeatedly plays it a number of times or down to
+  the end of the document, as one change that Undo takes back. A macro
+  records typing (closing brackets as typing does), editing and movement
+  keys (Return, Tab, Backspace, Delete, arrows, Home, End, Page Up and Down,
+  with Shift to select and Ctrl to go by word), and the editing commands of
+  the Edit, Text and Markup menus, pasting included. Save Macro names it and
+  keeps it, to play from Saved Macros; Edit Macros opens `macros.toml`, a
+  plain list of steps that can be written by hand. Completion stays out of
+  the way while recording, so a macro plays back as it was recorded.
 - **Bookmarks**: Ctrl+F2 bookmarks the current line (or click the gutter), F2
   and Shift+F2 move to the next and previous bookmark. Bookmarks follow their
   lines as you edit.
@@ -483,6 +495,8 @@ flatpak-builder --user --install build-dir flatpak/com.indomitusgroup.indiedit.j
 | Ctrl+/ | Toggle comment |
 | Shift+F7 | Check spelling (on or off) |
 | Ctrl+Shift+J | Insert snippet |
+| Ctrl+Alt+R | Record macro (again to stop) |
+| Ctrl+Shift+P | Play macro |
 | Tab / Shift+Tab | After a snippet's trigger: insert it; in a snippet: next / previous place |
 | Tab / Shift+Tab | Indent / unindent selected lines |
 | Ctrl+] | Indent lines |

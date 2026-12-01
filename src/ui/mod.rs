@@ -22,6 +22,8 @@ mod widget_tests;
 mod lsp_tests;
 #[cfg(test)]
 mod project_tests;
+#[cfg(test)]
+mod macro_tests;
 
 pub use main_window::MainWindow;
 pub use sidebar::Sidebar;

@@ -89,6 +89,7 @@ fn widgets() {
     check_git();
     check_spelling();
     check_snippets();
+    super::macro_tests::check_macro_playback();
     check_sidebar();
     check_results_table();
     check_goto_line_on_fresh_editor();
@@ -115,6 +116,7 @@ fn widgets() {
     super::lsp_tests::check_problems_panel();
     // Last: it moves the configuration folder.
     super::project_tests::check_projects();
+    super::macro_tests::check_macro_window();
 }
 
 /// Snippets: a trigger and Tab, places to type, the selection kept, the
