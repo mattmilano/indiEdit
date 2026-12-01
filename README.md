@@ -63,6 +63,21 @@ break added on saving; see below.)
   when it is saved, as one undoable step; line endings and encoding apply to
   new files, while existing files keep their own. These settings take
   precedence over detected indentation.
+- **Snippets** (BBEdit's clippings): type a snippet's trigger and press Tab
+  to insert it (`for`, `if`, `main`, `fn`, `def`, `html5`, `lorem`, `date`
+  and some 40 others are built in), or pick one from Edit ▸ Snippets ▸
+  Insert Snippet (Ctrl+Shift+J), or from the completion list as you type a
+  trigger. Tab and Shift+Tab move between the places to type in a snippet;
+  a place used twice repeats what you type. Snippets keep the document's
+  indentation, and one inserted over a selection can wrap it (`$SELECTION`).
+  Edit ▸ Snippets ▸ New Snippet from Selection makes the selected text a
+  snippet, for one language or all; Edit Snippets opens `snippets.toml` in
+  the configuration folder, the built-in snippets included, and saving it
+  puts changes to use at once. Snippets use the TextMate and language server
+  syntax (`$1`, `${1:text}`, `${1|one,two|}`, `$0`) with variables for the
+  selection, file name, date, your name, and the language's comment start;
+  the file explains them. Preferences ▸ Editor turns Tab expansion and
+  completion of snippets off.
 - **Bookmarks**: Ctrl+F2 bookmarks the current line (or click the gutter), F2
   and Shift+F2 move to the next and previous bookmark. Bookmarks follow their
   lines as you edit.
@@ -438,6 +453,8 @@ flatpak-builder --user --install build-dir flatpak/com.indomitusgroup.indiedit.j
 | Alt+Down | Move line down |
 | Ctrl+/ | Toggle comment |
 | Shift+F7 | Check spelling (on or off) |
+| Ctrl+Shift+J | Insert snippet |
+| Tab / Shift+Tab | After a snippet's trigger: insert it; in a snippet: next / previous place |
 | Tab / Shift+Tab | Indent / unindent selected lines |
 | Ctrl+] | Indent lines |
 | Ctrl+[ | Unindent lines |

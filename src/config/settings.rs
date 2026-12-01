@@ -48,6 +48,8 @@ pub struct Settings {
     pub language_servers: bool,
     /// Mark lines changed since the last Git commit in the gutter.
     pub git_changes: bool,
+    /// Expand snippet triggers with Tab, and offer snippets in completion.
+    pub snippets: bool,
     /// Underline misspelled words as you type.
     pub spell_check: bool,
     /// The dictionary to check with, such as "en_GB"; empty for the one of
@@ -90,6 +92,7 @@ impl Default for Settings {
             use_editorconfig: true,
             language_servers: true,
             git_changes: true,
+            snippets: true,
             spell_check: true,
             spell_language: String::new(),
         }

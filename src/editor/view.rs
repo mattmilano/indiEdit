@@ -147,8 +147,8 @@ impl EditorView {
             );
         }
 
-        // Enable implicit unfold on cursor movement for code folding
-        source_view.set_enable_snippets(true);
+        // Off except while a snippet is being filled in (see snippet_view).
+        source_view.set_enable_snippets(false);
 
         scrolled.set_child(Some(&source_view));
 
@@ -181,6 +181,8 @@ impl EditorView {
         self.setup_lsp_marks(&source_view);
         self.setup_definition_click(&source_view);
         self.setup_context_menu(&source_view);
+        super::snippet_view::setup(self, &source_view, self.imp().snippets_on.clone());
+        self.imp().snippets_on.set(settings.snippets);
         // After the right-click menu exists: spellings are added to it.
         self.imp().spelling.replace(Some(super::spell_view::SpellView::new(
             &source_view,
@@ -283,6 +285,15 @@ impl EditorView {
     /// Whether Vim key bindings are on.
     pub fn vim_mode(&self) -> bool {
         self.imp().vim.borrow().is_some()
+    }
+
+    /// Whether typing inserts text: Vim key bindings are off, or in Insert
+    /// mode.
+    pub fn vim_inserting(&self) -> bool {
+        match self.imp().vim.borrow().as_ref() {
+            None => true,
+            Some(vim) => vim.im.command_bar_text().contains("INSERT"),
+        }
     }
 
     /// Carry out the Vim commands that concern files and windows (`:w`,
@@ -1411,6 +1422,13 @@ impl EditorView {
         servers.attach(self);
         servers.saved(self);
         self.git_refresh();
+        // Saving the snippets file puts the changes to use.
+        if super::snippet_view::library_path() == path {
+            match super::snippet_view::reload() {
+                Ok(_) => self.hide_banner(),
+                Err(e) => self.show_banner(&format!("These snippets were not put to use: {}", e), vec![dismiss_action()]),
+            }
+        }
         Ok(())
     }
 
@@ -1798,6 +1816,7 @@ impl EditorView {
         if let Some(git) = self.git() {
             git.set_enabled(settings.git_changes);
         }
+        self.imp().snippets_on.set(settings.snippets);
         if let Some(spelling) = self.imp().spelling.borrow().clone() {
             spelling.set_language(&settings.spell_language);
             spelling.set_enabled(settings.spell_check);
@@ -2240,6 +2259,16 @@ impl EditorView {
             }
             buffer.end_user_action();
         }
+    }
+
+    /// What starts a line comment in the document's language, such as "//".
+    pub fn line_comment(&self) -> String {
+        let buffer = self.text_buffer().and_then(|b| b.downcast::<sourceview5::Buffer>().ok());
+        buffer
+            .and_then(|b| b.language())
+            .and_then(|l| l.metadata("line-comment-start"))
+            .map(|c| c.to_string())
+            .unwrap_or_else(|| Self::get_comment_prefix(&self.imp().language_name.borrow().to_lowercase()).trim().to_string())
     }
 
     fn get_comment_prefix(language: &str) -> &'static str {
@@ -2821,6 +2850,10 @@ mod imp {
         pub vim_bar: RefCell<Option<(gtk4::Box, gtk4::Label, gtk4::Label)>>,
         pub vim_handler: RefCell<Option<VimHandler>>,
         pub definition_handler: RefCell<Option<Box<dyn Fn(&super::EditorView)>>>,
+        /// Whether snippets expand with Tab and show in completion.
+        pub snippets_on: std::rc::Rc<Cell<bool>>,
+        /// Snippets inserted, until they are finished.
+        pub active_snippets: RefCell<Vec<sourceview5::Snippet>>,
         /// Spell checking.
         pub spelling: RefCell<Option<std::rc::Rc<super::super::spell_view::SpellView>>>,
         /// Changes since the last commit, and blame.
@@ -2870,6 +2903,8 @@ mod imp {
                 signature_hints: RefCell::new(None),
                 git: RefCell::new(None),
                 spelling: RefCell::new(None),
+                snippets_on: std::rc::Rc::new(Cell::new(true)),
+                active_snippets: RefCell::new(Vec::new()),
             }
         }
     }

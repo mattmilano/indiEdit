@@ -88,6 +88,7 @@ fn widgets() {
     check_closed_editors_are_freed();
     check_git();
     check_spelling();
+    check_snippets();
     check_sidebar();
     check_results_table();
     check_goto_line_on_fresh_editor();
@@ -112,6 +113,142 @@ fn widgets() {
     super::lsp_tests::check_workspace_symbols();
     super::lsp_tests::check_outline();
     super::lsp_tests::check_problems_panel();
+}
+
+/// Snippets: a trigger and Tab, places to type, the selection kept, the
+/// Insert Snippet list, new snippets, and the snippets file put to use when
+/// saved.
+fn check_snippets() {
+    use crate::editor::snippet_view;
+    use crate::ui::snippet_picker::SnippetPicker;
+    let tree = TempTree::new(&[]);
+    let file = tree.path().join("snippets.toml");
+    snippet_view::use_library_path(file.clone());
+    let window = gtk4::Window::new();
+    window.set_default_size(700, 400);
+    let editor = EditorView::new(&Settings::default());
+    window.set_child(Some(&editor));
+    window.present();
+    let buffer = editor.text_buffer().unwrap();
+    let selected = || {
+        buffer.selection_bounds().map(|(a, b)| buffer.text(&a, &b, false).to_string()).unwrap_or_default()
+    };
+    let type_at_end = |text: &str| {
+        buffer.insert(&mut buffer.end_iter(), text);
+        buffer.place_cursor(&buffer.end_iter());
+    };
+
+    // A trigger, then Tab: the snippet, indented like its line, with its first
+    // place to type selected.
+    editor.set_text("int main() {\n");
+    editor.set_language("c");
+    type_at_end("    for");
+    assert!(snippet_view::tab(&editor));
+    assert_eq!(editor.text(), "int main() {\n    for (int i = 0; i < n; i++) {\n        \n    }");
+    assert_eq!(selected(), "int i = 0");
+    assert!(snippet_view::in_snippet(&editor));
+    // While one is being filled in, Tab goes to its next place instead.
+    buffer.delete_selection(true, true);
+    buffer.insert_at_cursor("if");
+    assert!(!snippet_view::tab(&editor));
+    // Finished once the cursor leaves it.
+    buffer.place_cursor(&buffer.start_iter());
+    assert!(!snippet_view::in_snippet(&editor));
+    // Not a trigger, or not this language's: Tab is left alone.
+    editor.set_text("");
+    type_at_end("forx");
+    assert!(!snippet_view::tab(&editor));
+    type_at_end(" def");
+    assert!(!snippet_view::tab(&editor), "a Python trigger in C");
+    // Every language's own.
+    editor.set_text("");
+    type_at_end("lorem");
+    assert!(snippet_view::tab(&editor));
+    assert!(editor.text().starts_with("Lorem ipsum"));
+
+    // A place repeated elsewhere follows what is typed; a dollar sign that
+    // is text stays.
+    editor.set_text("");
+    let mut at = buffer.end_iter();
+    snippet_view::push(&editor, "<${1:div} class=\"\\$5\">$0</$1>", "", &mut at);
+    assert_eq!(editor.text(), "<div class=\"$5\"></div>");
+    assert_eq!(selected(), "div");
+    buffer.delete_selection(true, true);
+    buffer.insert_at_cursor("span");
+    assert!(pump_until(|| editor.text() == "<span class=\"$5\"></span>", 2000), "{:?}", editor.text());
+    buffer.place_cursor(&buffer.start_iter());
+
+    // Completion offers the triggers that start with the word typed.
+    let triggers = |language, word| -> Vec<String> {
+        snippet_view::matching(Some(language), word).into_iter().map(|s| s.trigger).collect()
+    };
+    assert_eq!(triggers("rust", "te"), ["test", "tests"]);
+    assert!(triggers("python", "d").contains(&"def".to_string()));
+    assert!(triggers("c", "d").contains(&"date".to_string()));
+    assert!(!triggers("c", "d").contains(&"def".to_string()));
+
+    // The selection goes where the snippet says.
+    editor.set_text("see the page");
+    editor.set_language("html");
+    let (mut start, end) = (buffer.start_iter(), buffer.end_iter());
+    start.forward_chars(4);
+    buffer.select_range(&start, &end);
+    let picker = SnippetPicker::new(&window, &editor);
+    picker.set_query("a");
+    assert_eq!(picker.rows().first().map(String::as_str), Some("Link (a)"));
+    picker.set_query("zzz");
+    assert!(picker.rows().is_empty());
+    picker.set_query("link");
+    picker.choose(0);
+    assert_eq!(editor.text(), "see <a href=\"https://\">the page</a>");
+    assert_eq!(selected(), "https://");
+    assert!(!picker.window().is_visible(), "the list closes once one is chosen");
+
+    // A new snippet from text, taken literally (no places to type in "$x").
+    snippet_view::add(snippet_view::from_text("Greeting", "hi", Some("sh"), "echo \"${USER:-you} costs $5\"\n"))
+        .unwrap();
+    assert!(std::fs::read_to_string(&file).unwrap().contains("Greeting"));
+    let sh = EditorView::new(&Settings::default());
+    sh.set_text("");
+    sh.set_language("sh");
+    let sh_buffer = sh.text_buffer().unwrap();
+    sh_buffer.insert_at_cursor("hi");
+    assert!(snippet_view::tab(&sh));
+    assert_eq!(sh.text(), "echo \"${USER:-you} costs $5\"\n");
+
+    // The snippets file: edited and saved, put to use; broken, reported, and
+    // the snippets in use stay.
+    let snippets_file = EditorView::new(&Settings::default());
+    snippets_file.load_file(&file).unwrap();
+    snippets_file.set_text(
+        "[[snippet]]\nname = \"Signature\"\ntrigger = \"sig\"\nbody = \"-- \\n${1:Matt}\"\n",
+    );
+    snippets_file.save_file(&file).unwrap();
+    assert_eq!(snippets_file.banner_text(), None);
+    assert_eq!(snippet_view::library().snippets.len(), 1);
+    editor.set_text("");
+    type_at_end("sig");
+    assert!(snippet_view::tab(&editor));
+    assert_eq!(editor.text(), "-- \nMatt");
+    snippets_file.set_text("[[snippet]\nname = ");
+    snippets_file.save_file(&file).unwrap();
+    assert!(snippets_file.banner_text().unwrap_or_default().contains("not put to use"));
+    assert_eq!(snippet_view::library().snippets.len(), 1);
+
+    // Turned off: Tab is just Tab.
+    let mut settings = Settings::default();
+    settings.snippets = false;
+    editor.update_settings(&settings);
+    editor.set_text("");
+    type_at_end("sig");
+    assert!(!snippet_view::tab(&editor));
+    // So is it in Vim's Normal mode.
+    editor.update_settings(&Settings::default());
+    editor.set_vim_mode(true);
+    assert!(!snippet_view::tab(&editor));
+    editor.set_vim_mode(false);
+    assert!(snippet_view::tab(&editor));
+    window.destroy();
 }
 
 /// Spell checking: prose everywhere, code only in comments and strings,
@@ -1327,3 +1464,6 @@ fn check_find_in_files_dialog() {
     pump(100);
     assert!(!ui.is_searching(), "closing the window should abandon the search");
 }
+
+
+

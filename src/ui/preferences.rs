@@ -362,6 +362,13 @@ impl PreferencesDialog {
         Self::add_check(
             &content,
             settings,
+            "Expand snippets with Tab, and offer them in completion",
+            s.snippets,
+            |s, on| s.snippets = on,
+        );
+        Self::add_check(
+            &content,
+            settings,
             "Check spelling as you type (in code, comments and strings only)",
             s.spell_check,
             |s, on| s.spell_check = on,

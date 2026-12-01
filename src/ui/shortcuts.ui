@@ -124,6 +124,12 @@
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">Insert snippet</property>
+                <property name="accelerator">&lt;Control&gt;&lt;Shift&gt;j</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Indent lines</property>
                 <property name="accelerator">&lt;Control&gt;bracketright</property>
               </object>

@@ -757,6 +757,14 @@ impl MainWindow {
         edit_code.append(Some("Unindent"), Some("win.unindent"));
         edit_menu.append_section(None, &edit_code);
 
+        let edit_snippets = gio::Menu::new();
+        let snippets_menu = gio::Menu::new();
+        snippets_menu.append(Some("Insert Snippet\u{2026}"), Some("win.insert-snippet"));
+        snippets_menu.append(Some("New Snippet from Selection\u{2026}"), Some("win.new-snippet"));
+        snippets_menu.append(Some("Edit Snippets"), Some("win.edit-snippets"));
+        edit_snippets.append_submenu(Some("Snippets"), &snippets_menu);
+        edit_menu.append_section(None, &edit_snippets);
+
         let edit_prefs = gio::Menu::new();
         edit_prefs.append(Some("Preferences"), Some("app.preferences"));
         edit_menu.append_section(None, &edit_prefs);
@@ -1227,6 +1235,24 @@ impl MainWindow {
             })
             .build();
 
+        let action_insert_snippet = gio::ActionEntry::builder("insert-snippet")
+            .activate(|win: &Self, _, _| {
+                win.show_insert_snippet();
+            })
+            .build();
+
+        let action_new_snippet = gio::ActionEntry::builder("new-snippet")
+            .activate(|win: &Self, _, _| {
+                win.show_new_snippet();
+            })
+            .build();
+
+        let action_edit_snippets = gio::ActionEntry::builder("edit-snippets")
+            .activate(|win: &Self, _, _| {
+                win.edit_snippets();
+            })
+            .build();
+
         let action_clear_recent = gio::ActionEntry::builder("clear-recent-files")
             .activate(|win: &Self, _, _| {
                 win.clear_recent_files();
@@ -1428,6 +1454,9 @@ impl MainWindow {
             action_toggle_comment,
             action_indent,
             action_unindent,
+            action_insert_snippet,
+            action_new_snippet,
+            action_edit_snippets,
             action_clear_recent,
             action_print,
             action_text_uppercase,
@@ -2798,6 +2827,50 @@ impl MainWindow {
         }
 
         dialog.present();
+    }
+
+    /// Insert Snippet: choose one of the current language's snippets.
+    fn show_insert_snippet(&self) {
+        let Some(editor) = self.current_editor() else { return };
+        let picker = crate::ui::snippet_picker::SnippetPicker::new(self, &editor);
+        picker.present();
+    }
+
+    /// Make a snippet of the selected text (or the whole document).
+    fn show_new_snippet(&self) {
+        let Some(editor) = self.current_editor() else { return };
+        let Some(buffer) = editor.text_buffer() else { return };
+        let (start, end) = buffer.selection_bounds().unwrap_or_else(|| buffer.bounds());
+        let text = buffer.text(&start, &end, false).to_string();
+        if text.trim().is_empty() {
+            self.notice("Select the text to make a snippet of first");
+            return;
+        }
+        let language = editor.language_id().map(|id| (id, editor.language_name()));
+        let window = self.downgrade();
+        let dialog = crate::ui::snippet_picker::new_snippet_dialog(self, &text, language, move |result| {
+            let Some(window) = window.upgrade() else { return };
+            match result {
+                Ok(snippet) if snippet.trigger.is_empty() => {
+                    window.notice(&format!("Added the snippet \u{201c}{}\u{201d}", snippet.name))
+                }
+                Ok(snippet) => window.notice(&format!(
+                    "Added the snippet \u{201c}{}\u{201d}: type {} then Tab to insert it",
+                    snippet.name, snippet.trigger
+                )),
+                Err(e) => window.show_message("New Snippet", &format!("The snippet was not saved: {}", e)),
+            }
+        });
+        dialog.present();
+    }
+
+    /// Open the snippets file, writing it from the built-in snippets the
+    /// first time. Saving it puts the changes to use.
+    fn edit_snippets(&self) {
+        match crate::editor::snippet_view::ensure_file() {
+            Ok(path) => self.open_file(&path),
+            Err(e) => self.show_message("Edit Snippets", &format!("The snippets file could not be written: {}", e)),
+        }
     }
 
     /// Go to Symbol: the current document's outline, from its language

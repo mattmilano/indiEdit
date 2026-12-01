@@ -79,6 +79,7 @@ impl IndiEditApp {
         self.set_accels_for_action("win.quick-fix", &["<Control>period"]);
         self.set_accels_for_action("win.show-problems", &["<Control><Shift>m"]);
         self.set_accels_for_action("win.spell-check", &["<Shift>F7"]);
+        self.set_accels_for_action("win.insert-snippet", &["<Control><Shift>j"]);
         self.set_accels_for_action("win.workspace-symbols", &["<Control>t"]);
         self.set_accels_for_action("win.go-to-definition", &["F12"]);
         self.set_accels_for_action("win.find-references", &["<Shift>F12"]);

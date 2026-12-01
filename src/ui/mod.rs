@@ -11,6 +11,7 @@ pub(crate) mod symbol_search;
 pub(crate) mod picker;
 pub(crate) mod outline;
 pub(crate) mod problems;
+pub(crate) mod snippet_picker;
 #[cfg(test)]
 pub(crate) mod test_support;
 #[cfg(test)]
