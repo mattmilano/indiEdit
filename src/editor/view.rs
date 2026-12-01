@@ -138,6 +138,65 @@ impl EditorView {
         self.set_word_completion(settings.word_completion);
     }
 
+    /// A print job for this document: syntax colours, long lines wrapped
+    /// rather than cut off, line numbers if the editor shows them, and the
+    /// title and page numbers in the header and footer.
+    pub fn print_operation(&self, title: &str, settings: &Settings) -> gtk4::PrintOperation {
+        // Print a copy in a light colour scheme: a dark editor theme's pale
+        // text would barely show on white paper.
+        let copy = sourceview5::Buffer::new(None::<&gtk4::TextTagTable>);
+        copy.set_text(&self.text());
+        if let Some(language) = self
+            .imp()
+            .source_view
+            .borrow()
+            .as_ref()
+            .and_then(|v| v.buffer().downcast::<sourceview5::Buffer>().ok())
+            .and_then(|b| b.language())
+        {
+            copy.set_language(Some(&language));
+        }
+        copy.set_highlight_syntax(true);
+        let schemes = sourceview5::StyleSchemeManager::default();
+        if let Some(scheme) = ["Adwaita", "classic"].iter().find_map(|id| schemes.scheme(id)) {
+            copy.set_style_scheme(Some(&scheme));
+        }
+
+        let compositor = sourceview5::PrintCompositor::new(&copy);
+        compositor.set_body_font_name(&settings.font_description());
+        compositor.set_tab_width(self.tab_width() as u32);
+        compositor.set_wrap_mode(gtk4::WrapMode::WordChar);
+        compositor.set_highlight_syntax(true);
+        compositor.set_print_line_numbers(if settings.show_line_numbers { 1 } else { 0 });
+        for margin in [
+            sourceview5::PrintCompositor::set_top_margin,
+            sourceview5::PrintCompositor::set_bottom_margin,
+            sourceview5::PrintCompositor::set_left_margin,
+            sourceview5::PrintCompositor::set_right_margin,
+        ] {
+            margin(&compositor, 15.0, gtk4::Unit::Mm);
+        }
+        // Header and footer text is a strftime-style format.
+        let escaped = title.replace('%', "%%");
+        compositor.set_print_header(true);
+        compositor.set_header_format(true, Some(&escaped), None, None);
+        compositor.set_print_footer(true);
+        compositor.set_footer_format(false, None, Some("Page %N of %Q"), None);
+
+        let operation = gtk4::PrintOperation::new();
+        operation.set_job_name(title);
+        let paginator = compositor.clone();
+        operation.connect_paginate(move |operation, context| {
+            let done = paginator.paginate(context);
+            if done {
+                operation.set_n_pages(paginator.n_pages());
+            }
+            done
+        });
+        operation.connect_draw_page(move |_, context, page| compositor.draw_page(context, page));
+        operation
+    }
+
     /// Show bookmarks in the gutter, where a click also adds or removes one.
     fn setup_bookmarks(&self, source_view: &sourceview5::View) {
         let attributes = sourceview5::MarkAttributes::new();

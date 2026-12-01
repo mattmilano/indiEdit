@@ -92,6 +92,42 @@ fn widgets() {
     check_disk_changes();
     check_word_completion();
     check_bookmarks();
+    check_printing();
+}
+
+/// Export `editor` to a PDF in `dir`, returning how many pages were drawn.
+fn print_to_pdf(editor: &EditorView, dir: &std::path::Path, title: &str) -> i32 {
+    let pdf = dir.join(format!("{title}.pdf"));
+    let operation = editor.print_operation(title, &Settings::default());
+    operation.set_export_filename(&pdf);
+    let pages = Rc::new(std::cell::Cell::new(0));
+    let counter = pages.clone();
+    operation.connect_draw_page(move |_, _, _| counter.set(counter.get() + 1));
+    let result = operation
+        .run(gtk4::PrintOperationAction::Export, None::<&gtk4::Window>)
+        .expect("export to PDF");
+    assert_eq!(result, gtk4::PrintOperationResult::Apply);
+    assert!(read_bytes(&pdf).starts_with(b"%PDF"), "no PDF written");
+    pages.get()
+}
+
+/// Printing wraps long lines onto further pages instead of cutting them off.
+/// (The old printer sliced long lines by bytes, which also crashed on a
+/// line whose cut fell inside a character such as "é".)
+fn check_printing() {
+    let tree = TempTree::new(&[]);
+    let long_line = format!("let menu = \"{}\";\n", "caf\u{e9} cr\u{e8}me ".repeat(1500));
+    tree.write("menu.rs", &format!("fn main() {{\n{long_line}}}\n"));
+    let editor = EditorView::new(&Settings::default());
+    editor.load_file(&tree.path().join("menu.rs")).unwrap();
+
+    let pages = print_to_pdf(&editor, tree.path(), "menu");
+    assert!(pages > 1, "a 16,000-character line should wrap across pages, got {pages} page(s)");
+
+    // A short document is a single page.
+    let short = EditorView::new(&Settings::default());
+    short.set_text("one line\n");
+    assert_eq!(print_to_pdf(&short, tree.path(), "short"), 1);
 }
 
 /// Bookmarks toggle, follow their lines through edits, wrap around when

@@ -1398,83 +1398,17 @@ impl MainWindow {
     }
 
     fn print_current_file(&self) {
-        let (text, title) = if let Some(tab_view) = self.imp().tab_view.borrow().as_ref() {
-            if let Some(editor) = tab_view.current_editor() {
-                let text = editor.text();
-                let title = tab_view.current_file_path()
-                    .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
-                    .unwrap_or_else(|| "Untitled".to_string());
-                (text, title)
-            } else {
-                return;
-            }
-        } else {
-            return;
-        };
-
-        let print_op = gtk4::PrintOperation::new();
-        print_op.set_job_name(&title);
-        print_op.set_n_pages(1);
-
-        let text_clone = text.clone();
-        let settings = Settings::load();
-
-        print_op.connect_begin_print(move |op, context| {
-            // Calculate number of pages based on text content
-            let height = context.height();
-            let line_height = settings.font_size as f64 * 1.5;
-            let lines_per_page = (height / line_height) as i32;
-            let total_lines = text_clone.lines().count() as i32;
-            let n_pages = ((total_lines as f64) / (lines_per_page as f64)).ceil() as i32;
-            op.set_n_pages(n_pages.max(1));
-        });
-
-        let text_for_draw = text.clone();
-        let settings_for_draw = Settings::load();
-
-        print_op.connect_draw_page(move |_, context, page_nr| {
-            let cr = context.cairo_context();
-            let width = context.width();
-            let height = context.height();
-
-            // Set up font using Pango for proper text rendering
-            let pango_context = context.create_pango_context();
-            let font_desc = pango::FontDescription::from_string(
-                &format!("{} {}", settings_for_draw.font_family, settings_for_draw.font_size)
-            );
-
-            let layout = pango::Layout::new(&pango_context);
-            layout.set_font_description(Some(&font_desc));
-
-            cr.set_source_rgb(0.0, 0.0, 0.0);
-
-            let line_height = settings_for_draw.font_size as f64 * 1.5;
-            let lines_per_page = (height / line_height) as usize;
-            let start_line = page_nr as usize * lines_per_page;
-
-            let lines: Vec<&str> = text_for_draw.lines().collect();
-            let end_line = (start_line + lines_per_page).min(lines.len());
-
-            for (i, line_idx) in (start_line..end_line).enumerate() {
-                let y = (i as f64 + 1.0) * line_height;
-                cr.move_to(0.0, y);
-
-                // Truncate long lines
-                let line = lines[line_idx];
-                let max_chars = (width / (settings_for_draw.font_size as f64 * 0.6)) as usize;
-                let display_line = if line.len() > max_chars {
-                    &line[..max_chars]
-                } else {
-                    line
-                };
-
-                layout.set_text(display_line);
-                pangocairo::functions::show_layout(&cr, &layout);
-            }
-        });
-
-        if let Err(e) = print_op.run(gtk4::PrintOperationAction::PrintDialog, Some(self)) {
-            log::error!("Print operation failed: {}", e);
+        let Some(editor) = self.current_editor() else { return };
+        let title = self
+            .imp()
+            .tab_view
+            .borrow()
+            .as_ref()
+            .map(|t| t.title_of(&editor))
+            .unwrap_or_else(|| "Untitled".to_string());
+        let operation = editor.print_operation(&title, &Settings::load());
+        if let Err(e) = operation.run(gtk4::PrintOperationAction::PrintDialog, Some(self)) {
+            self.show_message("Could Not Print", &e.to_string());
         }
     }
 
