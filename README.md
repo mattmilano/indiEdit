@@ -50,7 +50,10 @@ document when nothing is selected. Every transformation is a single undo step.
 - **Find in Files**: searches the folder open in the sidebar (or, with none
   open, the current document's folder), skipping hidden files such as `.git`.
   Double-click a result, or select it and press Enter, to open the file at that
-  line. The results window stays open while you work through them.
+  line. The results window stays open while you work through them. The search
+  runs in the background, so the editor stays responsive and results appear as
+  they are found; Stop ends a search early. A search stops at 10,000 matches,
+  past which the list is more useful narrowed down.
 - **Find Differences**: compare the current document against another file and
   open the result as a syntax-highlighted unified diff
 

@@ -6,7 +6,7 @@
 //! function. Without a display (a headless container or CI) the test skips;
 //! run it for real with `xvfb-run cargo test --bin indiedit`.
 
-use super::search::{build_results_view, connect_result_activation, show_results, FileMatch};
+use super::search::{build_results_view, connect_result_activation, show_results, FileMatch, SearchDialog, SearchResult};
 use super::sidebar::{FileNode, Sidebar};
 use super::test_support::TempTree;
 use crate::config::Settings;
@@ -26,6 +26,20 @@ fn pump(ms: u64) {
         while context.iteration(false) {}
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+/// Run the main loop until `done` holds, or give up after `timeout_ms`.
+fn pump_until(done: impl Fn() -> bool, timeout_ms: u64) -> bool {
+    let context = glib::MainContext::default();
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+    while Instant::now() < deadline {
+        while context.iteration(false) {}
+        if done() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    done()
 }
 
 /// Every label's text in a widget subtree, i.e. what the user can read.
@@ -71,6 +85,7 @@ fn widgets() {
     check_sidebar();
     check_results_table();
     check_goto_line_on_fresh_editor();
+    check_find_in_files_dialog();
 }
 
 fn check_sidebar() {
@@ -215,4 +230,82 @@ fn check_goto_line_on_fresh_editor() {
         visible.y() + visible.height()
     );
     window.close();
+}
+
+/// Drive the real Find in Files dialog: searches run in the background, a new
+/// search replaces a running one, Stop and Enter work, a bad pattern is
+/// reported, and closing mid-search leaves nothing running.
+fn check_find_in_files_dialog() {
+    let tree = TempTree::new(&[]);
+    tree.write("one.txt", "alpha 1\nbeta 1\n");
+    tree.write("two.txt", "alpha 2\nalpha 3\n");
+    tree.write("sub/three.txt", "beta 2\n");
+
+    let root = tree.path().to_path_buf();
+    let dialog = SearchDialog::new(
+        &gtk4::Box::new(gtk4::Orientation::Vertical, 0),
+        move || root.clone(),
+        |_, _| {},
+    );
+    let ui = dialog.ui();
+    dialog.present();
+
+    let shown = || -> Vec<String> {
+        (0..ui.store.n_items())
+            .filter_map(|i| ui.store.item(i).and_downcast::<SearchResult>())
+            .map(|r| r.text())
+            .collect()
+    };
+    let idle = || !ui.is_searching();
+
+    // The click returns straight away with the search still running: it is
+    // happening off the main thread, and Stop is available meanwhile.
+    ui.search_entry.set_text("alpha");
+    ui.search_btn.emit_clicked();
+    assert!(ui.is_searching(), "search should still be running after the click returns");
+    assert!(ui.stop_btn.is_sensitive());
+    assert!(pump_until(idle, 5000), "search did not finish");
+    assert_eq!(shown(), vec!["alpha 1", "alpha 2", "alpha 3"]);
+    assert_eq!(ui.status_label.text(), "Found 3 matches in 3 files. Double-click one to open it.");
+    assert!(!ui.stop_btn.is_sensitive());
+
+    // Starting a new search while one runs replaces it; results never mix.
+    ui.search_entry.set_text("alpha");
+    ui.search_btn.emit_clicked();
+    ui.search_entry.set_text("beta");
+    ui.search_btn.emit_clicked();
+    assert!(pump_until(idle, 5000), "replacement search did not finish");
+    assert_eq!(shown(), vec!["beta 1", "beta 2"]);
+
+    // Enter in the search field searches too.
+    ui.search_entry.set_text("alpha 3");
+    ui.search_entry.emit_by_name::<()>("activate", &[]);
+    assert!(pump_until(idle, 5000), "Enter did not start a search");
+    assert_eq!(shown(), vec!["alpha 3"]);
+
+    // Stop takes effect at once in the UI. The search then ends stopped, or
+    // finished if this tiny tree was done before the request arrived.
+    ui.search_entry.set_text("alpha");
+    ui.search_btn.emit_clicked();
+    ui.stop_btn.emit_clicked();
+    assert!(!ui.stop_btn.is_sensitive());
+    assert_eq!(ui.status_label.text(), "Stopping\u{2026}");
+    assert!(pump_until(idle, 5000), "stopped search did not wind down");
+    let status = ui.status_label.text();
+    assert!(status.starts_with("Stopped.") || status.starts_with("Found"), "status: {status}");
+
+    // An invalid regular expression is reported and nothing starts.
+    ui.regex_check.set_active(true);
+    ui.search_entry.set_text("(");
+    ui.search_btn.emit_clicked();
+    assert!(!ui.is_searching());
+    assert!(ui.status_label.text().starts_with("Invalid pattern"));
+    ui.regex_check.set_active(false);
+
+    // Closing the window mid-search abandons the search cleanly.
+    ui.search_entry.set_text("alpha");
+    ui.search_btn.emit_clicked();
+    dialog.window().close();
+    pump(100);
+    assert!(!ui.is_searching(), "closing the window should abandon the search");
 }
