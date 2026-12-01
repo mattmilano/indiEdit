@@ -116,8 +116,34 @@ document when nothing is selected. Every transformation is a single undo step.
   runs in the background, so the editor stays responsive and results appear as
   they are found; Stop ends a search early. A search stops at 10,000 matches,
   past which the list is more useful narrowed down.
+- **Replace in Files**: after a search, Replace All replaces the matches it
+  found. Open documents are changed in the editor, as one step that Undo
+  reverses; other files are changed on disk, keeping their encoding and line
+  endings. A confirmation says which changes cannot be undone, and a file that
+  could not be written back exactly (mixed line endings, say) is left alone and
+  listed. In a regular-expression search the replacement can use groups
+  (`$1`, `${name}`).
 - **Find Differences**: compare the current document against another file and
   open the result as a syntax-highlighted unified diff
+
+### Build and Run
+
+- **Build** (Ctrl+Shift+B) saves the open documents and runs the project's
+  build in the Build tab of the bottom panel, in the background. Errors and
+  warnings are recognised in the formats of GCC, Clang, Go, javac, make,
+  rustc, TypeScript, and Python; click one, or press F8 and Shift+F8, to open
+  the file at that line and column. When the build ends, problems are marked
+  in the gutter of each document they concern, with the message as a tooltip.
+  Stop (Shift+F5) ends the build and everything it started.
+- **Run** (F5) runs the program in the Run tab, a terminal, so programs that
+  read input work.
+- **Commands** come from the project: the nearest folder above the document
+  with a `Cargo.toml`, `go.mod`, `package.json`, `meson.build`,
+  `CMakeLists.txt`, or `Makefile`. A lone source file gets commands for its
+  language (C, C++, Rust, Go, Python, Java, JavaScript, shell, and more).
+  Build ▸ Configure Build Commands sets a project's own commands, where `%f`
+  is the current file, `%d` its folder, `%e` the file without its extension,
+  `%n` its name, and `%p` the project folder.
 
 ### Web Authoring
 
@@ -207,9 +233,9 @@ cargo test --bin indiedit
 
 The text transformations, symbol scanner, folding, diff engine, markup
 renderer, file encoding and line-ending handling, on-disk change detection,
-indentation detection, EditorConfig handling, and Vim command parsing are
-implemented as UI-free modules under `src/editor/` so they can be tested
-without a display. The suite also checks that every shortcut advertised in the
+indentation detection, EditorConfig handling, Vim command parsing, build
+commands and error parsing, and Replace in Files are implemented as UI-free
+modules under `src/editor/` so they can be tested without a display. The suite also checks that every shortcut advertised in the
 keyboard-shortcuts window is actually bound to an action, and that no
 accelerator is bound twice.
 
@@ -218,9 +244,9 @@ the find-in-files results table, editor tabs) in a window and checks both what
 they show and what they write to disk: unsaved changes being tracked and saved
 to the right files, encodings and line endings surviving an edit and a save,
 the response to files that other programs change, delete, and restore,
-bookmarks, indentation and `.editorconfig` rules, printing to PDF, and vi
-mode. It
-needs a display: from a desktop session it runs as part of the normal command
+bookmarks, indentation and `.editorconfig` rules, printing to PDF, vi mode,
+builds (output, links, Stop) and the Run tab, and Replace in Files. It needs a
+display: from a desktop session it runs as part of the normal command
 above, and without one it skips. On a headless machine, run the suite under a
 virtual display instead:
 
@@ -279,11 +305,21 @@ flatpak-builder --user --install build-dir flatpak/com.indomitusgroup.indiedit.j
 | Ctrl+F | Find |
 | Ctrl+H | Find and replace |
 | Ctrl+Shift+F | Find in files |
+| Ctrl+Shift+H | Replace in files |
 | Ctrl+G | Go to line |
 | Ctrl+Shift+O | Go to symbol |
 | Ctrl+Shift+D | Find differences |
 
 In the find field, Up and Down recall previous searches.
+
+### Build
+| Shortcut | Action |
+|----------|--------|
+| Ctrl+Shift+B | Build |
+| F5 | Run |
+| Shift+F5 | Stop |
+| F8 | Next error |
+| Shift+F8 | Previous error |
 
 ### Bookmarks
 | Shortcut | Action |
