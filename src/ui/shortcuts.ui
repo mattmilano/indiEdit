@@ -153,6 +153,12 @@
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">Replace in files</property>
+                <property name="accelerator">&lt;Control&gt;&lt;Shift&gt;h</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Go to line</property>
                 <property name="accelerator">&lt;Control&gt;g</property>
               </object>

@@ -605,6 +605,7 @@ impl MainWindow {
         edit_section.append(Some("Find..."), Some("win.find"));
         edit_section.append(Some("Find and Replace..."), Some("win.find-replace"));
         edit_section.append(Some("Find in Files..."), Some("win.find-in-files"));
+        edit_section.append(Some("Replace in Files..."), Some("win.replace-in-files"));
         edit_section.append(Some("Go to Line..."), Some("win.goto-line"));
         menu.append_section(None, &edit_section);
 
@@ -770,6 +771,7 @@ impl MainWindow {
         search_menu.append(Some("Find..."), Some("win.find"));
         search_menu.append(Some("Find and Replace..."), Some("win.find-replace"));
         search_menu.append(Some("Find in Files..."), Some("win.find-in-files"));
+        search_menu.append(Some("Replace in Files..."), Some("win.replace-in-files"));
         search_menu.append(Some("Find Differences..."), Some("win.find-differences"));
 
         let search_nav = gio::Menu::new();
@@ -935,6 +937,11 @@ impl MainWindow {
                 win.show_find_in_files();
             })
             .build();
+
+        let action_replace_in_files = gio::ActionEntry::builder("replace-in-files")
+            .activate(|win: &Self, _, _| win.show_replace_in_files())
+            .build();
+        self.add_action_entries([action_replace_in_files]);
 
         let action_goto_line = gio::ActionEntry::builder("goto-line")
             .activate(|win: &Self, _, _| {
@@ -1894,14 +1901,34 @@ impl MainWindow {
     }
 
     fn show_find_in_files(&self) {
+        self.open_find_in_files().present();
+    }
+
+    /// Find in Files, with the keyboard in the replacement field.
+    fn show_replace_in_files(&self) {
+        let dialog = self.open_find_in_files();
+        dialog.present();
+        dialog.focus_replace();
+    }
+
+    fn open_find_in_files(&self) -> SearchDialog {
         let root_window = self.clone();
         let open_window = self.clone();
-        let dialog = SearchDialog::new(
+        let tabs_window = self.downgrade();
+        SearchDialog::new(
             self,
             move || root_window.search_root(),
             move |path, line| open_window.open_at_line(&path, line),
-        );
-        dialog.present();
+            move |path| {
+                let window = tabs_window.upgrade()?;
+                let tab_view = window.imp().tab_view.borrow().clone()?;
+                tab_view
+                    .open_files()
+                    .into_iter()
+                    .find(|(open, _)| same_file(open, path))
+                    .map(|(_, editor)| editor)
+            },
+        )
     }
 
     /// The folder Find in Files searches: the sidebar's folder, else the

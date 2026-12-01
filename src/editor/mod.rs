@@ -6,6 +6,7 @@ pub mod editorconfig;
 pub mod folding;
 pub mod indent;
 pub mod markup;
+pub mod replace;
 pub mod symbols;
 pub mod transforms;
 pub mod vim;

@@ -401,6 +401,33 @@ impl EditorView {
         *self.imp().build_marks.borrow_mut() = marks;
     }
 
+    /// Replace every match of `re` in the document, line by line as Replace
+    /// in Files does, as one undoable step. Only the changed lines are
+    /// rewritten, so the cursor, bookmarks, and other marks stay put.
+    /// Returns how many matches were replaced.
+    pub fn replace_matches(&self, re: &regex::Regex, with: &crate::editor::replace::Replacement) -> usize {
+        let changes = crate::editor::replace::changed_lines(&self.text(), re, with);
+        if changes.is_empty() {
+            return 0;
+        }
+        let Some(buffer) = self.imp().source_view.borrow().as_ref().map(|v| v.buffer()) else { return 0 };
+        buffer.begin_user_action();
+        // Bottom up, so a replacement cannot shift the lines still to come.
+        for (line, new_text, _) in changes.iter().rev() {
+            let Some(mut start) = buffer.iter_at_line(*line as i32) else { continue };
+            let mut end = start;
+            if !end.ends_line() {
+                end.forward_to_line_end();
+            }
+            buffer.delete(&mut start, &mut end);
+            if let Some(mut at) = buffer.iter_at_line(*line as i32) {
+                buffer.insert(&mut at, new_text);
+            }
+        }
+        buffer.end_user_action();
+        changes.iter().map(|(_, _, count)| count).sum()
+    }
+
     /// Which build the problem marks are from, as numbered by the window.
     pub fn build_generation(&self) -> u64 {
         self.imp().build_generation.get()

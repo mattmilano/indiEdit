@@ -98,6 +98,77 @@ fn widgets() {
     check_build_output();
     check_run_tab();
     check_build_marks();
+    check_replace_in_files();
+}
+
+/// Replace All changes closed files on disk (keeping their line endings),
+/// open documents in the editor (undoably, leaving their files alone), and
+/// leaves alone files it could not write back exactly.
+fn check_replace_in_files() {
+    let tree = TempTree::new(&[]);
+    tree.write("closed.txt", "old one\nkeep\nold two old\n");
+    std::fs::write(tree.path().join("crlf.txt"), b"old\r\nx\r\n").unwrap();
+    std::fs::write(tree.path().join("mixed.txt"), b"old\r\nold\n").unwrap();
+    tree.write("open.txt", "old in editor\n");
+    let open_path = tree.path().join("open.txt");
+
+    let editor = EditorView::new(&Settings::default());
+    editor.load_file(&open_path).unwrap();
+    type_at_end(&editor, "unsaved old\n");
+
+    let root = tree.path().to_path_buf();
+    let (open_editor, open_file) = (editor.clone(), open_path.clone());
+    let dialog = SearchDialog::new(
+        &gtk4::Box::new(gtk4::Orientation::Vertical, 0),
+        move || root.clone(),
+        |_, _| {},
+        move |path| (path == open_file).then(|| open_editor.clone()),
+    );
+    let ui = dialog.ui();
+    dialog.present();
+    let search = |query: &str| {
+        ui.search_entry.set_text(query);
+        ui.search_btn.emit_clicked();
+        assert!(pump_until(|| !ui.is_searching(), 5000), "search did not finish");
+    };
+
+    // Replace All needs a finished search, and one matching the settings.
+    assert!(!ui.replace_btn.is_sensitive());
+    search("old");
+    assert!(ui.replace_btn.is_sensitive());
+    ui.search_entry.set_text("older");
+    pump(400); // the search field reports changes after a pause
+    assert!(!ui.replace_btn.is_sensitive(), "a changed search should disable Replace All");
+    search("old");
+
+    ui.replace_entry.set_text("new");
+    ui.replace_all();
+    assert!(pump_until(|| !ui.is_replacing(), 5000), "replacing did not finish");
+
+    assert_eq!(read(&tree.path().join("closed.txt")), "new one\nkeep\nnew two new\n");
+    assert_eq!(read_bytes(&tree.path().join("crlf.txt")), b"new\r\nx\r\n");
+    assert_eq!(read_bytes(&tree.path().join("mixed.txt")), b"old\r\nold\n", "mixed file was changed");
+    // The open document changed in the editor; its file did not.
+    assert_eq!(editor.text(), "new in editor\nunsaved new\n");
+    assert_eq!(read(&open_path), "old in editor\n");
+    let status = ui.status_label.text();
+    assert_eq!(status, "Replaced 6 matches in 3 files. Left 1 file alone: mixed.txt.");
+    assert!(ui.status_label.tooltip_text().unwrap().contains("mixes line endings"));
+    assert_eq!(ui.store.n_items(), 0, "stale results should be cleared");
+    assert!(!ui.replace_btn.is_sensitive());
+    editor.undo();
+    assert_eq!(editor.text(), "old in editor\nunsaved old\n", "Undo should reverse it in one step");
+
+    // In a regular-expression search, the replacement can use groups.
+    tree.write("emails.txt", "ada@example\n");
+    ui.regex_check.set_active(true);
+    search(r"(\w+)@(\w+)");
+    ui.replace_entry.set_text("$2: $1");
+    ui.replace_all();
+    assert!(pump_until(|| !ui.is_replacing(), 5000));
+    assert_eq!(read(&tree.path().join("emails.txt")), "example: ada\n");
+    ui.regex_check.set_active(false);
+    dialog.window().close();
 }
 
 /// The Build tab runs a command, finds the problems in its output that name
@@ -964,6 +1035,7 @@ fn check_find_in_files_dialog() {
         &gtk4::Box::new(gtk4::Orientation::Vertical, 0),
         move || root.clone(),
         |_, _| {},
+        |_| None,
     );
     let ui = dialog.ui();
     dialog.present();

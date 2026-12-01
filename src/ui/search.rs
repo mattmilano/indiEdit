@@ -1,3 +1,4 @@
+use crate::editor::EditorView;
 use crate::utils::WidgetMarginExt;
 use gdk4;
 use glib::subclass::prelude::ObjectSubclassIsExt;
@@ -706,6 +707,20 @@ struct SearchJob {
     cancel: Arc<AtomicBool>,
     /// The main-loop timer that collects the search's results.
     poll: glib::SourceId,
+    /// What is being searched for, kept for replacing once it finishes.
+    re: Regex,
+    regex_mode: bool,
+}
+
+/// A search that ran to the end: what Replace All works from.
+#[derive(Clone)]
+pub(crate) struct Completed {
+    re: Regex,
+    regex_mode: bool,
+    /// The files with matches, in result order.
+    files: Vec<PathBuf>,
+    /// The number of matching lines.
+    lines: usize,
 }
 
 /// The dialog's widgets and search state, shared by its signal handlers.
@@ -720,9 +735,16 @@ pub(crate) struct SearchUi {
     root_label: gtk4::Label,
     pub(crate) status_label: gtk4::Label,
     pub(crate) store: gio::ListStore,
+    pub(crate) replace_entry: gtk4::Entry,
+    pub(crate) replace_btn: gtk4::Button,
     search_root: Box<dyn Fn() -> PathBuf>,
+    /// The open document showing a file, if any: replacements in it go to
+    /// the editor rather than the disk.
+    open_document: Box<dyn Fn(&Path) -> Option<EditorView>>,
     job: RefCell<Option<SearchJob>>,
     files_searched: Cell<usize>,
+    /// The last search, while its results still match the search settings.
+    completed: RefCell<Option<Completed>>,
 }
 
 impl SearchUi {
@@ -743,6 +765,7 @@ impl SearchUi {
         self.abandon();
         self.store.remove_all();
         self.files_searched.set(0);
+        self.forget_results();
 
         let re = match build_search_regex(
             &query,
@@ -762,7 +785,8 @@ impl SearchUi {
         self.root_label.set_text(&format!("Searching in: {}", root.display()));
 
         let cancel = Arc::new(AtomicBool::new(false));
-        let rx = match spawn_search(root, re, self.filter_entry.text().to_string(), cancel.clone()) {
+        let regex_mode = self.regex_check.is_active();
+        let rx = match spawn_search(root, re.clone(), self.filter_entry.text().to_string(), cancel.clone()) {
             Ok(rx) => rx,
             Err(e) => {
                 self.status_label.set_text(&format!("Could not start the search: {e}"));
@@ -778,7 +802,7 @@ impl SearchUi {
             None => glib::ControlFlow::Break,
         });
 
-        self.job.replace(Some(SearchJob { cancel, poll }));
+        self.job.replace(Some(SearchJob { cancel, poll, re, regex_mode }));
         self.stop_btn.set_sensitive(true);
         self.status_label.set_text(&status_text(0, 0, None));
     }
@@ -846,17 +870,193 @@ impl SearchUi {
             Some(end) => {
                 // This timer removes itself by returning Break, so drop the job
                 // without removing its source.
-                self.job.replace(None);
+                let job = self.job.replace(None);
                 self.stop_btn.set_sensitive(false);
                 self.status_label.set_text(&match end {
                     Some(end) => status_text(matches, files, Some(end)),
                     None => "The search stopped unexpectedly.".to_string(),
                 });
+                // Only a search that covered everything can be replaced: one
+                // stopped early or cut off at the limit missed some matches.
+                if let (Some(job), Some(SearchEnd::Finished)) = (job, end) {
+                    if matches > 0 {
+                        self.remember_results(job.re, job.regex_mode);
+                    }
+                }
                 glib::ControlFlow::Break
             }
         }
     }
 }
+
+impl SearchUi {
+    /// Keep the finished search's results for Replace All.
+    fn remember_results(&self, re: Regex, regex_mode: bool) {
+        let mut files: Vec<PathBuf> = Vec::new();
+        for i in 0..self.store.n_items() {
+            if let Some(result) = self.store.item(i).and_downcast::<SearchResult>() {
+                let path = result.path();
+                if files.last() != Some(&path) {
+                    files.push(path);
+                }
+            }
+        }
+        let lines = self.store.n_items() as usize;
+        self.completed.replace(Some(Completed { re, regex_mode, files, lines }));
+        self.replace_btn.set_sensitive(true);
+    }
+
+    /// The search settings changed, so the results no longer describe what
+    /// Replace All would change: it waits for another search.
+    fn forget_results(&self) {
+        if self.completed.take().is_some() {
+            self.replace_btn.set_sensitive(false);
+        }
+    }
+
+    /// Ask before replacing, saying what can and cannot be undone.
+    pub(crate) fn confirm_replace_all(self: &Rc<Self>) {
+        let Some(done) = self.completed.borrow().clone() else { return };
+        let open = done.files.iter().filter(|f| (self.open_document)(f).is_some()).count();
+        let closed = done.files.len() - open;
+
+        let mut detail = Vec::new();
+        if closed > 0 {
+            detail.push(format!(
+                "{} that {} not open will be changed on disk. This cannot be undone.",
+                plural(closed, "file", "files"),
+                if closed == 1 { "is" } else { "are" }
+            ));
+        }
+        if open > 0 {
+            detail.push(format!(
+                "{} will be changed in the editor, where Undo reverses it; save {} as usual.",
+                plural(open, "open document", "open documents"),
+                if open == 1 { "it" } else { "them" }
+            ));
+        }
+        let dialog = gtk4::AlertDialog::builder()
+            .modal(true)
+            .message(format!(
+                "Replace the matches on {} in {}?",
+                plural(done.lines, "line", "lines"),
+                plural(done.files.len(), "file", "files")
+            ))
+            .detail(detail.join("\n\n"))
+            .buttons(["Cancel", "Replace All"])
+            .cancel_button(0)
+            .default_button(0)
+            .build();
+        let ui = self.clone();
+        let parent = self.replace_btn.root().and_downcast::<gtk4::Window>();
+        dialog.choose(parent.as_ref(), gio::Cancellable::NONE, move |answer| {
+            if matches!(answer, Ok(1)) {
+                ui.replace_all();
+            }
+        });
+    }
+
+    /// Replace the last search's matches with the replacement text: in the
+    /// editor for open documents, on disk (on a background thread) for the
+    /// rest. The results are cleared afterwards, as they no longer apply.
+    pub(crate) fn replace_all(self: &Rc<Self>) {
+        let Some(done) = self.completed.take() else { return };
+        let with = crate::editor::replace::Replacement {
+            text: self.replace_entry.text().to_string(),
+            expand_groups: done.regex_mode,
+        };
+        self.replace_btn.set_sensitive(false);
+        self.search_btn.set_sensitive(false);
+        self.status_label.set_text("Replacing\u{2026}");
+
+        let mut replaced = 0;
+        let mut changed_files = 0;
+        let mut on_disk = Vec::new();
+        for file in &done.files {
+            match (self.open_document)(file) {
+                Some(editor) => {
+                    let n = editor.replace_matches(&done.re, &with);
+                    replaced += n;
+                    changed_files += usize::from(n > 0);
+                }
+                None => on_disk.push(file.clone()),
+            }
+        }
+
+        let (tx, rx) = mpsc::channel();
+        let re = done.re.clone();
+        let spawned = std::thread::Builder::new().name("replace-in-files".into()).spawn(move || {
+            let results: Vec<(PathBuf, Result<usize, String>)> = on_disk
+                .into_iter()
+                .map(|path| {
+                    let result = crate::editor::replace::replace_in_file(&path, &re, &with);
+                    (path, result)
+                })
+                .collect();
+            let _ = tx.send(results);
+        });
+        if let Err(e) = spawned {
+            self.status_label.set_text(&format!("Could not start replacing: {e}"));
+            self.search_btn.set_sensitive(true);
+            return;
+        }
+
+        let ui = Rc::downgrade(self);
+        glib::timeout_add_local(POLL_INTERVAL, move || {
+            let Some(ui) = ui.upgrade() else { return glib::ControlFlow::Break };
+            let results = match rx.try_recv() {
+                Ok(results) => results,
+                Err(mpsc::TryRecvError::Empty) => return glib::ControlFlow::Continue,
+                Err(mpsc::TryRecvError::Disconnected) => Vec::new(),
+            };
+            let mut skipped = Vec::new();
+            let (mut replaced, mut changed_files) = (replaced, changed_files);
+            for (path, result) in results {
+                match result {
+                    Ok(n) => {
+                        replaced += n;
+                        changed_files += usize::from(n > 0);
+                    }
+                    Err(reason) => skipped.push((path, reason)),
+                }
+            }
+            ui.finish_replace(replaced, changed_files, skipped);
+            glib::ControlFlow::Break
+        });
+    }
+
+    fn finish_replace(&self, replaced: usize, files: usize, skipped: Vec<(PathBuf, String)>) {
+        self.store.remove_all();
+        self.search_btn.set_sensitive(true);
+        let mut text = format!(
+            "Replaced {} in {}.",
+            plural(replaced, "match", "matches"),
+            plural(files, "file", "files")
+        );
+        let mut tooltip = String::new();
+        if !skipped.is_empty() {
+            let names: Vec<String> = skipped
+                .iter()
+                .map(|(p, _)| p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default())
+                .collect();
+            text.push_str(&format!(" Left {} alone: {}.", plural(skipped.len(), "file", "files"), names.join(", ")));
+            tooltip = skipped
+                .iter()
+                .map(|(p, reason)| format!("{}: {}", p.display(), reason))
+                .collect::<Vec<_>>()
+                .join("\n");
+        }
+        self.status_label.set_text(&text);
+        self.status_label.set_tooltip_text((!tooltip.is_empty()).then_some(tooltip.as_str()));
+    }
+
+    /// Whether Replace All is waiting for a replacement to finish.
+    #[cfg(test)]
+    pub(crate) fn is_replacing(&self) -> bool {
+        !self.search_btn.is_sensitive()
+    }
+}
+
 
 impl Drop for SearchUi {
     fn drop(&mut self) {
@@ -869,7 +1069,6 @@ impl Drop for SearchUi {
 
 pub struct SearchDialog {
     window: gtk4::Window,
-    #[cfg_attr(not(test), allow(dead_code))]
     ui: Rc<SearchUi>,
 }
 
@@ -879,13 +1078,17 @@ impl SearchDialog {
     /// result is activated. The window is not modal, so it can stay open while
     /// you work through the results in the editor. The search itself runs on a
     /// background thread, and results appear as they are found.
+    ///
+    /// `open_document(path)` gives the open document showing `path`, if any:
+    /// Replace All changes those in the editor, and other files on disk.
     pub fn new(
         parent: &impl IsA<gtk4::Widget>,
         search_root: impl Fn() -> PathBuf + 'static,
         on_open: impl Fn(PathBuf, u32) + 'static,
+        open_document: impl Fn(&Path) -> Option<EditorView> + 'static,
     ) -> Self {
         let window = gtk4::Window::builder()
-            .title("Find in Files")
+            .title("Find and Replace in Files")
             .default_width(600)
             .default_height(500)
             .build();
@@ -913,6 +1116,17 @@ impl SearchDialog {
         search_box.append(&stop_btn);
 
         content.append(&search_box);
+
+        let replace_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        let replace_entry = gtk4::Entry::new();
+        replace_entry.set_hexpand(true);
+        replace_entry.set_placeholder_text(Some("Replace with..."));
+        replace_box.append(&replace_entry);
+        let replace_btn = gtk4::Button::with_label("Replace All");
+        replace_btn.set_sensitive(false);
+        replace_btn.set_tooltip_text(Some("Search first; Replace All changes the matches found"));
+        replace_box.append(&replace_btn);
+        content.append(&replace_box);
 
         let options_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
 
@@ -973,9 +1187,13 @@ impl SearchDialog {
             root_label,
             status_label,
             store,
+            replace_entry,
+            replace_btn,
             search_root: Box::new(search_root),
+            open_document: Box::new(open_document),
             job: RefCell::new(None),
             files_searched: Cell::new(0),
+            completed: RefCell::new(None),
         });
 
         {
@@ -992,6 +1210,27 @@ impl SearchDialog {
             ui.stop_btn.connect_clicked(move |_| ui_ref.stop());
         }
         {
+            let ui_ref = ui.clone();
+            ui.replace_btn.connect_clicked(move |_| ui_ref.confirm_replace_all());
+        }
+        {
+            // Results only stand for the settings they were found with.
+            let weak = Rc::downgrade(&ui);
+            let stale = move || {
+                if let Some(ui) = weak.upgrade() {
+                    ui.forget_results();
+                }
+            };
+            let f = stale.clone();
+            ui.search_entry.connect_search_changed(move |_| f());
+            let f = stale.clone();
+            ui.filter_entry.connect_changed(move |_| f());
+            for check in [&ui.case_check, &ui.regex_check, &ui.word_check] {
+                let f = stale.clone();
+                check.connect_toggled(move |_| f());
+            }
+        }
+        {
             // Closing the window abandons any search still running.
             let ui_ref = ui.clone();
             window.connect_close_request(move |_| {
@@ -1005,6 +1244,11 @@ impl SearchDialog {
 
     pub fn present(&self) {
         self.window.present();
+    }
+
+    /// Put the keyboard focus in the replacement field.
+    pub fn focus_replace(&self) {
+        self.ui.replace_entry.grab_focus();
     }
 
     #[cfg(test)]
