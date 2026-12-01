@@ -107,7 +107,7 @@ break added on saving; see below.)
   still pastes). Typing then replaces the column.
 - **Macros**: Edit ▸ Macros ▸ Record Macro (Ctrl+Alt+R) records what you
   type and do in a document, until you press it again; the status bar shows
-  when it is recording. Play Macro (Ctrl+Shift+P) plays it back at the
+  when it is recording. Play Macro (Ctrl+Alt+K) plays it back at the
   cursor, and Play Macro Repeatedly plays it a number of times or down to
   the end of the document, as one change that Undo takes back. A macro
   records typing (closing brackets as typing does), editing and movement
@@ -379,6 +379,59 @@ In a Git checkout (indiEdit runs the `git` program):
 All of this updates when you save, and when you come back to indiEdit from
 another program (after committing or switching branch in a terminal, say).
 
+### Scripts, Plugins and the Command Palette
+
+- **Command Palette** (Ctrl+Shift+P): every command in the menus, the
+  scripts and plugins included, found by typing a few letters of its name
+  (`tog com` for Toggle Comment), with its shortcut shown.
+- **Apply Filter** (Tools menu): run any shell command on the selection (or
+  the whole document), and put what it prints in its place: `sort -u`,
+  `column -t`, `jq .`, `fmt -w 72`. Recent commands are offered again, and
+  Undo takes the change back.
+- **Scripts**: any executable file in the `scripts` folder of the
+  configuration folder (`~/.config/indiedit/scripts`; Tools ▸ Open Scripts
+  Folder makes it, with an example) is a command in Tools ▸ Scripts and the
+  palette, written in any language. It is given the selection (or the
+  document) on its input, and what it prints goes where it says. Comments
+  near its top say so:
+
+  ```sh
+  #!/bin/sh
+  # indiedit-name: Sort Lines
+  # indiedit-input: selection     (selection, document, or none)
+  # indiedit-output: replace      (replace, document, insert, new, notice,
+  #                                panel, clipboard, or nothing)
+  # indiedit-shortcut: <Control><Alt>o
+  # indiedit-languages: python, sh
+  # indiedit-on: save             (run after the document is saved)
+  sort
+  ```
+
+  Scripts run in the document's folder, with `INDIEDIT_FILE`,
+  `INDIEDIT_FILE_NAME`, `INDIEDIT_FILE_DIR`, `INDIEDIT_LANGUAGE`,
+  `INDIEDIT_LINE`, `INDIEDIT_COLUMN`, `INDIEDIT_WORD`, `INDIEDIT_SELECTION`
+  and `INDIEDIT_PROJECT` in their environment, in the background, so the
+  editor stays responsive. A script that fails changes nothing; what it
+  said is shown in the Output tab. Scripts run on saving (linters, uploads,
+  notifications) report in the status bar or the Output tab rather than
+  change the document.
+- **Plugins**: a folder in `~/.config/indiedit/plugins` with a
+  `plugin.toml` naming its commands, so a set of them can be shared, or
+  cloned with Git, as one:
+
+  ```toml
+  name = "JSON"
+  [[command]]
+  name = "Format JSON"
+  run = "python3 -m json.tool --indent 2"
+  output = "replace"
+  languages = ["json"]
+  shortcut = "<Control><Alt>j"
+  ```
+
+  Programs named by a path are run from the plugin's folder. Scripts and
+  plugins are read again as soon as their folders change.
+
 ### Web Authoring
 
 - **Live Preview**: a side pane that renders Markdown and HTML as you type
@@ -532,6 +585,7 @@ flatpak-builder --user --install build-dir flatpak/com.indomitusgroup.indiedit.j
 | Ctrl+Shift+S | Save as |
 | Ctrl+W | Close tab |
 | Ctrl+Q | Quit |
+| Ctrl+Shift+P | Command palette |
 
 ### Editing
 | Shortcut | Action |
@@ -555,7 +609,7 @@ flatpak-builder --user --install build-dir flatpak/com.indomitusgroup.indiedit.j
 | Shift+Alt+I | Split the selection into lines (a cursor on each) |
 | Escape | Back to one cursor |
 | Ctrl+Alt+R | Record macro (again to stop) |
-| Ctrl+Shift+P | Play macro |
+| Ctrl+Alt+K | Play macro |
 | Tab / Shift+Tab | After a snippet's trigger: insert it; in a snippet: next / previous place |
 | Tab / Shift+Tab | Indent / unindent selected lines |
 | Ctrl+] | Indent lines |

@@ -88,7 +88,8 @@ impl IndiEditApp {
         self.set_accels_for_action("win.select-all-occurrences", &["<Shift><Alt>j"]);
         self.set_accels_for_action("win.split-selection-into-lines", &["<Shift><Alt>i"]);
         self.set_accels_for_action("win.record-macro", &["<Control><Alt>r"]);
-        self.set_accels_for_action("win.play-macro", &["<Control><Shift>p"]);
+        self.set_accels_for_action("win.play-macro", &["<Control><Alt>k"]);
+        self.set_accels_for_action("win.command-palette", &["<Control><Shift>p"]);
         self.set_accels_for_action("win.workspace-symbols", &["<Control>t"]);
         self.set_accels_for_action("win.go-to-definition", &["F12"]);
         self.set_accels_for_action("win.find-references", &["<Shift>F12"]);

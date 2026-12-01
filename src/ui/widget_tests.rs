@@ -121,6 +121,7 @@ fn widgets() {
     super::macro_tests::check_macro_window();
     super::remote_tests::check_remote_documents();
     super::debug_tests::check_debugging_in_window();
+    super::script_tests::check_scripts();
 }
 
 /// Snippets: a trigger and Tab, places to type, the selection kept, the

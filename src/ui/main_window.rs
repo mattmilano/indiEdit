@@ -41,6 +41,16 @@ impl MainWindow {
         window.setup_actions();
         // Once every action exists.
         window.record_commands_in_macros();
+        window.load_scripts();
+        window.watch_scripts();
+        let saved = window.downgrade();
+        if let Some(tabs) = window.imp().tab_view.borrow().as_ref() {
+            tabs.connect_saved(move |editor, path| {
+                if let Some(window) = saved.upgrade() {
+                    window.run_save_scripts(editor, path);
+                }
+            });
+        }
         window.wire_search_bar();
         window.setup_drag_and_drop();
         window.setup_function_keys();
@@ -1134,11 +1144,27 @@ impl MainWindow {
         menu.append_submenu(Some("Git"), &git_menu);
 
         // Help menu
+        // Tools menu: the command palette, filters, scripts and plugins.
+        let tools_menu = gio::Menu::new();
+        let tools_main = gio::Menu::new();
+        tools_main.append(Some("Command Palette..."), Some("win.command-palette"));
+        tools_main.append(Some("Apply Filter..."), Some("win.apply-filter"));
+        tools_menu.append_section(None, &tools_main);
+        let scripts_section = gio::Menu::new();
+        self.imp().scripts_menu.replace(Some(scripts_section.clone()));
+        tools_menu.append_section(Some("Scripts"), &scripts_section);
+        let tools_folders = gio::Menu::new();
+        tools_folders.append(Some("Open Scripts Folder"), Some("win.open-scripts-folder"));
+        tools_folders.append(Some("Open Plugins Folder"), Some("win.open-plugins-folder"));
+        tools_menu.append_section(None, &tools_folders);
+        menu.append_submenu(Some("Tools"), &tools_menu);
+
         let help_menu = gio::Menu::new();
         help_menu.append(Some("Keyboard Shortcuts"), Some("win.show-shortcuts"));
         help_menu.append(Some("About indiEdit"), Some("app.about"));
         menu.append_submenu(Some("Help"), &help_menu);
 
+        self.imp().menu_model.replace(Some(menu.clone()));
         gtk4::PopoverMenuBar::from_model(Some(&menu))
     }
 
@@ -1811,6 +1837,22 @@ impl MainWindow {
                 .build(),
         ];
         self.add_action_entries(spell_actions);
+
+        let tool_actions = [
+            gio::ActionEntry::builder("command-palette").activate(|win: &Self, _, _| win.show_command_palette()).build(),
+            gio::ActionEntry::builder("apply-filter").activate(|win: &Self, _, _| win.show_apply_filter()).build(),
+            gio::ActionEntry::builder("run-script")
+                .parameter_type(Some(glib::VariantTy::STRING))
+                .activate(|win: &Self, _, value| {
+                    if let Some(id) = value.and_then(|v| v.get::<String>()) {
+                        win.run_script(&id);
+                    }
+                })
+                .build(),
+            gio::ActionEntry::builder("open-scripts-folder").activate(|win: &Self, _, _| win.open_scripts_folder(false)).build(),
+            gio::ActionEntry::builder("open-plugins-folder").activate(|win: &Self, _, _| win.open_scripts_folder(true)).build(),
+        ];
+        self.add_action_entries(tool_actions);
 
         let debug_actions = [
             gio::ActionEntry::builder("debug-start").activate(|win: &Self, _, _| win.debug_start()).build(),
@@ -3155,6 +3197,477 @@ impl MainWindow {
         dialog.present();
     }
 
+    // ------------------------------------------------ scripts and plugins --
+
+    /// Read the scripts and plugins again: their menu, and their shortcuts.
+    pub(crate) fn load_scripts(&self) {
+        let (commands, problems) = crate::scripts::all();
+        let Some(app) = self.application() else { return };
+        // Take back the shortcuts given before.
+        for detailed in self.imp().command_accels.borrow_mut().drain(..) {
+            app.set_accels_for_action(&detailed, &[]);
+        }
+        let mut given = Vec::new();
+        let mut clashes = Vec::new();
+        for command in &commands {
+            let Some(shortcut) = &command.shortcut else { continue };
+            let detailed = gio::Action::print_detailed_name("win.run-script", Some(&command.id().to_variant())).to_string();
+            let taken = gtk4::accelerator_parse(shortcut).is_none() || !app.actions_for_accel(shortcut).is_empty();
+            if taken {
+                clashes.push(format!("{} ({})", command.name, shortcut));
+                continue;
+            }
+            app.set_accels_for_action(&detailed, &[shortcut.as_str()]);
+            given.push(detailed);
+        }
+        self.imp().command_accels.replace(given);
+        if let Some(menu) = self.imp().scripts_menu.borrow().clone() {
+            menu.remove_all();
+            let mut plugins: Vec<(String, gio::Menu)> = Vec::new();
+            for command in &commands {
+                let item = gio::MenuItem::new(Some(&command.name), None);
+                item.set_action_and_target_value(Some("win.run-script"), Some(&command.id().to_variant()));
+                match &command.plugin {
+                    None => menu.append_item(&item),
+                    Some(plugin) => {
+                        if !plugins.iter().any(|(name, _)| name == plugin) {
+                            let submenu = gio::Menu::new();
+                            menu.append_submenu(Some(plugin), &submenu);
+                            plugins.push((plugin.clone(), submenu));
+                        }
+                        if let Some((_, submenu)) = plugins.iter().find(|(name, _)| name == plugin) {
+                            submenu.append_item(&item);
+                        }
+                    }
+                }
+            }
+            if menu.n_items() == 0 {
+                // An action that does not exist: shown greyed out.
+                menu.append(Some("No Scripts Yet (Open Scripts Folder adds one)"), Some("win.no-scripts"));
+            }
+        }
+        self.imp().commands.replace(commands);
+        if !problems.is_empty() {
+            let list: Vec<String> = problems.iter().map(|(plugin, why)| format!("{}: {}", plugin, why)).collect();
+            self.notice(&format!("Plugins not loaded: {}", list.join("; ")));
+        } else if !clashes.is_empty() {
+            self.notice(&format!("Shortcuts taken already, so not given: {}", clashes.join(", ")));
+        }
+    }
+
+    /// Read the scripts and plugins again whenever their folders change.
+    fn watch_scripts(&self) {
+        let mut monitors = Vec::new();
+        for folder in [crate::scripts::scripts_folder(), crate::scripts::plugins_folder()] {
+            let Ok(monitor) = gio::File::for_path(&folder).monitor_directory(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE) else { continue };
+            let window = self.downgrade();
+            let pending: std::rc::Rc<RefCell<Option<glib::SourceId>>> = Default::default();
+            monitor.connect_changed(move |_, _, _, _| {
+                // Once things settle (an editor saving writes more than once).
+                if let Some(id) = pending.borrow_mut().take() {
+                    id.remove();
+                }
+                let window = window.clone();
+                let done = pending.clone();
+                let id = glib::timeout_add_local_once(std::time::Duration::from_millis(300), move || {
+                    done.borrow_mut().take();
+                    if let Some(window) = window.upgrade() {
+                        window.load_scripts();
+                    }
+                });
+                pending.replace(Some(id));
+            });
+            monitors.push(monitor);
+        }
+        self.imp().scripts_monitors.replace(monitors);
+    }
+
+    /// Show the scripts (or plugins) folder in the sidebar, making it (and an
+    /// example script) the first time.
+    fn open_scripts_folder(&self, plugins: bool) {
+        let folder = if plugins { crate::scripts::plugins_folder() } else { crate::scripts::scripts_folder() };
+        if let Err(e) = std::fs::create_dir_all(&folder) {
+            self.show_message("Scripts", &format!("{} could not be made: {}", folder.display(), e));
+            return;
+        }
+        if !plugins {
+            let example = folder.join("sort-lines-example.sh");
+            let empty = std::fs::read_dir(&folder).map(|mut d| d.next().is_none()).unwrap_or(false);
+            if empty {
+                use std::os::unix::fs::PermissionsExt;
+                if std::fs::write(&example, crate::scripts::EXAMPLE).is_ok() {
+                    let _ = std::fs::set_permissions(&example, std::fs::Permissions::from_mode(0o755));
+                }
+            }
+            if example.is_file() {
+                self.open_file(&example);
+            }
+        }
+        self.set_sidebar_path(&folder);
+        self.watch_scripts();
+        self.load_scripts();
+    }
+
+    /// The details of the current document, for a script.
+    fn script_context(&self, editor: &EditorView) -> crate::scripts::run::Context {
+        let (line, column) = editor.cursor_position();
+        let buffer = editor.text_buffer();
+        let selection = buffer
+            .as_ref()
+            .and_then(|b| b.selection_bounds().map(|(a, z)| b.text(&a, &z, false).to_string()))
+            .unwrap_or_default();
+        let word = buffer
+            .as_ref()
+            .map(|b| {
+                let at = b.iter_at_mark(&b.get_insert());
+                let (mut start, mut end) = (at, at);
+                if !start.starts_word() {
+                    start.backward_word_start();
+                }
+                if !end.ends_word() {
+                    end.forward_word_end();
+                }
+                if start.offset() < end.offset() && at.offset() >= start.offset() && at.offset() <= end.offset() {
+                    b.text(&start, &end, false).to_string()
+                } else {
+                    String::new()
+                }
+            })
+            .unwrap_or_default();
+        crate::scripts::run::Context {
+            file: editor.file_path(),
+            language: editor.language_id(),
+            line,
+            column,
+            word,
+            selection,
+            project: self.project().map(|p| p.root()).or_else(|| self.imp().sidebar.borrow().as_ref().and_then(|s| s.current_directory())),
+        }
+    }
+
+    /// Run the script or plugin command `id` on the current document.
+    pub(crate) fn run_script(&self, id: &str) {
+        let Some(command) = self.imp().commands.borrow().iter().find(|c| c.id() == id).cloned() else {
+            self.notice(&format!("There is no script \u{201c}{}\u{201d} now", id));
+            return;
+        };
+        let Some(editor) = self.current_editor() else { return };
+        if !command.applies_to(editor.language_id().as_deref()) {
+            self.notice(&format!("{} is for {} documents", command.name, command.languages.join(", ")));
+            return;
+        }
+        let name = command.name.clone();
+        let input = command.input;
+        let output = command.output;
+        self.run_on_document(&editor, &name, input, output, false, move |context, text| {
+            let command = command.clone();
+            Box::pin(async move { crate::scripts::run::run(&command, &context, text).await })
+        });
+    }
+
+    /// After `editor` is saved as `path`: the scripts that run on saving.
+    fn run_save_scripts(&self, editor: &EditorView, path: &Path) {
+        // Not for the scripts themselves, nor for copies of remote files
+        // being sent.
+        if path.starts_with(crate::scripts::scripts_folder()) || path.starts_with(crate::scripts::plugins_folder()) {
+            return;
+        }
+        let commands: Vec<crate::scripts::Command> = self
+            .imp()
+            .commands
+            .borrow()
+            .iter()
+            .filter(|c| c.on_save && c.applies_to(editor.language_id().as_deref()))
+            .cloned()
+            .collect();
+        for command in commands {
+            // On saving, a script does not change the document (that would
+            // need saving again): what it prints goes to the status bar or
+            // the Output tab.
+            let output = match command.output {
+                crate::scripts::Output::Panel | crate::scripts::Output::Clipboard | crate::scripts::Output::Nothing => command.output,
+                _ => crate::scripts::Output::Notice,
+            };
+            let name = command.name.clone();
+            let input = if command.input == crate::scripts::Input::None { command.input } else { crate::scripts::Input::Document };
+            self.run_on_document(editor, &name, input, output, true, move |context, text| {
+                let command = command.clone();
+                Box::pin(async move { crate::scripts::run::run(&command, &context, text).await })
+            });
+        }
+    }
+
+    /// Run something on `editor`'s text (`input` of it) and put what it
+    /// prints where `output` says. Quietly (in the status bar and the
+    /// Output tab, not in a dialog) if `quiet`.
+    fn run_on_document(
+        &self,
+        editor: &EditorView,
+        name: &str,
+        input: crate::scripts::Input,
+        output: crate::scripts::Output,
+        quiet: bool,
+        runner: impl FnOnce(
+                crate::scripts::run::Context,
+                Option<String>,
+            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<crate::scripts::run::Finished, String>>>>
+            + 'static,
+    ) {
+        use crate::scripts::{Input, Output};
+        let Some(buffer) = editor.text_buffer() else { return };
+        let context = self.script_context(editor);
+        // The text it works on, held by marks so typing meanwhile does no harm.
+        let (start, end) = match (input, buffer.selection_bounds()) {
+            (Input::Selection, Some((a, z))) => (a, z),
+            (Input::None, _) => {
+                let at = buffer.iter_at_mark(&buffer.get_insert());
+                (at, at)
+            }
+            _ => buffer.bounds(),
+        };
+        let text = (input != Input::None).then(|| buffer.text(&start, &end, false).to_string());
+        let whole = start.is_start() && end.is_end();
+        let start_mark = buffer.create_mark(None, &start, true);
+        let end_mark = buffer.create_mark(None, &end, false);
+        let window = self.downgrade();
+        let target = editor.downgrade();
+        let name = name.to_string();
+        self.notice(&format!("Running {}\u{2026}", name));
+        let ended_with_newline = text.as_deref().is_some_and(|t| t.ends_with('\n'));
+        glib::MainContext::default().spawn_local(async move {
+            let result = runner(context, text).await;
+            let (Some(window), Some(editor)) = (window.upgrade(), target.upgrade()) else { return };
+            let finish = |buffer: &gtk4::TextBuffer| {
+                buffer.delete_mark(&start_mark);
+                buffer.delete_mark(&end_mark);
+            };
+            let done = match result {
+                Ok(done) => done,
+                Err(e) => {
+                    finish(&buffer);
+                    let message = format!("{} could not be run: {}", name, e);
+                    if quiet { window.notice(&message) } else { window.show_message("Script", &message) }
+                    return;
+                }
+            };
+            if !done.succeeded() {
+                finish(&buffer);
+                let said = if done.errors.trim().is_empty() { done.output.clone() } else { done.errors.clone() };
+                let code = done.code.map(|c| format!("exit code {}", c)).unwrap_or_else(|| "stopped".into());
+                window.show_script_output(&name, &format!("{}\n{}", said.trim_end(), ""));
+                let first = said.lines().find(|l| !l.trim().is_empty()).unwrap_or("").to_string();
+                let message = format!("{} failed ({}){}", name, code, if first.is_empty() { String::new() } else { format!(": {}", first) });
+                if quiet { window.notice(&message) } else { window.show_message("Script", &message) }
+                return;
+            }
+            let mut printed = done.output;
+            // A filter's added final line break, where its input had none.
+            if !ended_with_newline && printed.ends_with('\n') && matches!(output, Output::Replace | Output::Insert) {
+                printed.pop();
+            }
+            match output {
+                Output::Replace | Output::Document | Output::Insert => {
+                    let (mut from, mut to) = match output {
+                        Output::Document => buffer.bounds(),
+                        Output::Insert => {
+                            let at = buffer.iter_at_mark(&buffer.get_insert());
+                            (at, at)
+                        }
+                        _ => (buffer.iter_at_mark(&start_mark), buffer.iter_at_mark(&end_mark)),
+                    };
+                    let line = editor.cursor_position().0;
+                    buffer.begin_user_action();
+                    buffer.delete(&mut from, &mut to);
+                    buffer.insert(&mut from, &printed);
+                    buffer.end_user_action();
+                    if output == Output::Document || (output == Output::Replace && whole) {
+                        // Where the cursor was, as near as can be.
+                        editor.goto_line(line);
+                    }
+                    window.notice(&format!("{} done", name));
+                }
+                Output::New => {
+                    window.new_file();
+                    if let Some(fresh) = window.current_editor() {
+                        fresh.set_text(&printed);
+                        if let Some(language) = editor.language_id() {
+                            fresh.set_language(&language);
+                        }
+                    }
+                }
+                Output::Notice => {
+                    let first = printed.lines().find(|l| !l.trim().is_empty()).unwrap_or("").to_string();
+                    window.notice(&if first.is_empty() { format!("{} done", name) } else { first });
+                }
+                Output::Panel => {
+                    window.show_script_output(&name, &printed);
+                }
+                Output::Clipboard => {
+                    window.clipboard().set_text(&printed);
+                    window.notice(&format!("{}: copied", name));
+                }
+                Output::Nothing => window.notice(&format!("{} done", name)),
+            }
+            finish(&buffer);
+        });
+    }
+
+    /// Show what a script printed, in the Output tab.
+    fn show_script_output(&self, name: &str, text: &str) {
+        let existing = self.imp().script_output.borrow().clone();
+        let (scrolled, view) = existing.unwrap_or_else(|| {
+            let view = gtk4::TextView::new();
+            view.set_editable(false);
+            view.set_monospace(true);
+            view.set_left_margin(6);
+            view.set_wrap_mode(gtk4::WrapMode::WordChar);
+            let scrolled = gtk4::ScrolledWindow::new();
+            scrolled.set_child(Some(&view));
+            scrolled.set_vexpand(true);
+            self.imp().script_output.replace(Some((scrolled.clone(), view.clone())));
+            (scrolled, view)
+        });
+        view.buffer().set_text(&format!("{}\n\n{}", name, text));
+        if let Some(terminal) = self.imp().terminal.borrow().as_ref() {
+            terminal.show_page(&scrolled, "Output");
+        }
+    }
+
+    /// The text in the Output tab, for tests.
+    #[cfg(test)]
+    pub(crate) fn script_output_text(&self) -> Option<String> {
+        let (_, view) = self.imp().script_output.borrow().clone()?;
+        let buffer = view.buffer();
+        Some(buffer.text(&buffer.start_iter(), &buffer.end_iter(), false).to_string())
+    }
+
+    /// Apply Filter: run a shell command on the selection (or the
+    /// document), and put what it prints in its place.
+    fn show_apply_filter(&self) {
+        let dialog = gtk4::Window::builder()
+            .title("Apply Filter")
+            .modal(true)
+            .transient_for(self)
+            .default_width(520)
+            .resizable(false)
+            .build();
+        let content = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
+        content.set_margin_all(16);
+        let entry = gtk4::Entry::new();
+        entry.set_placeholder_text(Some("sort -u, column -t, jq ., fmt -w 72, tr a-z A-Z\u{2026}"));
+        entry.set_activates_default(true);
+        content.append(&entry);
+        let hint = gtk4::Label::new(Some(
+            "A shell command, given the selection (or the whole document) on its input; what it prints takes its place.",
+        ));
+        hint.set_wrap(true);
+        hint.set_width_chars(56);
+        hint.set_max_width_chars(56);
+        hint.set_xalign(0.0);
+        hint.add_css_class("dim-label");
+        content.append(&hint);
+        let recent = recent_filters();
+        if !recent.is_empty() {
+            let list = gtk4::ListBox::new();
+            list.add_css_class("boxed-list");
+            for command in &recent {
+                let label = gtk4::Label::new(Some(command));
+                label.set_xalign(0.0);
+                label.set_margin_start(8);
+                label.set_margin_top(4);
+                label.set_margin_bottom(4);
+                label.add_css_class("monospace");
+                label.set_ellipsize(pango::EllipsizeMode::End);
+                list.append(&label);
+            }
+            let e = entry.clone();
+            list.connect_row_selected(move |_, row| {
+                if let Some(command) = row.and_then(|r| recent.get(r.index() as usize)) {
+                    e.set_text(command);
+                    e.set_position(-1);
+                }
+            });
+            content.append(&list);
+        }
+        let buttons = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        buttons.set_halign(gtk4::Align::End);
+        let cancel = gtk4::Button::with_label("Cancel");
+        let apply = gtk4::Button::with_label("Apply");
+        apply.add_css_class("suggested-action");
+        buttons.append(&cancel);
+        buttons.append(&apply);
+        content.append(&buttons);
+        dialog.set_child(Some(&content));
+        dialog.set_default_widget(Some(&apply));
+        let d = dialog.downgrade();
+        cancel.connect_clicked(move |_| {
+            if let Some(d) = d.upgrade() {
+                d.close();
+            }
+        });
+        let window = self.downgrade();
+        let d = dialog.downgrade();
+        apply.connect_clicked(move |_| {
+            let line = entry.text().trim().to_string();
+            if line.is_empty() {
+                return;
+            }
+            if let Some(d) = d.upgrade() {
+                d.close();
+            }
+            if let Some(window) = window.upgrade() {
+                window.apply_filter(&line);
+            }
+        });
+        dialog.present();
+    }
+
+    /// Run the shell command `line` on the selection (or the document) and
+    /// put what it prints in its place.
+    pub(crate) fn apply_filter(&self, line: &str) {
+        let Some(editor) = self.current_editor() else { return };
+        remember_filter(line);
+        let command = line.to_string();
+        self.run_on_document(
+            &editor,
+            line,
+            crate::scripts::Input::Selection,
+            crate::scripts::Output::Replace,
+            false,
+            move |context, text| Box::pin(async move { crate::scripts::run::run_shell(&command, &context, text).await }),
+        );
+    }
+
+    /// The command palette: every command of the menus (and the scripts),
+    /// found by typing a few letters of its name.
+    fn show_command_palette(&self) {
+        let mut entries: Vec<PaletteEntry> = Vec::new();
+        if let Some(menu) = self.imp().menu_model.borrow().clone() {
+            collect_menu(menu.upcast_ref(), "", &mut entries);
+        }
+        let app = self.application();
+        // Only what can be done now.
+        entries.retain(|e| {
+            let (group, name) = e.action.split_once('.').unwrap_or(("", &e.action));
+            match group {
+                "win" => self.lookup_action(name).is_some_and(|a| a.is_enabled()),
+                "app" => app.as_ref().and_then(|a| a.lookup_action(name)).is_some_and(|a| a.is_enabled()),
+                _ => false,
+            }
+        });
+        for entry in &mut entries {
+            let detailed = gio::Action::print_detailed_name(&entry.action, entry.target.as_ref()).to_string();
+            entry.shortcut = app
+                .as_ref()
+                .and_then(|a| a.accels_for_action(&detailed).first().cloned())
+                .and_then(|accel| gtk4::accelerator_parse(&accel))
+                .map(|(key, mods)| gtk4::accelerator_get_label(key, mods).to_string())
+                .unwrap_or_default();
+        }
+        let palette = CommandPalette::new(self, entries);
+        palette.present();
+    }
+
     // -------------------------------------------------------- debugging --
 
     fn debug_panel(&self) -> std::rc::Rc<crate::ui::debug_panel::DebugPanel> {
@@ -4053,7 +4566,7 @@ impl MainWindow {
                 self.notice("Nothing was recorded");
             } else {
                 self.notice(&format!(
-                    "Recorded a macro of {} {}: Play Macro (Ctrl+Shift+P) plays it",
+                    "Recorded a macro of {} {}: Play Macro (Ctrl+Alt+K) plays it",
                     steps.len(),
                     if steps.len() == 1 { "step" } else { "steps" }
                 ));
@@ -5424,6 +5937,15 @@ mod imp {
         pub project: RefCell<Option<crate::config::Project>>,
         pub recent_projects_menu: RefCell<Option<gio::Menu>>,
         pub saved_macros_menu: RefCell<Option<gio::Menu>>,
+        /// The menu bar's menus (for the command palette).
+        pub menu_model: RefCell<Option<gio::Menu>>,
+        pub scripts_menu: RefCell<Option<gio::Menu>>,
+        /// The scripts and plugin commands, as last read.
+        pub commands: RefCell<Vec<crate::scripts::Command>>,
+        /// The shortcuts given to them (to take back when they change).
+        pub command_accels: RefCell<Vec<String>>,
+        pub scripts_monitors: RefCell<Vec<gio::FileMonitor>>,
+        pub script_output: RefCell<Option<(gtk4::ScrolledWindow, gtk4::TextView)>>,
         pub debug_panel: RefCell<Option<std::rc::Rc<crate::ui::debug_panel::DebugPanel>>>,
         pub debug_session: RefCell<Option<std::rc::Rc<crate::debug::session::Session>>>,
         /// Breakpoints in files that are not open (open ones keep theirs as
@@ -5447,3 +5969,164 @@ mod imp {
     impl WindowImpl for MainWindow {}
     impl ApplicationWindowImpl for MainWindow {}
 }
+
+// ------------------------------------------------------ command palette --
+
+/// A command the palette offers: where it is in the menus, and its action.
+#[derive(Clone, Debug)]
+pub(crate) struct PaletteEntry {
+    pub label: String,
+    pub action: String,
+    pub target: Option<glib::Variant>,
+    pub shortcut: String,
+}
+
+/// Every item of `menu`, with the menus it is in (`Edit ▸ Toggle Comment`).
+fn collect_menu(menu: &gio::MenuModel, path: &str, out: &mut Vec<PaletteEntry>) {
+    for index in 0..menu.n_items() {
+        let label = menu.item_attribute_value(index, "label", None).and_then(|v| v.get::<String>());
+        let here = match &label {
+            Some(label) => {
+                // "Sort Lines..." (asking first) apart from "Sort Lines".
+                let label = label.replace("...", "\u{2026}");
+                if path.is_empty() { label.to_string() } else { format!("{} \u{25b8} {}", path, label) }
+            }
+            None => path.to_string(),
+        };
+        if let Some(action) = menu.item_attribute_value(index, "action", None).and_then(|v| v.get::<String>()) {
+            let target = menu.item_attribute_value(index, "target", None);
+            out.push(PaletteEntry { label: here.clone(), action, target, shortcut: String::new() });
+        }
+        for link in ["submenu", "section"] {
+            if let Some(inner) = menu.item_link(index, link) {
+                collect_menu(&inner, &here, out);
+            }
+        }
+    }
+}
+
+struct CommandPalette {
+    picker: std::rc::Rc<crate::ui::picker::Picker>,
+    window: glib::WeakRef<MainWindow>,
+    entries: Vec<PaletteEntry>,
+    shown: RefCell<Vec<usize>>,
+}
+
+impl CommandPalette {
+    fn new(window: &MainWindow, entries: Vec<PaletteEntry>) -> std::rc::Rc<Self> {
+        let picker = crate::ui::picker::Picker::new(window, "Command Palette", "Command");
+        let palette = std::rc::Rc::new(CommandPalette {
+            picker: picker.clone(),
+            window: window.downgrade(),
+            entries,
+            shown: RefCell::new(Vec::new()),
+        });
+        let weak = std::rc::Rc::downgrade(&palette);
+        picker.connect_query(move |text| {
+            if let Some(palette) = weak.upgrade() {
+                palette.filter(text);
+            }
+        });
+        let weak = std::rc::Rc::downgrade(&palette);
+        picker.connect_choose(move |index| {
+            if let Some(palette) = weak.upgrade() {
+                palette.choose(index);
+            }
+        });
+        picker.keep_alive(palette.clone());
+        palette.filter("");
+        palette
+    }
+
+    fn present(&self) {
+        self.picker.present();
+    }
+
+    fn filter(&self, query: &str) {
+        let shown: Vec<usize> = if query.trim().is_empty() {
+            (0..self.entries.len()).collect()
+        } else {
+            let labels: Vec<String> = self.entries.iter().map(|e| e.label.clone()).collect();
+            crate::ui::go_to_file::rank(query, &labels, 200)
+        };
+        let rows = shown
+            .iter()
+            .map(|i| {
+                let entry = &self.entries[*i];
+                let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+                row.set_margin_start(6);
+                row.set_margin_end(6);
+                row.set_margin_top(4);
+                row.set_margin_bottom(4);
+                let (menus, name) = entry.label.rsplit_once(" \u{25b8} ").unwrap_or(("", &entry.label));
+                let title = gtk4::Label::new(None);
+                title.set_markup(&format!("<b>{}</b>", glib::markup_escape_text(name)));
+                title.set_xalign(0.0);
+                row.append(&title);
+                let place = gtk4::Label::new(Some(menus));
+                place.add_css_class("dim-label");
+                place.set_xalign(0.0);
+                place.set_hexpand(true);
+                place.set_ellipsize(pango::EllipsizeMode::End);
+                row.append(&place);
+                let keys = gtk4::Label::new(Some(&entry.shortcut));
+                keys.add_css_class("dim-label");
+                row.append(&keys);
+                row.upcast()
+            })
+            .collect();
+        self.picker.set_status(&format!("{} commands", shown.len()));
+        self.shown.replace(shown);
+        self.picker.set_rows(rows, Some(0));
+    }
+
+    fn choose(&self, index: usize) {
+        let Some(entry) = self.shown.borrow().get(index).map(|i| self.entries[*i].clone()) else { return };
+        self.picker.close();
+        let Some(window) = self.window.upgrade() else { return };
+        let (group, name) = entry.action.split_once('.').unwrap_or(("", &entry.action));
+        match group {
+            "win" => gio::prelude::ActionGroupExt::activate_action(&window, name, entry.target.as_ref()),
+            "app" => {
+                if let Some(app) = window.application() {
+                    gio::prelude::ActionGroupExt::activate_action(&app, name, entry.target.as_ref());
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The palette's entries for `window`, for tests.
+#[cfg(test)]
+pub(crate) fn palette_entries(window: &MainWindow) -> Vec<PaletteEntry> {
+    let mut entries = Vec::new();
+    if let Some(menu) = window.imp().menu_model.borrow().clone() {
+        collect_menu(menu.upcast_ref(), "", &mut entries);
+    }
+    entries
+}
+
+fn filters_file() -> PathBuf {
+    Settings::config_dir().join("recent_filters.json")
+}
+
+/// The filter commands used lately, newest first.
+fn recent_filters() -> Vec<String> {
+    std::fs::read_to_string(filters_file()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+fn remember_filter(line: &str) {
+    let mut recent = recent_filters();
+    recent.retain(|l| l != line);
+    recent.insert(0, line.to_string());
+    recent.truncate(10);
+    let file = filters_file();
+    if let Some(parent) = file.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(text) = serde_json::to_string_pretty(&recent) {
+        let _ = std::fs::write(file, text);
+    }
+}
+

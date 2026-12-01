@@ -11,6 +11,12 @@
             <property name="title" translatable="yes">File</property>
             <child>
               <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">Command palette</property>
+                <property name="accelerator">&lt;Control&gt;&lt;Shift&gt;p</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">New file</property>
                 <property name="accelerator">&lt;Control&gt;n</property>
               </object>
@@ -173,7 +179,7 @@
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Play macro</property>
-                <property name="accelerator">&lt;Control&gt;&lt;Shift&gt;p</property>
+                <property name="accelerator">&lt;Control&gt;&lt;Alt&gt;k</property>
               </object>
             </child>
             <child>

@@ -31,6 +31,8 @@ mod remote_tests;
 mod cursor_tests;
 #[cfg(test)]
 mod debug_tests;
+#[cfg(test)]
+mod script_tests;
 
 pub use main_window::MainWindow;
 pub use sidebar::Sidebar;

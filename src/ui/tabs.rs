@@ -235,7 +235,15 @@ impl TabView {
         }
         // A copy of a remote document goes back to its server.
         crate::editor::remote::saved(editor, path);
+        if let Some(callback) = self.imp().saved.borrow().as_ref() {
+            callback(editor, path);
+        }
         Ok(())
+    }
+
+    /// Be told when a document has been saved.
+    pub fn connect_saved<F: Fn(&EditorView, &Path) + 'static>(&self, callback: F) {
+        self.imp().saved.replace(Some(Box::new(callback)));
     }
 
     /// Show `tooltip` on `editor`'s tab (where a remote document is from).
@@ -892,6 +900,7 @@ mod imp {
         pub untitled_counter: RefCell<u32>,
         pub default_folder: RefCell<Option<Box<dyn Fn() -> Option<PathBuf>>>>,
         pub current_changed: RefCell<Option<Box<dyn Fn(&EditorView)>>>,
+        pub saved: RefCell<Option<Box<dyn Fn(&EditorView, &Path)>>>,
     }
 
     impl Default for TabView {
@@ -907,6 +916,7 @@ mod imp {
                 untitled_counter: RefCell::new(0),
                 default_folder: RefCell::new(None),
                 current_changed: RefCell::new(None),
+                saved: RefCell::new(None),
             }
         }
     }
