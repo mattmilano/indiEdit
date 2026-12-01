@@ -145,6 +145,7 @@ impl EditorView {
 
         self.append(&self.build_banner());
         self.append(&editor_box);
+        self.append(&self.build_vim_bar());
 
         self.imp().source_view.replace(Some(source_view.clone()));
         self.imp().scrolled_window.replace(Some(scrolled));
@@ -165,6 +166,106 @@ impl EditorView {
 
         self.imp().style_prefs.set(StylePrefs::from(settings));
         self.apply_style();
+        self.set_vim_mode(settings.vim_mode);
+    }
+
+    /// The line under the text that shows Vim's mode (such as
+    /// "-- INSERT --"), the command being typed after ":", and pending keys.
+    fn build_vim_bar(&self) -> gtk4::Box {
+        let status = gtk4::Label::new(None);
+        status.set_xalign(0.0);
+        status.set_hexpand(true);
+        let pending = gtk4::Label::new(None);
+        pending.set_xalign(1.0);
+
+        let bar = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
+        bar.add_css_class("monospace");
+        bar.set_margin_start(8);
+        bar.set_margin_end(8);
+        bar.set_margin_top(2);
+        bar.set_margin_bottom(2);
+        bar.append(&status);
+        bar.append(&pending);
+        bar.set_visible(false);
+        self.imp().vim_bar.replace(Some((bar.clone(), status, pending)));
+        bar
+    }
+
+    /// Edit with Vim key bindings, using GtkSourceView's Vim emulation.
+    pub fn set_vim_mode(&self, enabled: bool) {
+        if self.imp().vim.borrow().is_some() == enabled {
+            return;
+        }
+        let Some(view) = self.imp().source_view.borrow().clone() else { return };
+        let Some((bar, status, pending)) = self.imp().vim_bar.borrow().clone() else { return };
+
+        if !enabled {
+            if let Some(vim) = self.imp().vim.take() {
+                view.remove_controller(&vim.keys);
+                vim.im.set_client_widget(None::<&gtk4::Widget>);
+                for binding in vim.bindings {
+                    binding.unbind();
+                }
+            }
+            bar.set_visible(false);
+            // Normal mode shows a block cursor by turning on overwrite.
+            view.set_overwrite(false);
+            return;
+        }
+
+        let im = sourceview5::VimIMContext::new();
+        let keys = gtk4::EventControllerKey::new();
+        keys.set_im_context(Some(&im));
+        // Ahead of the view's own key handling, as GtkSourceView requires.
+        keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        view.add_controller(keys.clone());
+        im.set_client_widget(Some(&view));
+
+        let bindings = vec![
+            im.bind_property("command-bar-text", &status, "label").sync_create().build(),
+            im.bind_property("command-text", &pending, "label").sync_create().build(),
+        ];
+        let editor = self.downgrade();
+        im.connect_execute_command(move |_, command| {
+            let Some(editor) = editor.upgrade() else { return false };
+            let Some(command) = crate::editor::vim::parse(command) else { return false };
+            let handler = editor.imp().vim_handler.borrow();
+            match handler.as_ref() {
+                Some(handler) => handler(&editor, command),
+                None => false,
+            }
+        });
+        bar.set_visible(true);
+        self.imp().vim.replace(Some(imp::Vim { im, keys, bindings }));
+    }
+
+    /// Whether Vim key bindings are on.
+    pub fn vim_mode(&self) -> bool {
+        self.imp().vim.borrow().is_some()
+    }
+
+    /// Carry out the Vim commands that concern files and windows (`:w`,
+    /// `:q`, `:e`, ...). The handler returns whether it handled the command.
+    pub fn connect_vim_command<F: Fn(&EditorView, crate::editor::vim::VimCommand) -> bool + 'static>(
+        &self,
+        handler: F,
+    ) {
+        self.imp().vim_handler.replace(Some(Box::new(handler)));
+    }
+
+    /// Run a command as if typed at Vim's ":" prompt.
+    #[cfg(test)]
+    pub(crate) fn run_vim_command(&self, command: &str) -> bool {
+        let im = self.imp().vim.borrow().as_ref().map(|vim| vim.im.clone());
+        im.map(|im| im.emit_by_name::<bool>("execute-command", &[&command])).unwrap_or(false)
+    }
+
+    /// The text of the Vim bar: mode or command line, and pending keys.
+    #[cfg(test)]
+    pub(crate) fn vim_bar_text(&self) -> Option<(String, String)> {
+        let bar = self.imp().vim_bar.borrow();
+        let (bar, status, pending) = bar.as_ref()?;
+        bar.is_visible().then(|| (status.label().to_string(), pending.label().to_string()))
     }
 
     /// A print job for this document: syntax colours, long lines wrapped
@@ -1165,6 +1266,7 @@ impl EditorView {
         // settings.
         self.imp().style_prefs.set(StylePrefs::from(settings));
         self.apply_style();
+        self.set_vim_mode(settings.vim_mode);
 
         // Update font
         self.update_font(settings);
@@ -2051,6 +2153,15 @@ mod imp {
     use std::cell::Cell;
     use std::path::PathBuf;
 
+    /// GtkSourceView's Vim emulation attached to the view.
+    pub struct Vim {
+        pub im: sourceview5::VimIMContext,
+        pub keys: gtk4::EventControllerKey,
+        pub bindings: Vec<glib::Binding>,
+    }
+
+    pub type VimHandler = Box<dyn Fn(&super::EditorView, crate::editor::vim::VimCommand) -> bool>;
+
     /// The notice area above the text.
     pub struct Banner {
         pub revealer: gtk4::Revealer,
@@ -2097,6 +2208,11 @@ mod imp {
         pub project: Cell<ProjectStyle>,
         /// Indentation chosen in the Document menu.
         pub chosen_indent: Cell<Option<Indentation>>,
+        /// Vim emulation, while it is on.
+        pub vim: RefCell<Option<Vim>>,
+        /// The bar under the text, with its mode and pending-keys labels.
+        pub vim_bar: RefCell<Option<(gtk4::Box, gtk4::Label, gtk4::Label)>>,
+        pub vim_handler: RefCell<Option<VimHandler>>,
     }
 
     impl Default for EditorView {
@@ -2128,6 +2244,9 @@ mod imp {
                 detected_indent: Cell::new(None),
                 project: Cell::new(ProjectStyle::default()),
                 chosen_indent: Cell::new(None),
+                vim: RefCell::new(None),
+                vim_bar: RefCell::new(None),
+                vim_handler: RefCell::new(None),
             }
         }
     }

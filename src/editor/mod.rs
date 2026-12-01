@@ -7,6 +7,7 @@ pub mod indent;
 pub mod markup;
 pub mod symbols;
 pub mod transforms;
+pub mod vim;
 mod view;
 
 pub use view::EditorView;

@@ -478,6 +478,23 @@ impl TabView {
         }
     }
 
+    /// Close `editor`'s tab: at once if `discard`, otherwise asking first
+    /// about unsaved changes, as the tab's close button does.
+    pub fn close_editor(&self, editor: &EditorView, discard: bool) {
+        let page = editor.clone().upcast::<gtk4::Widget>();
+        if discard {
+            self.remove_tab(&page);
+        } else {
+            self.close_tab(&page);
+        }
+    }
+
+    /// Save `editor` to `path`, reporting a failure to the user. Returns
+    /// whether it was saved.
+    pub fn save_to(&self, editor: &EditorView, path: &Path) -> bool {
+        self.save_reporting_errors(editor, path)
+    }
+
     fn close_tab(&self, page: &gtk4::Widget) {
         let Some(editor) = page.downcast_ref::<EditorView>() else {
             self.remove_tab(page);

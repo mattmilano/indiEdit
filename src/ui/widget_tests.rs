@@ -94,6 +94,56 @@ fn widgets() {
     check_bookmarks();
     check_printing();
     check_indentation();
+    check_vim_mode();
+}
+
+/// Vi mode attaches GtkSourceView's Vim emulation with its command bar,
+/// passes file commands such as `:wq` to the application, and has Vim's Ctrl
+/// keys take priority over menu shortcuts only while it is on.
+fn check_vim_mode() {
+    use crate::editor::vim::VimCommand;
+    use gtk4::prelude::GtkApplicationExt;
+
+    let mut settings = Settings::default();
+    settings.vim_mode = true;
+    let editor = EditorView::new(&settings);
+    assert!(editor.vim_mode());
+    assert!(editor.vim_bar_text().is_some(), "the Vim bar should show");
+
+    let received: Rc<RefCell<Vec<VimCommand>>> = Rc::default();
+    let log = received.clone();
+    editor.connect_vim_command(move |_, command| {
+        log.borrow_mut().push(command);
+        true
+    });
+    assert!(editor.run_vim_command(":wq"));
+    assert!(editor.run_vim_command(":e! notes.txt"));
+    // Editing commands stay with the Vim emulation.
+    assert!(!editor.run_vim_command(":s/a/b/"));
+    assert_eq!(
+        *received.borrow(),
+        vec![VimCommand::WriteQuit, VimCommand::Edit { path: Some("notes.txt".into()), force: true }]
+    );
+
+    settings.vim_mode = false;
+    editor.update_settings(&settings);
+    assert!(!editor.vim_mode());
+    assert_eq!(editor.vim_bar_text(), None);
+    assert!(!editor.run_vim_command(":wq"));
+
+    // While vi mode is on, menu shortcuts on Vim's Ctrl keys are suspended.
+    let app = crate::app::IndiEditApp::new("com.indomitusgroup.indiedit.widgettest");
+    let accels = |action: &str| app.accels_for_action(action).iter().map(|a| a.to_string()).collect::<Vec<_>>();
+    assert_eq!(accels("win.duplicate-line"), vec!["<Control>d"]);
+    app.set_vim_keys(true);
+    for action in ["win.duplicate-line", "win.find", "win.paste", "win.open-file", "win.unindent"] {
+        assert!(accels(action).is_empty(), "{action} should give its key to Vim");
+    }
+    assert_eq!(accels("win.save-file"), vec!["<Control>s"], "other shortcuts stay");
+    assert_eq!(accels("win.zoom-in").len(), 2);
+    app.set_vim_keys(false);
+    assert_eq!(accels("win.duplicate-line"), vec!["<Control>d"]);
+    assert_eq!(accels("win.unindent"), vec!["<Control>bracketleft"]);
 }
 
 fn line_text(editor: &EditorView, line: i32) -> String {

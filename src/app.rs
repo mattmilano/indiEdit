@@ -4,6 +4,15 @@ use glib::subclass::prelude::ObjectSubclassIsExt;
 use gtk4::prelude::*;
 use gtk4::{gio, glib};
 
+/// The Ctrl keys GtkSourceView's Vim emulation uses: increment and decrement
+/// (A, X), scrolling (D, U, E, Y, F, B), block selection (V), window
+/// commands (W), redo (R), the jump list (O, I), and Ctrl+[ for Escape.
+pub const VIM_KEYS: &[&str] = &[
+    "<Control>a", "<Control>x", "<Control>d", "<Control>u", "<Control>e", "<Control>y",
+    "<Control>f", "<Control>b", "<Control>v", "<Control>w", "<Control>r", "<Control>o",
+    "<Control>i", "<Control>bracketleft",
+];
+
 glib::wrapper! {
     pub struct IndiEditApp(ObjectSubclass<imp::IndiEditApp>)
         @extends gtk4::Application, gio::Application,
@@ -127,6 +136,31 @@ impl IndiEditApp {
         self.set_accels_for_action("win.markup-italic", &["<Control>i"]);
         self.set_accels_for_action("win.markup-close-tag", &["<Control><Shift>period"]);
         self.set_accels_for_action("win.markup-entities", &["<Control><Shift>e"]);
+    }
+
+    /// Give Vim's Ctrl keys priority while vi mode is on. Application
+    /// shortcuts are handled before the text view sees a key, so without this
+    /// Ctrl+D would duplicate a line instead of scrolling, Ctrl+V paste
+    /// instead of starting a block selection, and so on. The commands stay
+    /// in the menus; turning vi mode off restores their shortcuts.
+    pub fn set_vim_keys(&self, vim: bool) {
+        // Restoring is simply registering everything again.
+        self.setup_accels();
+        if !vim {
+            return;
+        }
+        let taken: Vec<_> = VIM_KEYS.iter().filter_map(|k| gtk4::accelerator_parse(*k)).collect();
+        for action in self.list_action_descriptions() {
+            let accels = self.accels_for_action(&action);
+            let kept: Vec<&str> = accels
+                .iter()
+                .map(|a| a.as_str())
+                .filter(|a| gtk4::accelerator_parse(*a).map_or(true, |k| !taken.contains(&k)))
+                .collect();
+            if kept.len() != accels.len() {
+                self.set_accels_for_action(&action, &kept);
+            }
+        }
     }
 
     fn create_window(&self) -> MainWindow {
@@ -295,7 +329,9 @@ mod imp {
 
         fn startup(&self) {
             self.parent_startup();
-            *self.settings.borrow_mut() = Settings::load();
+            let settings = Settings::load();
+            self.obj().set_vim_keys(settings.vim_mode);
+            *self.settings.borrow_mut() = settings;
         }
     }
 

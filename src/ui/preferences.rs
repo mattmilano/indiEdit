@@ -352,6 +352,13 @@ impl PreferencesDialog {
             s.word_completion,
             |s, on| s.word_completion = on,
         );
+        Self::add_check(
+            &content,
+            settings,
+            "Vim key bindings (vi mode)",
+            s.vim_mode,
+            |s, on| s.vim_mode = on,
+        );
 
         frame.set_child(Some(&content));
         page.append(&frame);

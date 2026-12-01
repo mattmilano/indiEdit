@@ -1,7 +1,9 @@
 use crate::app::IndiEditApp;
 use crate::config::{RecentFiles, Session, Settings};
 use crate::editor::codec::{self, LineEnding};
+use crate::editor::vim::VimCommand;
 use crate::editor::EditorView;
+use crate::ui::tabs::CloseChoice;
 use crate::ui::{PreferencesDialog, SearchBar, SearchDialog, Sidebar, StatusBar, TabView, TerminalPanel};
 use crate::utils::WidgetMarginExt;
 use glib::subclass::prelude::ObjectSubclassIsExt;
@@ -161,6 +163,11 @@ impl MainWindow {
         });
 
         let window = self.downgrade();
+        editor.connect_vim_command(move |editor, command| {
+            window.upgrade().map(|w| w.run_vim_command(editor, command)).unwrap_or(false)
+        });
+
+        let window = self.downgrade();
         let followed = editor.downgrade();
         editor.connect_format_changed(move || {
             let (Some(window), Some(editor)) = (window.upgrade(), followed.upgrade()) else { return };
@@ -170,6 +177,89 @@ impl MainWindow {
         });
 
         self.show_document_state(editor);
+    }
+
+    /// Carry out a Vim command that concerns files or windows, typed in
+    /// `editor`. Returns false for commands it does not handle.
+    fn run_vim_command(&self, editor: &EditorView, command: VimCommand) -> bool {
+        let Some(tab_view) = self.imp().tab_view.borrow().clone() else { return false };
+        match command {
+            VimCommand::Write { path: None, .. } => tab_view.save_interactive(editor, |_| {}),
+            VimCommand::Write { path: Some(name), force } => {
+                let path = self.resolve_vim_path(&name);
+                let elsewhere = tab_view.path_of(editor).as_deref() != Some(path.as_path());
+                if elsewhere && path.exists() && !force {
+                    self.show_message(
+                        "File Already Exists",
+                        &format!("{} already exists. Use :w! to overwrite it.", path.display()),
+                    );
+                } else {
+                    tab_view.save_to(editor, &path);
+                }
+            }
+            VimCommand::Edit { path: None, force: true } => {
+                if let Err(e) = editor.reload() {
+                    self.show_message("Could Not Reopen", &e.to_string());
+                }
+            }
+            VimCommand::Edit { path: None, force: false } => self.reload_current(None),
+            VimCommand::Edit { path: Some(name), .. } => self.open_file(&self.resolve_vim_path(&name)),
+            VimCommand::Quit { force } => tab_view.close_editor(editor, force),
+            VimCommand::WriteQuit => {
+                let tabs = tab_view.clone();
+                let target = editor.clone();
+                tab_view.save_interactive(editor, move |saved| {
+                    if saved {
+                        tabs.close_editor(&target, true);
+                    }
+                });
+            }
+            VimCommand::WriteAll => {
+                tab_view.resolve_close(tab_view.unsaved_editors(), CloseChoice::Save, |_| {})
+            }
+            VimCommand::QuitAll { force } => {
+                if force {
+                    self.imp().close_confirmed.set(true);
+                }
+                self.close();
+            }
+            VimCommand::WriteQuitAll => {
+                let window = self.clone();
+                tab_view.resolve_close(tab_view.unsaved_editors(), CloseChoice::Save, move |saved| {
+                    if saved {
+                        window.close();
+                    }
+                });
+            }
+        }
+        true
+    }
+
+    /// A path typed in a Vim command: `~` is the home folder, and a relative
+    /// path starts from the project folder, as Find in Files does.
+    fn resolve_vim_path(&self, name: &str) -> PathBuf {
+        let path = match name.strip_prefix("~/") {
+            Some(rest) => dirs::home_dir().unwrap_or_default().join(rest),
+            None => PathBuf::from(name),
+        };
+        if path.is_absolute() {
+            path
+        } else {
+            self.search_root().join(path)
+        }
+    }
+
+    /// Turn Vim key bindings on or off, remembering the choice.
+    fn set_vim_mode(&self, enabled: bool) {
+        let mut settings = Settings::load();
+        settings.vim_mode = enabled;
+        if let Err(e) = settings.save() {
+            log::warn!("Failed to save settings: {}", e);
+        }
+        self.apply_settings(&settings);
+        if let Some(action) = self.lookup_action("vim-mode").and_downcast::<gio::SimpleAction>() {
+            action.set_state(&enabled.to_variant());
+        }
     }
 
     fn is_following(&self, editor: &EditorView) -> bool {
@@ -467,6 +557,7 @@ impl MainWindow {
         view_menu.append(Some("Toggle Sidebar"), Some("win.toggle-sidebar"));
         view_menu.append(Some("Toggle Terminal"), Some("win.toggle-terminal"));
         view_menu.append(Some("Toggle Preview"), Some("win.toggle-preview"));
+        view_menu.append(Some("Vi Mode"), Some("win.vim-mode"));
 
         let view_split = gio::Menu::new();
         view_split.append(Some("Split Horizontally"), Some("win.split-horizontal"));
@@ -1080,6 +1171,16 @@ impl MainWindow {
             .build();
 
         self.add_action_entries([line_ending, encoding, reopen, reload, indent_style, indent_width]);
+
+        let vim_mode = gio::ActionEntry::builder("vim-mode")
+            .state(Settings::load().vim_mode.to_variant())
+            .change_state(|win: &Self, _, value| {
+                if let Some(enabled) = value.and_then(|v| v.get::<bool>()) {
+                    win.set_vim_mode(enabled);
+                }
+            })
+            .build();
+        self.add_action_entries([vim_mode]);
 
         let bookmark_actions = [
             gio::ActionEntry::builder("toggle-bookmark")
@@ -2613,6 +2714,17 @@ impl MainWindow {
         }
         // Reconfigure auto-save timer when settings change
         self.setup_auto_save();
+        // Keep View > Vi Mode ticked to match, whichever way it was changed,
+        // and let Vim have its Ctrl keys while it is on.
+        if let Some(action) = self.lookup_action("vim-mode").and_downcast::<gio::SimpleAction>() {
+            action.set_state(&settings.vim_mode.to_variant());
+        }
+        if let Some(app) = self.application().and_downcast::<IndiEditApp>() {
+            app.set_vim_keys(settings.vim_mode);
+        }
+        if let Some(editor) = self.current_editor() {
+            self.show_document_state(&editor);
+        }
     }
 
     fn update_status_bar(&self) {
