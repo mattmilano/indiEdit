@@ -6,12 +6,44 @@
 use crate::config::Settings;
 use crate::editor::codec::{self, EncodingChoice, FileFormat, Inexact, LineEnding};
 use crate::editor::disk::{self, DiskState};
+use crate::editor::editorconfig::{self, ProjectStyle};
+use crate::editor::indent::{self, Indentation};
 use glib::subclass::prelude::ObjectSubclassIsExt;
 use gtk4::prelude::*;
 use gtk4::glib;
 use sourceview5::prelude::*;
 use std::cell::RefCell;
 use std::path::Path;
+
+/// The preferences that decide indentation and the right margin, before any
+/// per-file settings.
+#[derive(Clone, Copy, Debug)]
+pub struct StylePrefs {
+    pub tab_width: u32,
+    pub use_spaces: bool,
+    pub detect: bool,
+    pub editorconfig: bool,
+    /// The column of the right margin, if shown.
+    pub right_margin: Option<u32>,
+}
+
+impl From<&Settings> for StylePrefs {
+    fn from(settings: &Settings) -> Self {
+        StylePrefs {
+            tab_width: settings.tab_width,
+            use_spaces: settings.use_spaces,
+            detect: settings.detect_indentation,
+            editorconfig: settings.use_editorconfig,
+            right_margin: settings.show_right_margin.then_some(settings.right_margin_position),
+        }
+    }
+}
+
+impl Default for StylePrefs {
+    fn default() -> Self {
+        StylePrefs::from(&Settings::default())
+    }
+}
 
 /// The GtkSourceView mark category for bookmarks.
 const BOOKMARK: &str = "bookmark";
@@ -45,8 +77,6 @@ impl EditorView {
 
         source_view.set_show_line_numbers(settings.show_line_numbers);
         source_view.set_highlight_current_line(settings.highlight_current_line);
-        source_view.set_tab_width(settings.tab_width);
-        source_view.set_insert_spaces_instead_of_tabs(settings.use_spaces);
         source_view.set_auto_indent(settings.auto_indent);
         source_view.set_smart_backspace(true);
         source_view.set_indent_on_tab(true);
@@ -57,10 +87,6 @@ impl EditorView {
             source_view.set_wrap_mode(gtk4::WrapMode::None);
         }
 
-        if settings.show_right_margin {
-            source_view.set_show_right_margin(true);
-            source_view.set_right_margin_position(settings.right_margin_position);
-        }
 
         source_view.set_monospace(true);
 
@@ -136,6 +162,9 @@ impl EditorView {
         completion.set_select_on_show(true);
         shared_words().register(&source_view.buffer());
         self.set_word_completion(settings.word_completion);
+
+        self.imp().style_prefs.set(StylePrefs::from(settings));
+        self.apply_style();
     }
 
     /// A print job for this document: syntax colours, long lines wrapped
@@ -642,6 +671,14 @@ impl EditorView {
         self.imp().deleted_at.set(None);
         self.watch(path);
 
+        self.imp().detected_indent.set(indent::detect(&decoded.text));
+        self.imp().project.set(editorconfig::for_file(path));
+        if decoded.text.is_empty() {
+            // Nothing in the file says how it should be written yet.
+            self.adopt_project_format();
+        }
+        self.apply_style();
+
         let encoding = decoded.format.encoding_label();
         let warning = match decoded.inexact {
             None => None,
@@ -671,6 +708,18 @@ impl EditorView {
     /// Save to `path` in the document's format. The file is replaced in one
     /// step, so a failure part way through leaves the old version intact.
     pub fn save_file(&self, path: &Path) -> Result<(), Box<dyn std::error::Error>> {
+        let current = self.imp().file_path.borrow().clone();
+        if current.as_deref() != Some(path) {
+            // The new location may have its own .editorconfig settings, and
+            // a document saved for the first time takes its line ending and
+            // encoding from them.
+            self.imp().project.set(editorconfig::for_file(path));
+            if current.is_none() {
+                self.adopt_project_format();
+            }
+            self.apply_style();
+        }
+        self.apply_save_rules();
         let bytes = codec::encode(&self.text(), &self.format())?;
         gio::File::for_path(path).replace_contents(
             &bytes,
@@ -1089,14 +1138,7 @@ impl EditorView {
             // Highlight current line
             source_view.set_highlight_current_line(settings.highlight_current_line);
 
-            // Tab settings
-            source_view.set_tab_width(settings.tab_width);
-            source_view.set_insert_spaces_instead_of_tabs(settings.use_spaces);
             source_view.set_auto_indent(settings.auto_indent);
-
-            // Right margin
-            source_view.set_show_right_margin(settings.show_right_margin);
-            source_view.set_right_margin_position(settings.right_margin_position);
 
             // Bracket matching
             if let Some(buffer) = source_view.buffer().downcast_ref::<sourceview5::Buffer>() {
@@ -1118,6 +1160,11 @@ impl EditorView {
         }
 
         self.set_word_completion(settings.word_completion);
+
+        // Tab width, spaces or tabs, and right margin, under any per-file
+        // settings.
+        self.imp().style_prefs.set(StylePrefs::from(settings));
+        self.apply_style();
 
         // Update font
         self.update_font(settings);
@@ -1547,16 +1594,11 @@ impl EditorView {
         }
     }
 
+    /// Indent the selected lines, or the cursor's line, by one level.
     pub fn indent(&self) {
+        let indent_str = self.indent_unit();
         if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
             let buffer = source_view.buffer();
-            let tab_width = source_view.tab_width() as usize;
-            let use_spaces = source_view.is_insert_spaces_instead_of_tabs();
-            let indent_str = if use_spaces {
-                " ".repeat(tab_width)
-            } else {
-                "\t".to_string()
-            };
 
             let selection = buffer.selection_bounds();
             let (start_line, end_line) = if let Some((start, end)) = selection {
@@ -1576,10 +1618,12 @@ impl EditorView {
         }
     }
 
+    /// Remove one level of indentation from the selected lines, or the
+    /// cursor's line.
     pub fn unindent(&self) {
+        let tab_width = self.indentation().1 as usize;
         if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
             let buffer = source_view.buffer();
-            let tab_width = source_view.tab_width() as usize;
 
             let selection = buffer.selection_bounds();
             let (start_line, end_line) = if let Some((start, end)) = selection {
@@ -1632,6 +1676,151 @@ impl EditorView {
             .as_ref()
             .map(|v| v.tab_width() as usize)
             .unwrap_or(4)
+    }
+
+    /// How the document is indented now: whether with tabs, and how many
+    /// columns make one level.
+    pub fn indentation(&self) -> (bool, u32) {
+        let borrow = self.imp().source_view.borrow();
+        let Some(view) = borrow.as_ref() else { return (false, 4) };
+        let width = view.indent_width();
+        let columns = if width > 0 { width as u32 } else { view.tab_width() };
+        (!view.is_insert_spaces_instead_of_tabs(), columns)
+    }
+
+    /// What one level of indentation inserts.
+    fn indent_unit(&self) -> String {
+        match self.indentation() {
+            (true, _) => "\t".to_string(),
+            (false, columns) => " ".repeat(columns as usize),
+        }
+    }
+
+    /// Indent this document with tabs or spaces, overriding what was
+    /// detected or configured, until it is reopened.
+    pub fn choose_indent_style(&self, use_tabs: bool) {
+        let (_, columns) = self.indentation();
+        self.imp().chosen_indent.set(Some(Indentation { use_tabs, width: Some(columns) }));
+        self.apply_style();
+    }
+
+    /// Indent this document by `columns` per level (with tabs, the width a
+    /// tab is shown at), overriding what was detected or configured.
+    pub fn choose_indent_columns(&self, columns: u32) {
+        let (use_tabs, _) = self.indentation();
+        self.imp().chosen_indent.set(Some(Indentation { use_tabs, width: Some(columns) }));
+        self.apply_style();
+    }
+
+    /// Set indentation and the right margin from, in increasing precedence:
+    /// the preferences, the indentation the file already uses, its
+    /// `.editorconfig` settings, and a choice made in the Document menu.
+    fn apply_style(&self) {
+        let prefs = self.imp().style_prefs.get();
+        let mut use_tabs = !prefs.use_spaces;
+        let mut tab_width = prefs.tab_width;
+        // Columns per level; `None` means one tab width.
+        let mut indent: Option<u32> = None;
+        let mut margin = prefs.right_margin;
+
+        if prefs.detect {
+            if let Some(found) = self.imp().detected_indent.get() {
+                use_tabs = found.use_tabs;
+                if found.width.is_some() {
+                    indent = found.width;
+                }
+            }
+        }
+        if prefs.editorconfig {
+            let project = self.imp().project.get();
+            use_tabs = project.use_tabs.unwrap_or(use_tabs);
+            tab_width = project.tab_width.unwrap_or(tab_width);
+            indent = project.indent_width.unwrap_or(indent);
+            margin = project.max_line_length.or(margin);
+        }
+        if let Some(chosen) = self.imp().chosen_indent.get() {
+            use_tabs = chosen.use_tabs;
+            if use_tabs {
+                // For tabs, the chosen width is how wide a tab shows.
+                tab_width = chosen.width.unwrap_or(tab_width);
+                indent = None;
+            } else {
+                indent = chosen.width;
+            }
+        }
+
+        if let Some(view) = self.imp().source_view.borrow().as_ref() {
+            view.set_insert_spaces_instead_of_tabs(!use_tabs);
+            view.set_tab_width(tab_width);
+            view.set_indent_width(indent.map(|w| w as i32).unwrap_or(-1));
+            view.set_show_right_margin(margin.is_some());
+            if let Some(column) = margin {
+                view.set_right_margin_position(column);
+            }
+        }
+        self.notify_format_changed();
+    }
+
+    /// For a new file: take the line ending and encoding its location's
+    /// `.editorconfig` asks for. Existing files keep their own.
+    fn adopt_project_format(&self) {
+        if !self.imp().style_prefs.get().editorconfig {
+            return;
+        }
+        let project = self.imp().project.get();
+        let mut format = self.format();
+        if let Some(ending) = project.line_ending {
+            format.line_ending = ending;
+        }
+        if let Some(charset) = project.charset {
+            format.encoding = charset.encoding;
+            format.bom = charset.bom;
+        }
+        self.imp().format.set(format);
+    }
+
+    /// Changes `.editorconfig` asks to make on saving: trimming trailing
+    /// whitespace and ending the file with a line break. Made as one undoable
+    /// step, touching only the characters concerned.
+    fn apply_save_rules(&self) {
+        if !self.imp().style_prefs.get().editorconfig {
+            return;
+        }
+        let project = self.imp().project.get();
+        let trim = project.trim_trailing_whitespace == Some(true);
+        let final_newline = project.final_newline == Some(true);
+        if !trim && !final_newline {
+            return;
+        }
+        let borrow = self.imp().source_view.borrow();
+        let Some(view) = borrow.as_ref() else { return };
+        let buffer = view.buffer();
+        buffer.begin_user_action();
+        if trim {
+            // Bottom up, so earlier deletions do not shift later lines.
+            for line in (0..buffer.line_count()).rev() {
+                let Some(start) = buffer.iter_at_line(line) else { continue };
+                let mut end = start;
+                if !end.ends_line() {
+                    end.forward_to_line_end();
+                }
+                let text = buffer.text(&start, &end, true);
+                let kept = text.trim_end().chars().count() as i32;
+                if (kept as usize) < text.chars().count() {
+                    let mut from = start;
+                    from.forward_chars(kept);
+                    buffer.delete(&mut from, &mut end);
+                }
+            }
+        }
+        if final_newline {
+            let mut end = buffer.end_iter();
+            let mut last = end;
+            if last.backward_char() && last.char() != '\n' {
+                buffer.insert(&mut end, "\n");
+            }
+        }
+        buffer.end_user_action();
     }
 
     /// Apply a pure text transformation to the current selection, or to the
@@ -1901,6 +2090,13 @@ mod imp {
         /// Whether the shared word-completion provider is attached.
         pub word_completion: Cell<bool>,
         pub bookmarks: RefCell<Vec<sourceview5::Mark>>,
+        pub style_prefs: Cell<StylePrefs>,
+        /// How the file was indented when read.
+        pub detected_indent: Cell<Option<Indentation>>,
+        /// The file's `.editorconfig` settings.
+        pub project: Cell<ProjectStyle>,
+        /// Indentation chosen in the Document menu.
+        pub chosen_indent: Cell<Option<Indentation>>,
     }
 
     impl Default for EditorView {
@@ -1928,6 +2124,10 @@ mod imp {
                 auto_close_brackets: Cell::new(true),
                 word_completion: Cell::new(false),
                 bookmarks: RefCell::new(Vec::new()),
+                style_prefs: Cell::new(StylePrefs::default()),
+                detected_indent: Cell::new(None),
+                project: Cell::new(ProjectStyle::default()),
+                chosen_indent: Cell::new(None),
             }
         }
     }

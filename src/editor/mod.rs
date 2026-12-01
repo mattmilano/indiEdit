@@ -1,7 +1,9 @@
 pub mod codec;
 pub mod diff;
 pub mod disk;
+pub mod editorconfig;
 pub mod folding;
+pub mod indent;
 pub mod markup;
 pub mod symbols;
 pub mod transforms;

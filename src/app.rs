@@ -85,8 +85,11 @@ impl IndiEditApp {
         self.set_accels_for_action("win.move-line-up", &["<Alt>Up"]);
         self.set_accels_for_action("win.move-line-down", &["<Alt>Down"]);
         self.set_accels_for_action("win.toggle-comment", &["<Control>slash"]);
-        self.set_accels_for_action("win.indent", &["Tab"]);
-        self.set_accels_for_action("win.unindent", &["<Shift>Tab"]);
+        // Not Tab: as an application shortcut it took Tab away from every
+        // text field in the window, and indented whole lines instead of
+        // typing a tab at the cursor. GtkSourceView handles Tab itself.
+        self.set_accels_for_action("win.indent", &["<Control>bracketright"]);
+        self.set_accels_for_action("win.unindent", &["<Control>bracketleft"]);
         self.set_accels_for_action("win.zoom-in", &["<Control>plus", "<Control>equal"]);
         self.set_accels_for_action("win.zoom-out", &["<Control>minus"]);
         self.set_accels_for_action("win.zoom-reset", &["<Control>0"]);

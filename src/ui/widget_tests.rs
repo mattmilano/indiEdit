@@ -93,6 +93,108 @@ fn widgets() {
     check_word_completion();
     check_bookmarks();
     check_printing();
+    check_indentation();
+}
+
+fn line_text(editor: &EditorView, line: i32) -> String {
+    let buffer = editor.source_view().unwrap().buffer();
+    let start = buffer.iter_at_line(line).unwrap();
+    let mut end = start;
+    end.forward_to_line_end();
+    buffer.text(&start, &end, true).to_string()
+}
+
+/// Each file is indented the way it already is, `.editorconfig` settings win
+/// over that, and a choice in the Document menu wins over both.
+fn check_indentation() {
+    use sourceview5::prelude::*;
+
+    let tree = TempTree::new(&[]);
+    // Keep the search for .editorconfig files inside the test directory.
+    tree.write(".editorconfig", "root = true\n");
+    let open = |name: &str, content: &str, settings: &Settings| {
+        tree.write(name, content);
+        let editor = EditorView::new(settings);
+        editor.load_file(&tree.path().join(name)).unwrap();
+        editor
+    };
+    let mut settings = Settings::default(); // four spaces
+
+    // A file indented by two spaces is edited with two, not the preferred four.
+    let js = open("two.js", "function f() {\n  return 1;\n}\n", &settings);
+    assert_eq!(js.indentation(), (false, 2));
+    js.goto_line(2);
+    js.indent();
+    assert_eq!(line_text(&js, 1), "    return 1;");
+    let status = super::statusbar::StatusBar::new();
+    status.update_from_editor(&js);
+    assert_eq!(status.indent_text(), "Spaces: 2");
+
+    // A file indented with tabs keeps tabs.
+    let make = open("Makefile", "all:\n\tcc main.c\n", &settings);
+    assert_eq!(make.indentation(), (true, 4));
+    make.goto_line(2);
+    make.unindent();
+    assert_eq!(line_text(&make, 1), "cc main.c");
+
+    // Changing preferences leaves a file's own indentation alone, but the
+    // tab width preference still sets how wide its tabs show.
+    settings.tab_width = 8;
+    js.update_settings(&settings);
+    make.update_settings(&settings);
+    assert_eq!(js.indentation(), (false, 2));
+    assert_eq!(make.indentation(), (true, 8));
+    // With detection turned off, the preferences apply.
+    settings.detect_indentation = false;
+    js.update_settings(&settings);
+    assert_eq!(js.indentation(), (false, 8));
+    settings = Settings::default();
+    js.update_settings(&settings);
+
+    // A choice from the Document menu wins, and outlasts preference changes.
+    js.choose_indent_style(true);
+    js.choose_indent_columns(3);
+    assert_eq!(js.indentation(), (true, 3));
+    js.update_settings(&settings);
+    assert_eq!(js.indentation(), (true, 3));
+
+    // .editorconfig settings beat what the file's content suggests.
+    tree.write(
+        "proj/.editorconfig",
+        "root = true\n[*]\nindent_style = tab\ntab_width = 3\nmax_line_length = 72\n\
+         trim_trailing_whitespace = true\ninsert_final_newline = true\n[*.bat]\nend_of_line = crlf\n",
+    );
+    let py = open("proj/spaces.py", "def f():\n    pass\n", &settings);
+    assert_eq!(py.indentation(), (true, 3));
+    let view = py.source_view().unwrap();
+    assert!(view.shows_right_margin());
+    assert_eq!(view.right_margin_position(), 72);
+
+    // Saving trims trailing whitespace and ends the file with a line break,
+    // as asked, in one undoable step.
+    py.set_text("keep  \nthis\t\nend");
+    py.save_file(&tree.path().join("proj/spaces.py")).unwrap();
+    assert_eq!(read(&tree.path().join("proj/spaces.py")), "keep\nthis\nend\n");
+    py.undo();
+    assert_eq!(py.text(), "keep  \nthis\t\nend");
+
+    // A new document saved there takes the line ending it asks for...
+    let draft = EditorView::new(&settings);
+    draft.set_text("echo hi\nexit\n");
+    draft.save_file(&tree.path().join("proj/run.bat")).unwrap();
+    assert_eq!(read_bytes(&tree.path().join("proj/run.bat")), b"echo hi\r\nexit\r\n");
+    // ...as does an empty file, but an existing file keeps its own.
+    let empty = open("proj/empty.bat", "", &settings);
+    assert_eq!(empty.format().line_ending, crate::editor::codec::LineEnding::CrLf);
+    let unix = open("proj/unix.bat", "echo hi\n", &settings);
+    assert_eq!(unix.format().line_ending, crate::editor::codec::LineEnding::Lf);
+
+    // Turning .editorconfig support off restores the file's own indentation.
+    let mut no_ec = Settings::default();
+    no_ec.use_editorconfig = false;
+    py.update_settings(&no_ec);
+    let reopened = open("proj/four.py", "def f():\n    pass\n", &no_ec);
+    assert_eq!(reopened.indentation(), (false, 4));
 }
 
 /// Export `editor` to a PDF in `dir`, returning how many pages were drawn.

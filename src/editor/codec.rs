@@ -72,6 +72,7 @@ impl LineEnding {
 }
 
 /// An encoding offered in the Document menu.
+#[derive(Debug)]
 pub struct EncodingChoice {
     /// Stable identifier, used as a menu action target.
     pub id: &'static str,

@@ -10,6 +10,9 @@ use gtk4::{gio, glib};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
+/// Indent widths offered in Document > Indentation.
+const INDENT_WIDTHS: [u32; 4] = [2, 3, 4, 8];
+
 glib::wrapper! {
     pub struct MainWindow(ObjectSubclass<imp::MainWindow>)
         @extends gtk4::ApplicationWindow, gtk4::Window, gtk4::Widget,
@@ -187,6 +190,9 @@ impl MainWindow {
         };
         set_state("line-ending", format.line_ending.id());
         set_state("encoding", &format.encoding_id());
+        let (use_tabs, columns) = editor.indentation();
+        set_state("indent-style", if use_tabs { "tabs" } else { "spaces" });
+        set_state("indent-width", &columns.to_string());
     }
 
     /// Read the current document again as `id` (an encoding from the Document
@@ -494,6 +500,21 @@ impl MainWindow {
             );
         }
         document_menu.append_submenu(Some("Line Endings"), &endings_menu);
+
+        let indent_menu = gio::Menu::new();
+        let indent_style = gio::Menu::new();
+        indent_style.append(Some("Indent with Spaces"), Some("win.indent-style::spaces"));
+        indent_style.append(Some("Indent with Tabs"), Some("win.indent-style::tabs"));
+        indent_menu.append_section(None, &indent_style);
+        let indent_widths = gio::Menu::new();
+        for width in INDENT_WIDTHS {
+            indent_widths.append(
+                Some(&format!("Width: {}", width)),
+                Some(&format!("win.indent-width::{}", width)),
+            );
+        }
+        indent_menu.append_section(None, &indent_widths);
+        document_menu.append_submenu(Some("Indentation"), &indent_menu);
 
         let encoding_menu = gio::Menu::new();
         let reopen_menu = gio::Menu::new();
@@ -1033,7 +1054,32 @@ impl MainWindow {
             .activate(|win: &Self, _, _| win.reload_current(None))
             .build();
 
-        self.add_action_entries([line_ending, encoding, reopen, reload]);
+        // Indentation for the document in front, overriding what was
+        // detected or configured for it.
+        let indent_style = gio::ActionEntry::builder("indent-style")
+            .parameter_type(Some(string))
+            .state("spaces".to_variant())
+            .change_state(|win: &Self, _, value| {
+                let style = value.and_then(|v| v.get::<String>()).unwrap_or_default();
+                if let Some(editor) = win.current_editor() {
+                    editor.choose_indent_style(style == "tabs");
+                    win.show_document_state(&editor);
+                }
+            })
+            .build();
+        let indent_width = gio::ActionEntry::builder("indent-width")
+            .parameter_type(Some(string))
+            .state("4".to_variant())
+            .change_state(|win: &Self, _, value| {
+                let width = value.and_then(|v| v.get::<String>()).and_then(|w| w.parse::<u32>().ok());
+                if let (Some(width), Some(editor)) = (width, win.current_editor()) {
+                    editor.choose_indent_columns(width);
+                    win.show_document_state(&editor);
+                }
+            })
+            .build();
+
+        self.add_action_entries([line_ending, encoding, reopen, reload, indent_style, indent_width]);
 
         let bookmark_actions = [
             gio::ActionEntry::builder("toggle-bookmark")

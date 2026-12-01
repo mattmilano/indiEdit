@@ -116,6 +116,18 @@
                 <property name="accelerator">&lt;Control&gt;slash</property>
               </object>
             </child>
+            <child>
+              <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">Indent lines</property>
+                <property name="accelerator">&lt;Control&gt;bracketright</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">Unindent lines</property>
+                <property name="accelerator">&lt;Control&gt;bracketleft</property>
+              </object>
+            </child>
           </object>
         </child>
         <child>

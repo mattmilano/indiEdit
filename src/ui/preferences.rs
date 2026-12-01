@@ -262,6 +262,21 @@ impl PreferencesDialog {
             let _ = s.save();
         });
 
+        Self::add_check(
+            &content,
+            settings,
+            "Match the indentation each file already uses",
+            s.detect_indentation,
+            |s, on| s.detect_indentation = on,
+        );
+        Self::add_check(
+            &content,
+            settings,
+            "Follow .editorconfig files",
+            s.use_editorconfig,
+            |s, on| s.use_editorconfig = on,
+        );
+
         frame.set_child(Some(&content));
         page.append(&frame);
     }

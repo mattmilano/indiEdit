@@ -113,7 +113,7 @@ impl StatusBar {
             if use_spaces {
                 label.set_text(&format!("Spaces: {}", width));
             } else {
-                label.set_text(&format!("Tab: {}", width));
+                label.set_text(&format!("Tabs: {}", width));
             }
         }
     }
@@ -130,6 +130,15 @@ impl StatusBar {
         let format = editor.format();
         self.update_encoding(&format.encoding_label());
         self.update_line_ending(format.line_ending.label());
+
+        let (use_tabs, columns) = editor.indentation();
+        self.update_indent(!use_tabs, columns);
+    }
+
+    /// The indentation shown, for tests.
+    #[cfg(test)]
+    pub(crate) fn indent_text(&self) -> String {
+        self.imp().indent_label.borrow().as_ref().map(|l| l.text().to_string()).unwrap_or_default()
     }
 
     /// The encoding and line ending shown, for tests.
