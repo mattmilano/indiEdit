@@ -14,6 +14,7 @@ pub(crate) mod problems;
 pub(crate) mod snippet_picker;
 pub(crate) mod go_to_file;
 pub(crate) mod project_dialog;
+pub(crate) mod debug_panel;
 #[cfg(test)]
 pub(crate) mod test_support;
 #[cfg(test)]
@@ -28,6 +29,8 @@ mod macro_tests;
 mod remote_tests;
 #[cfg(test)]
 mod cursor_tests;
+#[cfg(test)]
+mod debug_tests;
 
 pub use main_window::MainWindow;
 pub use sidebar::Sidebar;

@@ -43,6 +43,7 @@ impl MainWindow {
         window.record_commands_in_macros();
         window.wire_search_bar();
         window.setup_drag_and_drop();
+        window.setup_function_keys();
         window.restore_state(settings);
         window.restore_session(settings);
         window.setup_auto_save();
@@ -147,6 +148,7 @@ impl MainWindow {
         build_output.connect_finished(move || {
             if let Some(window) = window.upgrade() {
                 window.mark_build_problems();
+                window.build_finished_for_debug();
             }
         });
         self.imp().build_output.replace(Some(build_output));
@@ -240,6 +242,13 @@ impl MainWindow {
                 let (lines, chars) = editor.selection_info();
                 status_bar.update_selection(lines, chars);
                 status_bar.update_cursors(editor.cursor_count());
+            }
+        });
+
+        let window = self.downgrade();
+        editor.connect_breakpoints_changed(move |editor| {
+            if let Some(window) = window.upgrade() {
+                window.breakpoints_changed(editor);
             }
         });
 
@@ -1092,6 +1101,25 @@ impl MainWindow {
         build_menu.append_section(None, &build_config);
         menu.append_submenu(Some("Build"), &build_menu);
 
+        // Debug menu
+        let debug_menu = gio::Menu::new();
+        let debug_run = gio::Menu::new();
+        debug_run.append(Some("Start or Continue Debugging"), Some("win.debug-start"));
+        debug_run.append(Some("Pause"), Some("win.debug-pause"));
+        debug_run.append(Some("Step Over"), Some("win.debug-step-over"));
+        debug_run.append(Some("Step Into"), Some("win.debug-step-in"));
+        debug_run.append(Some("Step Out"), Some("win.debug-step-out"));
+        debug_run.append(Some("Stop Debugging"), Some("win.debug-stop"));
+        debug_menu.append_section(None, &debug_run);
+        let debug_marks = gio::Menu::new();
+        debug_marks.append(Some("Toggle Breakpoint"), Some("win.toggle-breakpoint"));
+        debug_marks.append(Some("Remove All Breakpoints"), Some("win.clear-breakpoints"));
+        debug_menu.append_section(None, &debug_marks);
+        let debug_config = gio::Menu::new();
+        debug_config.append(Some("Debug Settings..."), Some("win.debug-settings"));
+        debug_menu.append_section(None, &debug_config);
+        menu.append_submenu(Some("Debug"), &debug_menu);
+
         // Git menu
         let git_menu = gio::Menu::new();
         let git_view = gio::Menu::new();
@@ -1784,6 +1812,26 @@ impl MainWindow {
         ];
         self.add_action_entries(spell_actions);
 
+        let debug_actions = [
+            gio::ActionEntry::builder("debug-start").activate(|win: &Self, _, _| win.debug_start()).build(),
+            gio::ActionEntry::builder("debug-pause").activate(|win: &Self, _, _| win.debug_command("pause")).build(),
+            gio::ActionEntry::builder("debug-step-over").activate(|win: &Self, _, _| win.debug_command("next")).build(),
+            gio::ActionEntry::builder("debug-step-in").activate(|win: &Self, _, _| win.debug_command("in")).build(),
+            gio::ActionEntry::builder("debug-step-out").activate(|win: &Self, _, _| win.debug_command("out")).build(),
+            gio::ActionEntry::builder("debug-stop").activate(|win: &Self, _, _| win.debug_command("stop")).build(),
+            gio::ActionEntry::builder("toggle-breakpoint")
+                .activate(|win: &Self, _, _| win.editor_action(|e| e.toggle_breakpoint()))
+                .build(),
+            gio::ActionEntry::builder("clear-breakpoints").activate(|win: &Self, _, _| win.clear_breakpoints()).build(),
+            gio::ActionEntry::builder("debug-settings")
+                .activate(|win: &Self, _, _| {
+                    win.show_debug_settings(None);
+                })
+                .build(),
+        ];
+        self.add_action_entries(debug_actions);
+        self.update_debug_actions();
+
         use crate::editor::cursors;
         let cursor_actions = [
             gio::ActionEntry::builder("add-cursor-above")
@@ -1999,6 +2047,40 @@ impl MainWindow {
         }
     }
 
+    /// Function-key shortcuts (F6, F8, F10...) ahead of the widgets that
+    /// would take those keys first: panes take F6 and F8 to move between
+    /// their sides, the menu bar F10. A key goes to its command only while
+    /// the command is available (so F10 still opens the menus when not
+    /// debugging).
+    fn setup_function_keys(&self) {
+        let keys = gtk4::EventControllerKey::new();
+        keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        let window = self.downgrade();
+        keys.connect_key_pressed(move |_, key, _, state| {
+            use glib::translate::IntoGlib;
+            let value = key.into_glib();
+            let (f1, f12) = (gtk4::gdk::Key::F1.into_glib(), gtk4::gdk::Key::F12.into_glib());
+            if !(f1..=f12).contains(&value) {
+                return glib::Propagation::Proceed;
+            }
+            let Some(window) = window.upgrade() else { return glib::Propagation::Proceed };
+            let Some(app) = window.application() else { return glib::Propagation::Proceed };
+            let accel = gtk4::accelerator_name(key, state & gtk4::accelerator_get_default_mod_mask());
+            for detailed in app.actions_for_accel(&accel) {
+                let Some(name) = detailed.strip_prefix("win.") else { continue };
+                if name.contains("::") || name.contains('(') {
+                    continue;
+                }
+                if window.lookup_action(name).is_some_and(|a| a.is_enabled()) {
+                    gio::prelude::ActionGroupExt::activate_action(&window, name, None);
+                    return glib::Propagation::Stop;
+                }
+            }
+            glib::Propagation::Proceed
+        });
+        self.add_controller(keys);
+    }
+
     fn setup_drag_and_drop(&self) {
         let drop_target = gtk4::DropTarget::new(gio::File::static_type(), gtk4::gdk::DragAction::COPY);
 
@@ -2202,8 +2284,12 @@ impl MainWindow {
             self.open_location(&uri);
             return;
         }
+        let was_open = self.open_editor_for(path).is_some();
         if let Some(tab_view) = self.imp().tab_view.borrow().as_ref() {
             tab_view.open_file(path);
+        }
+        if !was_open {
+            self.restore_debug_marks(path);
         }
         self.add_to_recent_files(path);
         self.update_status_bar();
@@ -3067,6 +3153,459 @@ impl MainWindow {
         }
 
         dialog.present();
+    }
+
+    // -------------------------------------------------------- debugging --
+
+    fn debug_panel(&self) -> std::rc::Rc<crate::ui::debug_panel::DebugPanel> {
+        if let Some(panel) = self.imp().debug_panel.borrow().clone() {
+            return panel;
+        }
+        let panel = crate::ui::debug_panel::DebugPanel::new();
+        let window = self.downgrade();
+        panel.connect_frame_chosen(move |frame| {
+            if let (Some(window), Some(path)) = (window.upgrade(), frame.path.as_ref()) {
+                window.show_frame(path, frame.line);
+            }
+        });
+        self.imp().debug_panel.replace(Some(panel.clone()));
+        panel
+    }
+
+    fn show_debug_panel(&self) {
+        let panel = self.debug_panel();
+        if let Some(terminal) = self.imp().terminal.borrow().as_ref() {
+            terminal.show_page(&panel.widget, "Debug");
+        }
+    }
+
+    /// Every breakpoint: those kept for files not open, and the marks of
+    /// open documents (which have followed their edits).
+    pub(crate) fn all_breakpoints(&self) -> crate::debug::session::Breakpoints {
+        let mut all = self.imp().breakpoints.borrow().clone();
+        if let Some(tabs) = self.imp().tab_view.borrow().as_ref() {
+            for (path, editor) in tabs.open_files() {
+                let lines = editor.breakpoint_lines();
+                if lines.is_empty() {
+                    all.remove(&path);
+                } else {
+                    all.insert(path, lines);
+                }
+            }
+        }
+        all
+    }
+
+    /// A breakpoint was added or removed in `editor`.
+    fn breakpoints_changed(&self, editor: &EditorView) {
+        let Some(path) = editor.file_path() else {
+            self.notice("Save the document first: a breakpoint needs its file");
+            return;
+        };
+        let lines = editor.breakpoint_lines();
+        {
+            let mut kept = self.imp().breakpoints.borrow_mut();
+            if lines.is_empty() {
+                kept.remove(&path);
+            } else {
+                kept.insert(path.clone(), lines.clone());
+            }
+        }
+        if let Some(session) = self.live_session() {
+            glib::MainContext::default().spawn_local(async move {
+                let _ = session.set_breakpoints(&path, &lines).await;
+            });
+        }
+    }
+
+    fn clear_breakpoints(&self) {
+        let had = self.all_breakpoints();
+        self.imp().breakpoints.borrow_mut().clear();
+        if let Some(tabs) = self.imp().tab_view.borrow().as_ref() {
+            for (_, editor) in tabs.open_files() {
+                editor.set_breakpoint_lines(&[]);
+            }
+        }
+        if let Some(session) = self.live_session() {
+            glib::MainContext::default().spawn_local(async move {
+                for path in had.keys() {
+                    let _ = session.set_breakpoints(path, &[]).await;
+                }
+            });
+        }
+    }
+
+    /// Breakpoint and paused-here marks for `path`, just opened.
+    fn restore_debug_marks(&self, path: &Path) {
+        let Some(editor) = self.open_editor_for(path) else { return };
+        if let Some(lines) = self.imp().breakpoints.borrow().get(path) {
+            editor.set_breakpoint_lines(lines);
+        }
+    }
+
+    /// The session, if one is going.
+    fn live_session(&self) -> Option<std::rc::Rc<crate::debug::session::Session>> {
+        use crate::debug::session::Status;
+        self.imp().debug_session.borrow().clone().filter(|s| !matches!(s.status(), Status::Ended(_)))
+    }
+
+    /// Start debugging (building first if the settings say so), or continue
+    /// the paused program.
+    fn debug_start(&self) {
+        use crate::debug::session::Status;
+        if let Some(session) = self.live_session() {
+            match session.status() {
+                Status::Paused { .. } => self.debug_command("continue"),
+                _ => self.notice("The program is running: Pause stops it where it is"),
+            }
+            return;
+        }
+        let (root, document, commands) = self.build_context();
+        let launch = self.launch_settings(&root, document.as_deref(), &commands.run);
+        if launch.program.trim().is_empty() {
+            self.show_debug_settings(Some("Which program should be debugged?".into()));
+            return;
+        }
+        if launch.build_first && !commands.build.trim().is_empty() {
+            self.imp().debug_after_build.set(true);
+            self.notice("Building first; debugging starts if the build succeeds");
+            self.build_project();
+            return;
+        }
+        self.launch_debugger(root, launch);
+    }
+
+    /// The launch settings for the project at `root`: those saved, or a guess.
+    fn launch_settings(&self, root: &Path, document: Option<&Path>, run: &str) -> crate::debug::adapters::Launch {
+        use crate::debug::adapters::{guess_program, Launch, LaunchSettings};
+        LaunchSettings::load().get(root).unwrap_or_else(|| Launch {
+            program: guess_program(root, document, run),
+            build_first: true,
+            ..Default::default()
+        })
+    }
+
+    fn build_finished_for_debug(&self) {
+        if !self.imp().debug_after_build.replace(false) {
+            return;
+        }
+        let succeeded = self.imp().build_output.borrow().as_ref().is_some_and(|o| o.succeeded());
+        if !succeeded {
+            self.notice("The build did not succeed, so debugging did not start");
+            return;
+        }
+        let (root, document, commands) = self.build_context();
+        let launch = self.launch_settings(&root, document.as_deref(), &commands.run);
+        self.launch_debugger(root, launch);
+    }
+
+    /// Run `launch`'s program under its debugger.
+    pub(crate) fn launch_debugger(&self, root: PathBuf, launch: crate::debug::adapters::Launch) {
+        use crate::debug::{adapters, session::Session};
+        let program = launch.program_path(&root);
+        if !program.exists() {
+            self.show_debug_settings(Some(format!(
+                "There is no {} to debug (has it been built?). Which program should be debugged?",
+                program.display()
+            )));
+            return;
+        }
+        let adapter = match adapters::for_program(&program) {
+            Ok(adapter) => adapter,
+            Err(e) => {
+                self.show_message("Start Debugging", &e);
+                return;
+            }
+        };
+        if let Some(old) = self.imp().debug_session.take() {
+            glib::MainContext::default().spawn_local(async move { old.stop().await });
+        }
+        let panel = self.debug_panel();
+        panel.clear();
+        panel.set_session(None);
+        let name = program.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        panel.set_status(&format!("Starting {} with {}\u{2026}", name, adapter.name()));
+        self.show_debug_panel();
+        let breakpoints = self.all_breakpoints();
+        let window = self.downgrade();
+        glib::MainContext::default().spawn_local(async move {
+            let reports = window.clone();
+            let result = Session::start(adapter, &launch, &root, &breakpoints, move |session, report| {
+                if let Some(window) = reports.upgrade() {
+                    window.debug_report(session, report);
+                }
+            })
+            .await;
+            let Some(window) = window.upgrade() else { return };
+            match result {
+                Ok(session) => {
+                    if !matches!(session.status(), crate::debug::session::Status::Ended(_)) {
+                        window.imp().debug_session.replace(Some(session.clone()));
+                    }
+                    window.debug_panel().set_session(Some(session));
+                    window.update_debug_actions();
+                }
+                Err(e) => {
+                    window.debug_panel().set_status(&format!("Debugging did not start: {}", e));
+                    window.show_message("Start Debugging", &e);
+                }
+            }
+        });
+    }
+
+    /// What the session says, as it goes.
+    fn debug_report(&self, session: &std::rc::Rc<crate::debug::session::Session>, report: crate::debug::session::Report) {
+        use crate::debug::session::{Report, Status};
+        let panel = self.debug_panel();
+        match report {
+            Report::Output(_, text) => panel.append_output(text),
+            Report::Status(status) => {
+                self.clear_execution_marks();
+                match status {
+                    Status::Starting => {}
+                    Status::Running => {
+                        panel.show_frames(&[]);
+                        panel.set_status("Running\u{2026}");
+                    }
+                    Status::Paused { reason, text, .. } => {
+                        panel.set_session(Some(session.clone()));
+                        if self.imp().debug_session.borrow().is_none() {
+                            self.imp().debug_session.replace(Some(session.clone()));
+                        }
+                        let frames = session.frames();
+                        panel.show_frames(&frames);
+                        let why = match reason.as_str() {
+                            "breakpoint" | "function breakpoint" => "at a breakpoint".to_string(),
+                            "step" => "after a step".to_string(),
+                            "pause" => "".to_string(),
+                            "entry" => "at the start".to_string(),
+                            "exception" => format!("by an exception{}", text.as_ref().map(|t| format!(": {}", t)).unwrap_or_default()),
+                            "signal" => format!("by a signal{}", text.as_ref().map(|t| format!(" ({})", t)).unwrap_or_default()),
+                            other => format!("({})", other),
+                        };
+                        let top = frames.iter().find(|f| f.path.as_ref().is_some_and(|p| p.is_file()));
+                        let place = top
+                            .map(|f| {
+                                let file = f.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                                format!(" in {} ({}:{})", f.name, file, f.line)
+                            })
+                            .unwrap_or_default();
+                        panel.set_status(&format!("Paused {}{}", why, place).replace("Paused  ", "Paused "));
+                        if let Some(frame) = top {
+                            if let Some(path) = frame.path.clone() {
+                                self.show_frame(&path, frame.line);
+                            }
+                        }
+                        self.show_debug_panel();
+                    }
+                    Status::Ended(code) => {
+                        panel.show_frames(&[]);
+                        panel.set_status(&match code {
+                            Some(code) => format!("The program ended (exit code {}).", code),
+                            None => "Debugging ended.".to_string(),
+                        });
+                        self.imp().debug_session.replace(None);
+                    }
+                }
+                self.update_debug_actions();
+            }
+        }
+    }
+
+    /// Show line `line` of `path` as where the program is.
+    fn show_frame(&self, path: &Path, line: u32) {
+        self.clear_execution_marks();
+        self.open_at_line(path, line);
+        if let Some(editor) = self.open_editor_for(path) {
+            editor.show_execution_line(Some(line));
+        }
+    }
+
+    fn clear_execution_marks(&self) {
+        if let Some(tabs) = self.imp().tab_view.borrow().as_ref() {
+            for (_, editor) in tabs.open_files() {
+                editor.show_execution_line(None);
+            }
+        }
+    }
+
+    /// The Debug menu's commands, available as the program's state allows.
+    fn update_debug_actions(&self) {
+        use crate::debug::session::Status;
+        let status = self.live_session().map(|s| s.status());
+        let paused = matches!(status, Some(Status::Paused { .. }));
+        let running = matches!(status, Some(Status::Running));
+        for (name, enabled) in [
+            ("debug-pause", running),
+            ("debug-step-over", paused),
+            ("debug-step-in", paused),
+            ("debug-step-out", paused),
+            ("debug-stop", status.is_some()),
+        ] {
+            if let Some(action) = self.lookup_action(name).and_downcast::<gio::SimpleAction>() {
+                action.set_enabled(enabled);
+            }
+        }
+    }
+
+    /// Continue, step, pause or stop the program being debugged.
+    fn debug_command(&self, command: &'static str) {
+        let Some(session) = self.live_session() else { return };
+        let window = self.downgrade();
+        glib::MainContext::default().spawn_local(async move {
+            let result = match command {
+                "continue" => session.continue_().await,
+                "next" => session.step_over().await,
+                "in" => session.step_in().await,
+                "out" => session.step_out().await,
+                "pause" => session.pause().await,
+                _ => {
+                    session.stop().await;
+                    Ok(())
+                }
+            };
+            if let (Err(e), Some(window)) = (result, window.upgrade()) {
+                window.notice(&format!("The debugger refused: {}", e));
+            }
+        });
+    }
+
+    /// Debug Settings: what to run, with what arguments, where. `why` (when
+    /// debugging could not start without them) is shown, and saving then
+    /// starts debugging.
+    pub(crate) fn show_debug_settings(&self, why: Option<String>) -> gtk4::Window {
+        use crate::debug::adapters::LaunchSettings;
+        let (root, document, commands) = self.build_context();
+        let launch = self.launch_settings(&root, document.as_deref(), &commands.run);
+        let dialog = gtk4::Window::builder()
+            .title("Debug Settings")
+            .modal(true)
+            .transient_for(self)
+            .default_width(560)
+            .resizable(false)
+            .build();
+        let content = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
+        content.set_margin_all(16);
+        let heading = gtk4::Label::new(Some(why.as_deref().unwrap_or("How to run the program under the debugger")));
+        heading.set_wrap(true);
+        heading.set_xalign(0.0);
+        heading.add_css_class("heading");
+        content.append(&heading);
+        let grid = gtk4::Grid::new();
+        grid.set_row_spacing(8);
+        grid.set_column_spacing(12);
+        let label = |text: &str| {
+            let l = gtk4::Label::new(Some(text));
+            l.set_xalign(1.0);
+            l
+        };
+        let program = gtk4::Entry::new();
+        program.set_text(&launch.program);
+        program.set_hexpand(true);
+        program.set_placeholder_text(Some("target/debug/app, build/app, script.py, a Go package\u{2019}s folder"));
+        let choose = gtk4::Button::with_label("Choose\u{2026}");
+        let program_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        program_row.append(&program);
+        program_row.append(&choose);
+        grid.attach(&label("Program"), 0, 0, 1, 1);
+        grid.attach(&program_row, 1, 0, 1, 1);
+        let arguments = gtk4::Entry::new();
+        arguments.set_text(&launch.arguments);
+        grid.attach(&label("Arguments"), 0, 1, 1, 1);
+        grid.attach(&arguments, 1, 1, 1, 1);
+        let folder = gtk4::Entry::new();
+        folder.set_text(&launch.folder);
+        folder.set_placeholder_text(Some(&root.display().to_string()));
+        grid.attach(&label("Run in"), 0, 2, 1, 1);
+        grid.attach(&folder, 1, 2, 1, 1);
+        let build_first = gtk4::CheckButton::with_label("Build first (and debug only if the build succeeds)");
+        build_first.set_active(launch.build_first);
+        grid.attach(&build_first, 1, 3, 1, 1);
+        let stop_at_start = gtk4::CheckButton::with_label("Stop at the start of the program");
+        stop_at_start.set_active(launch.stop_at_start);
+        grid.attach(&stop_at_start, 1, 4, 1, 1);
+        content.append(&grid);
+        let hint = gtk4::Label::new(Some(&format!(
+            "Paths are from {}. Programs built for this computer are debugged with GDB (or LLDB), Python with debugpy, Go with Delve.",
+            root.display()
+        )));
+        hint.set_wrap(true);
+        hint.set_width_chars(60);
+        hint.set_max_width_chars(60);
+        hint.set_xalign(0.0);
+        hint.add_css_class("dim-label");
+        content.append(&hint);
+        let buttons = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        buttons.set_halign(gtk4::Align::End);
+        let cancel = gtk4::Button::with_label("Cancel");
+        let save = gtk4::Button::with_label(if why.is_some() { "Save and Debug" } else { "Save" });
+        save.add_css_class("suggested-action");
+        buttons.append(&cancel);
+        buttons.append(&save);
+        content.append(&buttons);
+        dialog.set_child(Some(&content));
+        dialog.set_default_widget(Some(&save));
+
+        let parent = dialog.downgrade();
+        let entry = program.clone();
+        let start = root.clone();
+        choose.connect_clicked(move |_| {
+            let Some(parent) = parent.upgrade() else { return };
+            let chooser = gtk4::FileDialog::builder().title("Program to Debug").modal(true).build();
+            chooser.set_initial_folder(Some(&gio::File::for_path(&start)));
+            let entry = entry.clone();
+            let base = start.clone();
+            chooser.open(Some(&parent), gio::Cancellable::NONE, move |result| {
+                if let Some(path) = result.ok().and_then(|f| f.path()) {
+                    let shown = path.strip_prefix(&base).map(|p| p.to_path_buf()).unwrap_or(path);
+                    entry.set_text(&shown.to_string_lossy());
+                }
+            });
+        });
+        let d = dialog.downgrade();
+        cancel.connect_clicked(move |_| {
+            if let Some(d) = d.upgrade() {
+                d.close();
+            }
+        });
+        let d = dialog.downgrade();
+        let window = self.downgrade();
+        let start_after = why.is_some();
+        save.connect_clicked(move |_| {
+            let chosen = crate::debug::adapters::Launch {
+                program: program.text().trim().to_string(),
+                arguments: arguments.text().to_string(),
+                folder: folder.text().trim().to_string(),
+                stop_at_start: stop_at_start.is_active(),
+                build_first: build_first.is_active(),
+            };
+            let mut settings = LaunchSettings::load();
+            settings.set(&root, chosen.clone());
+            if let Err(e) = settings.save() {
+                log::warn!("Failed to save debug settings: {}", e);
+            }
+            if let Some(d) = d.upgrade() {
+                d.close();
+            }
+            if let (true, Some(window)) = (start_after, window.upgrade()) {
+                if !chosen.program.is_empty() {
+                    window.debug_start();
+                }
+            }
+        });
+        dialog.present();
+        dialog
+    }
+
+    /// The debug panel, for tests.
+    #[cfg(test)]
+    pub(crate) fn debug_panel_for_test(&self) -> std::rc::Rc<crate::ui::debug_panel::DebugPanel> {
+        self.debug_panel()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn debug_status_for_test(&self) -> Option<crate::debug::session::Status> {
+        self.imp().debug_session.borrow().as_ref().map(|s| s.status())
     }
 
     /// Open Location: a file or folder on a server (sftp://, smb://, ftp://,
@@ -4885,6 +5424,13 @@ mod imp {
         pub project: RefCell<Option<crate::config::Project>>,
         pub recent_projects_menu: RefCell<Option<gio::Menu>>,
         pub saved_macros_menu: RefCell<Option<gio::Menu>>,
+        pub debug_panel: RefCell<Option<std::rc::Rc<crate::ui::debug_panel::DebugPanel>>>,
+        pub debug_session: RefCell<Option<std::rc::Rc<crate::debug::session::Session>>>,
+        /// Breakpoints in files that are not open (open ones keep theirs as
+        /// marks, which follow edits).
+        pub breakpoints: RefCell<crate::debug::session::Breakpoints>,
+        /// Whether debugging waits for the build in progress to succeed.
+        pub debug_after_build: std::cell::Cell<bool>,
         /// Watches the macros file, to list its macros when it changes.
         pub macros_monitor: RefCell<Option<gio::FileMonitor>>,
     }

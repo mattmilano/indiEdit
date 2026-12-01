@@ -148,6 +148,12 @@ impl IndiEditApp {
         // Build and run, as in VS Code.
         self.set_accels_for_action("win.build", &["<Control><Shift>b"]);
         self.set_accels_for_action("win.run", &["F5"]);
+        self.set_accels_for_action("win.debug-start", &["F6"]);
+        self.set_accels_for_action("win.debug-stop", &["<Shift>F6"]);
+        self.set_accels_for_action("win.debug-step-over", &["F10"]);
+        self.set_accels_for_action("win.debug-step-in", &["F11"]);
+        self.set_accels_for_action("win.debug-step-out", &["<Shift>F11"]);
+        self.set_accels_for_action("win.toggle-breakpoint", &["<Control>F9"]);
         self.set_accels_for_action("win.stop", &["<Shift>F5"]);
         self.set_accels_for_action("win.next-error", &["F8"]);
         self.set_accels_for_action("win.previous-error", &["<Shift>F8"]);

@@ -319,6 +319,29 @@ the change. Language servers can be turned off altogether in Preferences.
   is the current file, `%d` its folder, `%e` the file without its extension,
   `%n` its name, and `%p` the project folder.
 
+### Debugging
+
+- **Debug** ▸ Start Debugging (F6) builds the project, and if the build
+  succeeds runs the program under its debugger: GDB for programs built from
+  C, C++, Rust and the like (GDB 14 or later, which speaks the Debug Adapter
+  Protocol itself; lldb-dap is used if GDB is too old), debugpy for Python,
+  and Delve for Go.
+- **Breakpoints**: Shift+click in the gutter, or Ctrl+F9 on the line (a
+  plain click there is still a bookmark). They follow their lines as you
+  edit, can be added and removed while the program runs, and are kept for
+  files that are closed.
+- When the program stops, at a breakpoint or a step, its line is marked and
+  shown, and the Debug tab of the bottom panel shows where it is: the call
+  stack (choose a call to go to it and see its variables), the variables,
+  opened out as deep as you like, and the program's output, with a line to
+  evaluate expressions (or give the debugger commands, such as GDB's
+  `print`). Continue (F6), Step Over (F10), Step Into (F11), Step Out
+  (Shift+F11), Pause, and Stop (Shift+F6) are in the menu and the tab.
+- **Debug Settings** say what to run: the program (guessed from the project:
+  Cargo's debug build, the program the Run command starts, the Python file,
+  the Go package), its arguments, the folder it runs in, whether to build
+  first, and whether to stop at the start. They are kept for each project.
+
 ### Spelling
 
 Misspelled words are underlined as you type: everywhere in prose (plain
@@ -560,6 +583,17 @@ In the find field, Up and Down recall previous searches.
 | Shift+F5 | Stop |
 | F8 | Next problem (the build's, or the language servers') |
 | Shift+F8 | Previous problem |
+
+### Debug
+| Shortcut | Action |
+|----------|--------|
+| F6 | Start debugging, or continue |
+| Shift+F6 | Stop debugging |
+| F10 | Step over |
+| F11 | Step into |
+| Shift+F11 | Step out |
+| Ctrl+F9 | Toggle breakpoint |
+| Shift+click in the gutter | Toggle breakpoint |
 
 ### Code
 | Shortcut | Action |

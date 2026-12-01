@@ -91,6 +91,7 @@ fn widgets() {
     check_snippets();
     super::macro_tests::check_macro_playback();
     super::cursor_tests::check_cursors();
+    super::debug_tests::check_debug_session();
     check_sidebar();
     check_results_table();
     check_goto_line_on_fresh_editor();
@@ -119,6 +120,7 @@ fn widgets() {
     super::project_tests::check_projects();
     super::macro_tests::check_macro_window();
     super::remote_tests::check_remote_documents();
+    super::debug_tests::check_debugging_in_window();
 }
 
 /// Snippets: a trigger and Tab, places to type, the selection kept, the

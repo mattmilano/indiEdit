@@ -68,6 +68,10 @@ fn build_mark_category(severity: Severity) -> &'static str {
 
 /// The GtkSourceView mark category for bookmarks.
 const BOOKMARK: &str = "bookmark";
+/// The mark category for debugger breakpoints.
+const BREAKPOINT: &str = "breakpoint";
+/// The mark category for where a paused program is.
+const EXECUTION: &str = "execution";
 
 /// Something the user can do from the editor's notification banner.
 pub type BannerAction = (String, Box<dyn Fn(&EditorView)>);
@@ -553,14 +557,106 @@ impl EditorView {
         source_view.set_mark_attributes(BOOKMARK, &attributes, 10);
         source_view.set_show_line_marks(true);
 
+        // Breakpoints: a red dot; and where a paused program is, an arrow.
+        let attributes = sourceview5::MarkAttributes::new();
+        attributes.set_pixbuf(&breakpoint_dot());
+        attributes.set_background(&gtk4::gdk::RGBA::new(0.85, 0.2, 0.2, 0.16));
+        source_view.set_mark_attributes(BREAKPOINT, &attributes, 20);
+        let attributes = sourceview5::MarkAttributes::new();
+        attributes.set_icon_name("go-next-symbolic");
+        attributes.set_background(&gtk4::gdk::RGBA::new(0.95, 0.78, 0.2, 0.32));
+        source_view.set_mark_attributes(EXECUTION, &attributes, 30);
+
+        // A click adds or removes a bookmark; with Shift, a breakpoint.
         let editor = self.downgrade();
-        source_view.connect_line_mark_activated(move |_, iter, button, _, presses| {
+        source_view.connect_line_mark_activated(move |_, iter, button, state, presses| {
             if button == 1 && presses == 1 {
                 if let Some(editor) = editor.upgrade() {
-                    editor.toggle_bookmark_at(iter.line());
+                    if state.contains(gtk4::gdk::ModifierType::SHIFT_MASK) {
+                        editor.toggle_breakpoint_at(iter.line());
+                    } else {
+                        editor.toggle_bookmark_at(iter.line());
+                    }
                 }
             }
         });
+    }
+
+    /// Add or remove a breakpoint on the cursor's line.
+    pub fn toggle_breakpoint(&self) {
+        let line = self.cursor_position().0 - 1;
+        self.toggle_breakpoint_at(line);
+    }
+
+    /// Add or remove a breakpoint on `line` (0-based), and tell whoever
+    /// follows them.
+    pub fn toggle_breakpoint_at(&self, line: i32) {
+        let Some(buffer) = self.source_buffer() else { return };
+        let Some(start) = buffer.iter_at_line(line) else { return };
+        let mut end = start;
+        if !end.ends_line() {
+            end.forward_to_line_end();
+        }
+        let here = buffer.source_marks_at_line(line, Some(BREAKPOINT));
+        if here.is_empty() {
+            let mark = sourceview5::Mark::builder().category(BREAKPOINT).left_gravity(false).build();
+            buffer.add_mark(&mark, &start);
+        } else {
+            for mark in here {
+                buffer.delete_mark(&mark);
+            }
+        }
+        if let Some(callback) = self.imp().breakpoints_callback.borrow().as_ref() {
+            callback(self);
+        }
+    }
+
+    /// The lines (1-based) with breakpoints, in order.
+    pub fn breakpoint_lines(&self) -> Vec<u32> {
+        let Some(buffer) = self.source_buffer() else { return Vec::new() };
+        (0..buffer.line_count())
+            .filter(|line| !buffer.source_marks_at_line(*line, Some(BREAKPOINT)).is_empty())
+            .map(|line| line as u32 + 1)
+            .collect()
+    }
+
+    /// Put breakpoints on `lines` (1-based), and nowhere else.
+    pub fn set_breakpoint_lines(&self, lines: &[u32]) {
+        let Some(buffer) = self.source_buffer() else { return };
+        buffer.remove_source_marks(&buffer.start_iter(), &buffer.end_iter(), Some(BREAKPOINT));
+        for line in lines {
+            if let Some(start) = buffer.iter_at_line(*line as i32 - 1) {
+                let mark = sourceview5::Mark::builder().category(BREAKPOINT).left_gravity(false).build();
+                buffer.add_mark(&mark, &start);
+            }
+        }
+    }
+
+    /// Be told when a breakpoint is added or removed here.
+    pub fn connect_breakpoints_changed<F: Fn(&EditorView) + 'static>(&self, callback: F) {
+        self.imp().breakpoints_callback.replace(Some(Box::new(callback)));
+    }
+
+    /// Mark `line` (1-based) as where the paused program is, or no line.
+    pub fn show_execution_line(&self, line: Option<u32>) {
+        let Some(buffer) = self.source_buffer() else { return };
+        buffer.remove_source_marks(&buffer.start_iter(), &buffer.end_iter(), Some(EXECUTION));
+        let Some(line) = line else { return };
+        if let Some(start) = buffer.iter_at_line(line as i32 - 1) {
+            buffer.create_source_mark(None, EXECUTION, &start);
+        }
+    }
+
+    /// The line marked as where the paused program is, if any (1-based).
+    pub fn execution_line(&self) -> Option<u32> {
+        let buffer = self.source_buffer()?;
+        (0..buffer.line_count())
+            .find(|line| !buffer.source_marks_at_line(*line, Some(EXECUTION)).is_empty())
+            .map(|line| line as u32 + 1)
+    }
+
+    fn source_buffer(&self) -> Option<sourceview5::Buffer> {
+        self.text_buffer().and_then(|b| b.downcast::<sourceview5::Buffer>().ok())
     }
 
     /// The file this document is saved as, if any.
@@ -2880,6 +2976,33 @@ fn dismiss_action() -> BannerAction {
     ("OK".to_string(), Box::new(|editor: &EditorView| editor.hide_banner()))
 }
 
+/// A red dot for breakpoints in the gutter (a symbolic icon would be
+/// drawn in the text's colour).
+fn breakpoint_dot() -> gtk4::gdk_pixbuf::Pixbuf {
+    const SIZE: usize = 32;
+    let mut pixels = vec![0u8; SIZE * SIZE * 4];
+    let centre = (SIZE as f64 - 1.0) / 2.0;
+    let radius = SIZE as f64 * 0.38;
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let distance = ((x as f64 - centre).powi(2) + (y as f64 - centre).powi(2)).sqrt();
+            // Smooth edged.
+            let coverage = (radius + 0.5 - distance).clamp(0.0, 1.0);
+            let at = (y * SIZE + x) * 4;
+            pixels[at..at + 4].copy_from_slice(&[0xd9, 0x30, 0x30, (coverage * 255.0) as u8]);
+        }
+    }
+    gtk4::gdk_pixbuf::Pixbuf::from_bytes(
+        &glib::Bytes::from_owned(pixels),
+        gtk4::gdk_pixbuf::Colorspace::Rgb,
+        true,
+        8,
+        SIZE as i32,
+        SIZE as i32,
+        (SIZE * 4) as i32,
+    )
+}
+
 /// Give the editor banner its tint, once per display.
 fn install_banner_style() {
     thread_local! {
@@ -2999,6 +3122,7 @@ mod imp {
         pub modified_callback: RefCell<Option<Box<dyn Fn(bool)>>>,
         pub cursor_callback: RefCell<Option<Box<dyn Fn(i32, i32)>>>,
         pub notice_callback: RefCell<Option<Box<dyn Fn(&str)>>>,
+        pub breakpoints_callback: RefCell<Option<Box<dyn Fn(&super::EditorView)>>>,
         /// Whether completion is held back for several carets.
         pub cursors_block_completion: Cell<bool>,
         pub minimap: RefCell<Option<sourceview5::Map>>,
@@ -3068,6 +3192,7 @@ mod imp {
                 modified_callback: RefCell::new(None),
                 cursor_callback: RefCell::new(None),
                 notice_callback: RefCell::new(None),
+                breakpoints_callback: RefCell::new(None),
                 cursors_block_completion: Cell::new(false),
                 minimap: RefCell::new(None),
                 auto_close_brackets: Cell::new(true),
