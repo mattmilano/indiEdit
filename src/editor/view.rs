@@ -13,6 +13,9 @@ use sourceview5::prelude::*;
 use std::cell::RefCell;
 use std::path::Path;
 
+/// The GtkSourceView mark category for bookmarks.
+const BOOKMARK: &str = "bookmark";
+
 /// Something the user can do from the editor's notification banner.
 pub type BannerAction = (String, Box<dyn Fn(&EditorView)>);
 
@@ -125,6 +128,7 @@ impl EditorView {
 
         self.connect_buffer_signals();
         self.setup_auto_close_brackets(&source_view);
+        self.setup_bookmarks(&source_view);
 
         // Every document's words feed one shared completion provider, so a
         // word typed in one file can be completed in another.
@@ -132,6 +136,139 @@ impl EditorView {
         completion.set_select_on_show(true);
         shared_words().register(&source_view.buffer());
         self.set_word_completion(settings.word_completion);
+    }
+
+    /// Show bookmarks in the gutter, where a click also adds or removes one.
+    fn setup_bookmarks(&self, source_view: &sourceview5::View) {
+        let attributes = sourceview5::MarkAttributes::new();
+        attributes.set_icon_name("user-bookmarks-symbolic");
+        attributes.set_background(&gtk4::gdk::RGBA::new(0.21, 0.52, 0.89, 0.18));
+        source_view.set_mark_attributes(BOOKMARK, &attributes, 10);
+        source_view.set_show_line_marks(true);
+
+        let editor = self.downgrade();
+        source_view.connect_line_mark_activated(move |_, iter, button, _, presses| {
+            if button == 1 && presses == 1 {
+                if let Some(editor) = editor.upgrade() {
+                    editor.toggle_bookmark_at(iter.line());
+                }
+            }
+        });
+    }
+
+    /// Add a bookmark on the cursor's line, or remove the one there.
+    pub fn toggle_bookmark(&self) {
+        let line = self.cursor_position().0 - 1;
+        self.toggle_bookmark_at(line);
+    }
+
+    /// Add or remove a bookmark on `line` (0-based).
+    pub fn toggle_bookmark_at(&self, line: i32) {
+        let borrow = self.imp().source_view.borrow();
+        let Some(source_view) = borrow.as_ref() else { return };
+        let buffer = source_view.buffer();
+
+        let mut bookmarks = self.imp().bookmarks.borrow_mut();
+        let (here, elsewhere): (Vec<_>, Vec<_>) = bookmarks
+            .drain(..)
+            .partition(|mark| buffer.iter_at_mark(mark).line() == line);
+        *bookmarks = elsewhere;
+        if !here.is_empty() {
+            // Edits can bring two bookmarks onto one line; remove them all.
+            for mark in here {
+                buffer.delete_mark(&mark);
+            }
+            return;
+        }
+        let Some(start) = buffer.iter_at_line(line) else { return };
+        // Right gravity keeps the bookmark with its line's text when a new
+        // line is inserted at the start of it.
+        let mark = sourceview5::Mark::builder().category(BOOKMARK).left_gravity(false).build();
+        buffer.add_mark(&mark, &start);
+        bookmarks.push(mark);
+    }
+
+    /// The bookmarked lines (0-based), in order.
+    pub fn bookmarked_lines(&self) -> Vec<i32> {
+        let borrow = self.imp().source_view.borrow();
+        let Some(source_view) = borrow.as_ref() else { return Vec::new() };
+        let buffer = source_view.buffer();
+        let mut lines: Vec<i32> = self
+            .imp()
+            .bookmarks
+            .borrow()
+            .iter()
+            .map(|mark| buffer.iter_at_mark(mark).line())
+            .collect();
+        lines.sort_unstable();
+        lines.dedup();
+        lines
+    }
+
+    /// Move to the next bookmark after the cursor's line (or the previous one
+    /// before it), wrapping around the document. Returns false if there are
+    /// no bookmarks.
+    pub fn goto_bookmark(&self, forward: bool) -> bool {
+        let lines = self.bookmarked_lines();
+        let current = self.cursor_position().0 - 1;
+        let target = if forward {
+            lines.iter().find(|&&l| l > current).or(lines.first())
+        } else {
+            lines.iter().rev().find(|&&l| l < current).or(lines.last())
+        };
+        match target {
+            Some(&line) => {
+                self.goto_line(line + 1);
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn clear_bookmarks(&self) {
+        let borrow = self.imp().source_view.borrow();
+        let Some(source_view) = borrow.as_ref() else { return };
+        let buffer = source_view.buffer();
+        for mark in self.imp().bookmarks.borrow_mut().drain(..) {
+            buffer.delete_mark(&mark);
+        }
+    }
+
+    /// Run `replace`, which rewrites the whole text, keeping bookmarks on the
+    /// same line numbers. Otherwise every bookmark would collapse onto one
+    /// line when its text is deleted and re-inserted.
+    fn keeping_bookmarks<T>(&self, replace: impl FnOnce() -> T) -> T {
+        let Some(buffer) = self.imp().source_view.borrow().as_ref().map(|v| v.buffer()) else {
+            return replace();
+        };
+        // One mark per line, in line order, remembering each mark's line.
+        let mut placed: Vec<(i32, sourceview5::Mark)> = self
+            .imp()
+            .bookmarks
+            .borrow_mut()
+            .drain(..)
+            .map(|mark| (buffer.iter_at_mark(&mark).line(), mark))
+            .collect();
+        placed.sort_by_key(|(line, _)| *line);
+        let mut kept: Vec<(i32, sourceview5::Mark)> = Vec::with_capacity(placed.len());
+        for (line, mark) in placed {
+            if kept.last().map(|(l, _)| *l) == Some(line) {
+                buffer.delete_mark(&mark);
+            } else {
+                kept.push((line, mark));
+            }
+        }
+
+        let result = replace();
+
+        let last = (buffer.line_count() - 1).max(0);
+        for (line, mark) in &kept {
+            if let Some(iter) = buffer.iter_at_line((*line).min(last)) {
+                buffer.move_mark(mark, &iter);
+            }
+        }
+        *self.imp().bookmarks.borrow_mut() = kept.into_iter().map(|(_, mark)| mark).collect();
+        result
     }
 
     /// Offer completions for words from the open documents as you type (and
@@ -354,7 +491,7 @@ impl EditorView {
         let (bytes, disk_state) = disk::read(&path)?;
         let decoded = codec::decode(&bytes, Some(encoding))?;
         let line = self.cursor_position().0;
-        self.replace_text(&decoded.text)?;
+        self.keeping_bookmarks(|| self.replace_text(&decoded.text))?;
         self.place_cursor_on_line(line);
         self.imp().forced_encoding.set(Some(encoding));
         self.finish_load(&path, &decoded, disk_state);
@@ -382,12 +519,13 @@ impl EditorView {
         let line = self.cursor_position().0;
         let scroll = self.imp().scrolled_window.borrow().as_ref().map(|s| s.vadjustment().value());
 
-        if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
-            let buffer = source_view.buffer();
-            buffer.begin_user_action();
-            buffer.delete(&mut buffer.start_iter(), &mut buffer.end_iter());
-            buffer.insert(&mut buffer.start_iter(), &decoded.text);
-            buffer.end_user_action();
+        if let Some(buffer) = self.imp().source_view.borrow().as_ref().map(|v| v.buffer()) {
+            self.keeping_bookmarks(|| {
+                buffer.begin_user_action();
+                buffer.delete(&mut buffer.start_iter(), &mut buffer.end_iter());
+                buffer.insert(&mut buffer.start_iter(), &decoded.text);
+                buffer.end_user_action();
+            });
         }
         self.place_cursor_on_line(line);
         if let (Some(value), Some(scrolled)) = (scroll, self.imp().scrolled_window.borrow().as_ref()) {
@@ -1485,11 +1623,20 @@ impl EditorView {
 
             let start_offset = start.offset();
 
-            buffer.begin_user_action();
-            buffer.delete(&mut start, &mut end);
-            let mut insert_iter = buffer.iter_at_offset(start_offset);
-            buffer.insert(&mut insert_iter, &transformed);
-            buffer.end_user_action();
+            let mut replace = || {
+                buffer.begin_user_action();
+                buffer.delete(&mut start, &mut end);
+                let mut insert_iter = buffer.iter_at_offset(start_offset);
+                buffer.insert(&mut insert_iter, &transformed);
+                buffer.end_user_action();
+            };
+            if had_selection {
+                // Bookmarks outside the selection move with the text as usual.
+                replace();
+            } else {
+                // The whole document is rewritten: keep bookmarks on their lines.
+                self.keeping_bookmarks(replace);
+            }
 
             let new_start = buffer.iter_at_offset(start_offset);
             let new_end = buffer.iter_at_offset(start_offset + transformed.chars().count() as i32);
@@ -1694,6 +1841,7 @@ mod imp {
         pub auto_close_brackets: Cell<bool>,
         /// Whether the shared word-completion provider is attached.
         pub word_completion: Cell<bool>,
+        pub bookmarks: RefCell<Vec<sourceview5::Mark>>,
     }
 
     impl Default for EditorView {
@@ -1720,6 +1868,7 @@ mod imp {
                 minimap: RefCell::new(None),
                 auto_close_brackets: Cell::new(true),
                 word_completion: Cell::new(false),
+                bookmarks: RefCell::new(Vec::new()),
             }
         }
     }

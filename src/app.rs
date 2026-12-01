@@ -111,6 +111,11 @@ impl IndiEditApp {
         // Search and compare.
         self.set_accels_for_action("win.find-differences", &["<Control><Shift>d"]);
 
+        // Bookmarks, on the F2 keys as in Visual Studio and Notepad++.
+        self.set_accels_for_action("win.toggle-bookmark", &["<Control>F2"]);
+        self.set_accels_for_action("win.next-bookmark", &["F2"]);
+        self.set_accels_for_action("win.previous-bookmark", &["<Shift>F2"]);
+
         // Preview joins the F4/F9 panel-toggle family.
         self.set_accels_for_action("win.toggle-preview", &["F7"]);
 

@@ -91,6 +91,86 @@ fn widgets() {
     check_file_formats();
     check_disk_changes();
     check_word_completion();
+    check_bookmarks();
+}
+
+/// Bookmarks toggle, follow their lines through edits, wrap around when
+/// navigating, and survive whole-document rewrites and reloads.
+fn check_bookmarks() {
+    use sourceview5::prelude::*;
+
+    let tree = TempTree::new(&[]);
+    let text: String = (1..=10).map(|i| format!("line {i}\n")).collect();
+    tree.write("marks.txt", &text);
+    let path = tree.path().join("marks.txt");
+    let editor = EditorView::new(&Settings::default());
+    editor.load_file(&path).unwrap();
+    let window = gtk4::Window::new();
+    window.set_default_size(500, 300);
+    window.set_child(Some(&editor));
+    window.present();
+    pump(200);
+    let view = editor.source_view().unwrap();
+    let buffer = view.buffer();
+    assert!(view.shows_line_marks(), "the gutter should show bookmarks");
+
+    // Toggling adds a bookmark on the cursor's line, and removes it again.
+    editor.goto_line(3);
+    editor.toggle_bookmark();
+    editor.goto_line(7);
+    editor.toggle_bookmark();
+    assert_eq!(editor.bookmarked_lines(), vec![2, 6]);
+    editor.toggle_bookmark();
+    assert_eq!(editor.bookmarked_lines(), vec![2]);
+    editor.toggle_bookmark();
+
+    // Clicking the gutter toggles too.
+    let line9 = buffer.iter_at_line(8).unwrap();
+    view.emit_by_name::<()>(
+        "line-mark-activated",
+        &[&line9, &1u32, &gtk4::gdk::ModifierType::empty(), &1i32],
+    );
+    assert_eq!(editor.bookmarked_lines(), vec![2, 6, 8]);
+
+    // Next and previous wrap around the document.
+    editor.goto_line(1);
+    let mut visited = Vec::new();
+    for _ in 0..4 {
+        assert!(editor.goto_bookmark(true));
+        visited.push(editor.cursor_position().0);
+    }
+    assert_eq!(visited, vec![3, 7, 9, 3]);
+    assert!(editor.goto_bookmark(false));
+    assert_eq!(editor.cursor_position().0, 9, "previous from the first wraps to the last");
+
+    // A bookmark stays with its text: a line inserted above, or a new line
+    // started at the very beginning of the bookmarked line, pushes it down.
+    buffer.insert(&mut buffer.start_iter(), "new first line\n");
+    assert_eq!(editor.bookmarked_lines(), vec![3, 7, 9]);
+    let mut start_of_line4 = buffer.iter_at_line(3).unwrap();
+    buffer.insert(&mut start_of_line4, "\n");
+    assert_eq!(editor.bookmarked_lines(), vec![4, 8, 10]);
+    let line5 = buffer.iter_at_line(4).unwrap();
+    let mut end5 = line5;
+    end5.forward_to_line_end();
+    assert_eq!(buffer.text(&line5, &end5, false), "line 3");
+
+    // Rewriting the whole document (a Text menu command) keeps line numbers.
+    editor.apply_transform(true, |t| t.to_uppercase());
+    assert_eq!(editor.bookmarked_lines(), vec![4, 8, 10]);
+
+    // So does reloading the file; bookmarks past its new end move to the
+    // last line.
+    editor.reload().unwrap();
+    assert_eq!(editor.bookmarked_lines(), vec![4, 8, 10]);
+    tree.write("marks.txt", "a\nb\nc\nd\ne\n");
+    editor.reload().unwrap();
+    assert_eq!(editor.bookmarked_lines(), vec![4, 5]);
+
+    editor.clear_bookmarks();
+    assert!(editor.bookmarked_lines().is_empty());
+    assert!(!editor.goto_bookmark(true));
+    window.close();
 }
 
 /// Word completion is on by default, and the preference attaches and detaches

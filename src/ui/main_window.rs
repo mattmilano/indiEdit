@@ -447,6 +447,13 @@ impl MainWindow {
         search_nav.append(Some("Go to Symbol..."), Some("win.goto-symbol"));
         search_menu.append_section(None, &search_nav);
 
+        let bookmarks = gio::Menu::new();
+        bookmarks.append(Some("Toggle Bookmark"), Some("win.toggle-bookmark"));
+        bookmarks.append(Some("Next Bookmark"), Some("win.next-bookmark"));
+        bookmarks.append(Some("Previous Bookmark"), Some("win.previous-bookmark"));
+        bookmarks.append(Some("Clear Bookmarks"), Some("win.clear-bookmarks"));
+        search_menu.append_section(None, &bookmarks);
+
         menu.append_submenu(Some("Search"), &search_menu);
 
         // View menu
@@ -1027,6 +1034,22 @@ impl MainWindow {
             .build();
 
         self.add_action_entries([line_ending, encoding, reopen, reload]);
+
+        let bookmark_actions = [
+            gio::ActionEntry::builder("toggle-bookmark")
+                .activate(|win: &Self, _, _| win.editor_action(|e| e.toggle_bookmark()))
+                .build(),
+            gio::ActionEntry::builder("next-bookmark")
+                .activate(|win: &Self, _, _| win.editor_action(|e| { e.goto_bookmark(true); }))
+                .build(),
+            gio::ActionEntry::builder("previous-bookmark")
+                .activate(|win: &Self, _, _| win.editor_action(|e| { e.goto_bookmark(false); }))
+                .build(),
+            gio::ActionEntry::builder("clear-bookmarks")
+                .activate(|win: &Self, _, _| win.editor_action(|e| e.clear_bookmarks()))
+                .build(),
+        ];
+        self.add_action_entries(bookmark_actions);
 
         // Changes made while the user was in another program are picked up as
         // soon as they come back, even where file monitoring is unavailable
