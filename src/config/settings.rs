@@ -2,7 +2,13 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
 
+/// The user's preferences, stored in `settings.toml`.
+///
+/// Fields missing from the file take their default values, so a settings file
+/// from an older version, which lacks newer fields, still loads instead of
+/// being discarded wholesale.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Settings {
     pub window_width: i32,
     pub window_height: i32,
@@ -30,6 +36,14 @@ pub struct Settings {
     pub bracket_matching: bool,
     pub auto_close_brackets: bool,
     pub recent_files_limit: usize,
+    /// Offer completions for words found in the open documents.
+    pub word_completion: bool,
+    /// Edit with Vim key bindings.
+    pub vim_mode: bool,
+    /// Match each file's existing indentation (tabs or spaces, and width).
+    pub detect_indentation: bool,
+    /// Apply settings from `.editorconfig` files.
+    pub use_editorconfig: bool,
 }
 
 impl Default for Settings {
@@ -61,6 +75,10 @@ impl Default for Settings {
             bracket_matching: true,
             auto_close_brackets: true,
             recent_files_limit: 20,
+            word_completion: true,
+            vim_mode: false,
+            detect_indentation: true,
+            use_editorconfig: true,
         }
     }
 }
@@ -107,5 +125,31 @@ impl Settings {
 
     pub fn font_description(&self) -> String {
         format!("{} {}", self.font_family, self.font_size)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn older_settings_files_keep_their_values() {
+        // A file written before newer settings existed.
+        let old = "font_size = 15\ntab_width = 2\nuse_spaces = false\n";
+        let settings: Settings = toml::from_str(old).expect("old settings file loads");
+        assert_eq!(settings.font_size, 15);
+        assert_eq!(settings.tab_width, 2);
+        assert!(!settings.use_spaces);
+        assert!(settings.word_completion, "missing fields take their defaults");
+    }
+
+    #[test]
+    fn settings_round_trip() {
+        let mut settings = Settings::default();
+        settings.vim_mode = true;
+        let text = toml::to_string_pretty(&settings).unwrap();
+        let back: Settings = toml::from_str(&text).unwrap();
+        assert!(back.vim_mode);
+        assert_eq!(back.font_family, settings.font_family);
     }
 }

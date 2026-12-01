@@ -90,6 +90,35 @@ fn widgets() {
     check_unsaved_changes();
     check_file_formats();
     check_disk_changes();
+    check_word_completion();
+}
+
+/// Word completion is on by default, and the preference attaches and detaches
+/// the provider exactly once each way. (That the provider then completes
+/// words across documents was checked by hand: GtkSourceView indexes words
+/// five seconds after a change, too slow for this suite.)
+fn check_word_completion() {
+    use sourceview5::prelude::*;
+
+    let editor = EditorView::new(&Settings::default());
+    let completion = editor.source_view().unwrap().completion();
+    let attached = Rc::new(std::cell::Cell::new(1)); // attached at construction
+    let counter = attached.clone();
+    completion.connect_provider_added(move |_, _| counter.set(counter.get() + 1));
+    let counter = attached.clone();
+    completion.connect_provider_removed(move |_, _| counter.set(counter.get() - 1));
+
+    editor.set_word_completion(false);
+    editor.set_word_completion(false);
+    assert_eq!(attached.get(), 0);
+    editor.set_word_completion(true);
+    editor.set_word_completion(true);
+    assert_eq!(attached.get(), 1);
+
+    let mut settings = Settings::default();
+    settings.word_completion = false;
+    editor.update_settings(&settings);
+    assert_eq!(attached.get(), 0, "turning the preference off should detach the provider");
 }
 
 /// Press the notice button labelled `label`.

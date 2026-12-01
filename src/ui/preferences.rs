@@ -330,8 +330,35 @@ impl PreferencesDialog {
             let _ = s.save();
         });
 
+        Self::add_check(
+            &content,
+            settings,
+            "Suggest completions from words in open documents",
+            s.word_completion,
+            |s, on| s.word_completion = on,
+        );
+
         frame.set_child(Some(&content));
         page.append(&frame);
+    }
+
+    /// A check box bound to one setting, saved as soon as it changes.
+    fn add_check(
+        content: &gtk4::Box,
+        settings: &Rc<RefCell<Settings>>,
+        label: &str,
+        value: bool,
+        apply: fn(&mut Settings, bool),
+    ) {
+        let check = gtk4::CheckButton::with_label(label);
+        check.set_active(value);
+        content.append(&check);
+        let settings = settings.clone();
+        check.connect_toggled(move |btn| {
+            let mut s = settings.borrow_mut();
+            apply(&mut s, btn.is_active());
+            let _ = s.save();
+        });
     }
 
     fn build_files_page(notebook: &gtk4::Notebook, settings: &Rc<RefCell<Settings>>) {

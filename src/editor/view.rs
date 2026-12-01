@@ -125,6 +125,30 @@ impl EditorView {
 
         self.connect_buffer_signals();
         self.setup_auto_close_brackets(&source_view);
+
+        // Every document's words feed one shared completion provider, so a
+        // word typed in one file can be completed in another.
+        let completion = source_view.completion();
+        completion.set_select_on_show(true);
+        shared_words().register(&source_view.buffer());
+        self.set_word_completion(settings.word_completion);
+    }
+
+    /// Offer completions for words from the open documents as you type (and
+    /// on Ctrl+Space).
+    pub fn set_word_completion(&self, enabled: bool) {
+        if self.imp().word_completion.get() == enabled {
+            return;
+        }
+        if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
+            let completion = source_view.completion();
+            if enabled {
+                completion.add_provider(&shared_words());
+            } else {
+                completion.remove_provider(&shared_words());
+            }
+            self.imp().word_completion.set(enabled);
+        }
     }
 
     fn setup_auto_close_brackets(&self, source_view: &sourceview5::View) {
@@ -896,6 +920,8 @@ impl EditorView {
             minimap.set_visible(settings.show_minimap);
         }
 
+        self.set_word_completion(settings.word_completion);
+
         // Update font
         self.update_font(settings);
     }
@@ -1538,6 +1564,18 @@ impl EditorView {
     }
 }
 
+/// The completion provider that indexes the words of every open document.
+fn shared_words() -> sourceview5::CompletionWords {
+    thread_local! {
+        static WORDS: sourceview5::CompletionWords = sourceview5::CompletionWords::builder()
+            .title("Words")
+            // Two-letter words are not worth a popup.
+            .minimum_word_size(3)
+            .build();
+    }
+    WORDS.with(|words| words.clone())
+}
+
 /// A banner button that just closes the banner.
 fn dismiss_action() -> BannerAction {
     ("OK".to_string(), Box::new(|editor: &EditorView| editor.hide_banner()))
@@ -1654,6 +1692,8 @@ mod imp {
         pub cursor_callback: RefCell<Option<Box<dyn Fn(i32, i32)>>>,
         pub minimap: RefCell<Option<sourceview5::Map>>,
         pub auto_close_brackets: Cell<bool>,
+        /// Whether the shared word-completion provider is attached.
+        pub word_completion: Cell<bool>,
     }
 
     impl Default for EditorView {
@@ -1679,6 +1719,7 @@ mod imp {
                 cursor_callback: RefCell::new(None),
                 minimap: RefCell::new(None),
                 auto_close_brackets: Cell::new(true),
+                word_completion: Cell::new(false),
             }
         }
     }
@@ -1690,7 +1731,14 @@ mod imp {
         type ParentType = gtk4::Box;
     }
 
-    impl ObjectImpl for EditorView {}
+    impl ObjectImpl for EditorView {
+        fn dispose(&self) {
+            // Stop offering this document's words once its tab is gone.
+            if let Some(view) = self.source_view.borrow().as_ref() {
+                super::shared_words().unregister(&view.buffer());
+            }
+        }
+    }
     impl WidgetImpl for EditorView {}
     impl BoxImpl for EditorView {}
 }
