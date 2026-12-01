@@ -4,7 +4,9 @@ A high-performance text editor for Linux, built with GTK4 and Rust.
 
 ## Features
 
-- **High Performance**: Handle large files (100+ MB) without performance degradation using rope data structures and memory-mapped file loading
+- **Large Files**: multi-megabyte files open in well under a second, and the
+  editor stays responsive while GTK finishes laying out very large ones in the
+  background
 - **Syntax Highlighting**: Support for 50+ programming languages via GtkSourceView 5
 - **Tabbed Interface**: Multiple document editing with tab support
 - **Split Panes**: View multiple files side by side
@@ -13,6 +15,35 @@ A high-performance text editor for Linux, built with GTK4 and Rust.
 - **Global Search**: Search across all files with regular expression support
 - **Session Management**: Optionally restore previous session on startup
 - **Keyboard-Driven**: Extensive keyboard shortcuts for efficient editing
+
+### Working with Files
+
+indiEdit changes nothing in a file that you did not edit: opening a file and
+saving it reproduces it byte for byte.
+
+- **Encodings**: opens UTF-8, UTF-16, and legacy encodings such as
+  Windows-1252 (Latin-1), ISO-8859, KOI8-R, Shift_JIS, GBK, and Big5, detecting
+  which one a file uses, and saves it back the same way. Document ▸ Encoding
+  chooses the encoding to save in; Document ▸ Reopen with Encoding reads a file
+  again when its encoding was guessed wrong.
+- **Line Endings**: keeps a file's LF, CRLF, or CR line endings, including on
+  the lines you add. Document ▸ Line Endings converts a file to another style.
+  The status bar shows each document's encoding and line ending.
+- **Honest Saving**: when a file cannot be reproduced exactly (it mixes line
+  endings, or has bytes that are not valid in its encoding), a notice explains
+  what saving will do, and saving asks first if it would alter bytes you did
+  not edit. Saving refuses an encoding that cannot represent the text rather
+  than writing substitutes. Binary files are refused rather than opened in a
+  damaged form.
+- **Changes on Disk**: when another program changes an open file, a document
+  without unsaved changes reloads to show the new version. One with unsaved
+  changes is left alone, with a notice offering to reload (Undo brings your
+  text back) or keep your version. Saving never silently overwrites another
+  program's changes, and a file that is deleted or moved is flagged.
+  Document ▸ Reload from Disk reads a file again at any time.
+- **Unsaved Work**: closing a tab or window, or quitting, offers to save every
+  document with unsaved changes first. Saves replace the file in a single step,
+  so a failure part way through leaves the previous version intact.
 
 ### Text Transformations
 
@@ -143,17 +174,21 @@ indiedit
 cargo test --bin indiedit
 ```
 
-The text transformations, symbol scanner, folding, diff engine, and markup
-renderer are implemented as UI-free modules under `src/editor/` so they can be
-tested without a display. The suite also checks that every shortcut advertised
-in the keyboard-shortcuts window is actually bound to an action, and that no
+The text transformations, symbol scanner, folding, diff engine, markup
+renderer, file encoding and line-ending handling, and on-disk change detection
+are implemented as UI-free modules under `src/editor/` so they can be tested
+without a display. The suite also checks that every shortcut advertised in the
+keyboard-shortcuts window is actually bound to an action, and that no
 accelerator is bound twice.
 
-One test (`ui::widget_tests`) builds the sidebar file tree and the
-find-in-files results table, renders them in a window, and checks what appears
-on screen. It needs a display: from a desktop session it runs as part of the
-normal command above, and without one it skips. On a headless machine, run the
-suite under a virtual display instead:
+One test (`ui::widget_tests`) builds the real widgets (the sidebar file tree,
+the find-in-files results table, editor tabs) in a window and checks both what
+they show and what they write to disk: unsaved changes being tracked and saved
+to the right files, encodings and line endings surviving an edit and a save,
+and the response to files that other programs change, delete, and restore. It
+needs a display: from a desktop session it runs as part of the normal command
+above, and without one it skips. On a headless machine, run the suite under a
+virtual display instead:
 
 ```bash
 xvfb-run -a cargo test --bin indiedit

@@ -13,7 +13,8 @@
     </p>
     <p>Features include:</p>
     <ul>
-      <li>Handle large files (100+ MB) without performance degradation</li>
+      <li>Opens files in all common encodings and keeps their encoding and line endings intact</li>
+      <li>Offers to save unsaved work before closing, and notices files changed by other programs</li>
       <li>Syntax highlighting for 50+ programming languages</li>
       <li>Tabbed interface with split pane support</li>
       <li>Integrated file browser</li>
