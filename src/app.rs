@@ -229,7 +229,7 @@ impl IndiEditApp {
             .website("https://github.com/mattmilano/indiEdit")
             .website_label("GitHub Repository")
             .authors(vec!["Matt Milano"])
-            .copyright("© 2026 Matt Milano")
+            .copyright("© 2026 Indomitus Group, LLC")
             .comments("A high-performance text editor for Linux")
             .modal(true)
             .build();

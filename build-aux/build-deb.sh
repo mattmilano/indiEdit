@@ -62,7 +62,7 @@ Upstream-Contact: $maintainer
 Source: https://github.com/mattmilano/indiEdit
 
 Files: *
-Copyright: 2026 Matt Milano
+Copyright: 2026 Indomitus Group, LLC
 License: GPL-3.0+
  This program is free software: you can redistribute it and/or modify
  it under the terms of the GNU General Public License as published by
