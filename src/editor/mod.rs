@@ -1,4 +1,5 @@
 pub mod brackets;
+pub mod counts;
 pub mod build;
 pub mod codec;
 pub mod diff;

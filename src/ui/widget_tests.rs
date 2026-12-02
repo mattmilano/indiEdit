@@ -137,6 +137,67 @@ fn widgets() {
     check_preview_colors();
     check_preview_place();
     check_searching();
+    check_word_count();
+}
+
+/// The status bar counts the words and characters of the document in front,
+/// or of the selection out of it, keeping up with typing and tab changes.
+fn check_word_count() {
+    let tree = TempTree::new(&[]);
+    tree.write("a.txt", "one two three four\n");
+    tree.write("b.txt", "The insurer\u{2014}it said\n");
+    let app = crate::app::IndiEditApp::new("com.indomitusgroup.indiedit.wordcount");
+    app.set_flags(gtk4::gio::ApplicationFlags::NON_UNIQUE);
+    app.register(gtk4::gio::Cancellable::NONE).unwrap();
+    let window = super::main_window::MainWindow::new(&app, &Settings { session_restore: false, ..Settings::default() });
+    window.set_default_size(1000, 600);
+    window.present();
+    window.open_file(&tree.path().join("a.txt"));
+    pump(100);
+    let bar = window.status_bar_for_test();
+    let counted = |want: &str| pump_until(|| bar.count_text() == want, 2000);
+    assert!(counted("4 words, 18 characters"), "{}", bar.count_text());
+
+    // At the left end of the status bar, beside the line and column.
+    let mut labels = Vec::new();
+    let mut child = bar.first_child();
+    while let Some(c) = child {
+        if let Some(label) = c.downcast_ref::<gtk4::Label>() {
+            labels.push(label.clone());
+        }
+        child = c.next_sibling();
+    }
+    assert!(labels[0].text().starts_with("Ln "), "{}", labels[0].text());
+    assert_eq!(labels[1].text(), "4 words, 18 characters");
+    let x = labels[1].compute_point(&bar, &gtk4::graphene::Point::new(0.0, 0.0)).unwrap().x();
+    assert!(x < bar.width() as f32 / 3.0, "at {x} of {}", bar.width());
+    assert!(labels[1].tooltip_text().unwrap().contains("15 without spaces"));
+
+    // Typing is counted once it pauses.
+    let a = window.current_editor().unwrap();
+    let buffer = a.text_buffer().unwrap();
+    buffer.place_cursor(&buffer.end_iter());
+    buffer.insert_at_cursor("five");
+    assert!(counted("5 words, 22 characters"), "{}", bar.count_text());
+
+    // A selection is counted out of the document.
+    buffer.select_range(&buffer.iter_at_offset(4), &buffer.iter_at_offset(13));
+    assert!(counted("2 of 5 words, 9 of 22 characters"), "{}", bar.count_text());
+    assert!(labels[1].tooltip_text().unwrap().contains("Selected: 2 words"), "{:?}", labels[1].tooltip_text());
+    buffer.place_cursor(&buffer.start_iter());
+    assert!(counted("5 words, 22 characters"), "{}", bar.count_text());
+
+    // Another tab: its own count; and back again.
+    window.open_file(&tree.path().join("b.txt"));
+    assert!(counted("4 words, 19 characters"), "{}", bar.count_text());
+    let b = window.current_editor().unwrap();
+    gtk4::prelude::ActionGroupExt::activate_action(&window, "prev-tab", None);
+    assert!(counted("5 words, 22 characters"), "{}", bar.count_text());
+    // A change to a document behind does not touch the count shown.
+    b.text_buffer().unwrap().insert_at_cursor("more words here ");
+    pump(300);
+    assert_eq!(bar.count_text(), "5 words, 22 characters");
+    window.close();
 }
 
 /// Searching: typing goes to the first match from the cursor; next and

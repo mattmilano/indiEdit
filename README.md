@@ -13,6 +13,11 @@ A high-performance text editor for Linux, built with GTK4 and Rust.
   that language the one new documents start in (also Preferences ▸ Files).
   A new document saved as `notes.py` is highlighted as Python, unless you
   chose its language yourself
+- **Word Count**: the status bar counts the words and characters of the
+  document, or of the selection out of the document's ("12 of 1,234
+  words"). Its tooltip adds characters without spaces and lines. A word is
+  text between spaces or dashes with a letter or digit in it, so a lone
+  dash or bullet is not counted; characters leave out line breaks
 - **Tabbed Interface**: Multiple document editing with tab support
 - **Split Panes**: View multiple files side by side
 - **File Browser**: Integrated project sidebar for easy navigation, on the

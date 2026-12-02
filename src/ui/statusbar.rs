@@ -31,6 +31,12 @@ impl StatusBar {
         let separator1 = gtk4::Separator::new(gtk4::Orientation::Vertical);
         self.append(&separator1);
 
+        // Words and characters, of the document or the selection.
+        let count_label = gtk4::Label::new(None);
+        count_label.add_css_class("dim-label");
+        self.append(&count_label);
+        self.imp().count_label.replace(Some(count_label));
+
         let selection_label = gtk4::Label::new(None);
         selection_label.add_css_class("dim-label");
         self.append(&selection_label);
@@ -129,16 +135,54 @@ impl StatusBar {
         }
     }
 
-    pub fn update_selection(&self, lines: usize, chars: usize) {
+    /// The selection: how many lines, when more than one (its words and
+    /// characters are counted beside the document's).
+    pub fn update_selection(&self, lines: usize, _chars: usize) {
         if let Some(label) = self.imp().selection_label.borrow().as_ref() {
-            if lines == 0 && chars == 0 {
-                label.set_text("");
-            } else if lines <= 1 {
-                label.set_text(&format!("{} selected", chars));
-            } else {
-                label.set_text(&format!("{} lines, {} chars", lines, chars));
-            }
+            label.set_text(&if lines > 1 { format!("{} lines selected", lines) } else { String::new() });
         }
+    }
+
+    /// Count `editor`'s words and characters (and its selection's) soon:
+    /// once typing pauses, the document's only when its text has changed.
+    pub fn count_soon(&self, editor: &EditorView) {
+        if let Some(timer) = self.imp().count_timer.take() {
+            timer.remove();
+        }
+        let bar = self.downgrade();
+        let editor = editor.downgrade();
+        let timer = glib::timeout_add_local_once(std::time::Duration::from_millis(150), move || {
+            let (Some(bar), Some(editor)) = (bar.upgrade(), editor.upgrade()) else { return };
+            bar.imp().count_timer.replace(None);
+            bar.count_now(&editor);
+        });
+        self.imp().count_timer.replace(Some(timer));
+    }
+
+    /// Count `editor`'s words and characters, and its selection's, now.
+    pub fn count_now(&self, editor: &EditorView) {
+        use crate::editor::counts;
+        let key = (editor.as_ptr() as usize, editor.edit_count());
+        let cached = self.imp().document_counts.borrow().filter(|(k, _)| *k == key).map(|(_, c)| c);
+        let document = cached.unwrap_or_else(|| {
+            let fresh = counts::count(&editor.text());
+            self.imp().document_counts.replace(Some((key, fresh)));
+            fresh
+        });
+        let selection = editor.text_buffer().and_then(|buffer| {
+            let (start, end) = buffer.selection_bounds()?;
+            Some(counts::count(&buffer.text(&start, &end, false)))
+        });
+        if let Some(label) = self.imp().count_label.borrow().as_ref() {
+            label.set_text(&counts::summary(&document, selection.as_ref()));
+            label.set_tooltip_text(Some(&counts::details(&document, selection.as_ref())));
+        }
+    }
+
+    /// The words and characters shown, for tests.
+    #[cfg(test)]
+    pub(crate) fn count_text(&self) -> String {
+        self.imp().count_label.borrow().as_ref().map(|l| l.text().to_string()).unwrap_or_default()
     }
 
     /// With several carets, say how many (in place of the selection).
@@ -242,6 +286,7 @@ impl StatusBar {
 
         let (sel_lines, sel_chars) = editor.selection_info();
         self.update_selection(sel_lines, sel_chars);
+        self.count_soon(editor);
         self.update_cursors(editor.cursor_count());
 
         self.update_language(&editor.language_name());
@@ -296,6 +341,11 @@ mod imp {
         pub branch_label: RefCell<Option<gtk4::Label>>,
         pub notice_timer: RefCell<Option<glib::SourceId>>,
         pub recording_label: RefCell<Option<gtk4::Label>>,
+        pub count_label: RefCell<Option<gtk4::Label>>,
+        pub count_timer: RefCell<Option<glib::SourceId>>,
+        /// The last document counted: (which editor, its edit count) and
+        /// what it came to, so moving the cursor needs no recount.
+        pub document_counts: RefCell<Option<((usize, u64), crate::editor::counts::Counts)>>,
     }
 
     #[glib::object_subclass]

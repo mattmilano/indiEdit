@@ -1327,6 +1327,16 @@ impl EditorView {
         });
     }
 
+    /// Be told whenever the text changes (replacing whoever was told before).
+    pub fn connect_text_changed(&self, f: impl Fn() + 'static) {
+        self.imp().text_changed_callback.replace(Some(Box::new(f)));
+    }
+
+    /// How many edits the text has had: a different number, different text.
+    pub fn edit_count(&self) -> u64 {
+        self.imp().edits.get()
+    }
+
     /// Which brackets and quotes close themselves as they are typed.
     pub fn closing(&self) -> super::brackets::Closing {
         self.imp().closing.borrow().clone()
@@ -1443,6 +1453,9 @@ impl EditorView {
             source_view.buffer().connect_changed(move |_| {
                 if let Some(view) = view.upgrade() {
                     view.imp().edits.set(view.imp().edits.get() + 1);
+                    if let Some(callback) = view.imp().text_changed_callback.borrow().as_ref() {
+                        callback();
+                    }
                 }
             });
         }
@@ -3170,6 +3183,7 @@ mod imp {
         pub search_context: RefCell<Option<sourceview5::SearchContext>>,
         pub modified_callback: RefCell<Option<Box<dyn Fn(bool)>>>,
         pub cursor_callback: RefCell<Option<Box<dyn Fn(i32, i32)>>>,
+        pub text_changed_callback: RefCell<Option<Box<dyn Fn()>>>,
         pub notice_callback: RefCell<Option<Box<dyn Fn(&str)>>>,
         pub breakpoints_callback: RefCell<Option<Box<dyn Fn(&super::EditorView)>>>,
         /// Whether completion is held back for several carets.
@@ -3244,6 +3258,7 @@ mod imp {
                 search_context: RefCell::new(None),
                 modified_callback: RefCell::new(None),
                 cursor_callback: RefCell::new(None),
+                text_changed_callback: RefCell::new(None),
                 notice_callback: RefCell::new(None),
                 breakpoints_callback: RefCell::new(None),
                 cursors_block_completion: Cell::new(false),

@@ -270,6 +270,21 @@ impl MainWindow {
                 let (lines, chars) = editor.selection_info();
                 status_bar.update_selection(lines, chars);
                 status_bar.update_cursors(editor.cursor_count());
+                status_bar.count_soon(&editor);
+            }
+        });
+
+        // The words and characters follow the text, wherever it changes.
+        let window = self.downgrade();
+        let followed = editor.downgrade();
+        editor.connect_text_changed(move || {
+            let (Some(window), Some(editor)) = (window.upgrade(), followed.upgrade()) else { return };
+            if !window.is_following(&editor) {
+                return;
+            }
+            let status_bar = window.imp().status_bar.borrow().clone();
+            if let Some(status_bar) = status_bar {
+                status_bar.count_soon(&editor);
             }
         });
 
