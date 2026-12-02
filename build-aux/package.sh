@@ -237,6 +237,15 @@ build_appimage() {
 
     # GtkSourceView's languages and colour schemes.
     cp -a "$(pkg-config --variable=prefix gtksourceview-5)/share/gtksourceview-5" "$appdir/usr/share/"
+    # The symbolic icons of GTK's own theme, Adwaita, for systems without it
+    # (not its cache, which lists icons left out).
+    local adwaita=$share/icons/Adwaita
+    if [ -d "$adwaita/symbolic" ]; then
+        mkdir -p "$appdir/usr/share/icons/Adwaita"
+        cp "$adwaita/index.theme" "$appdir/usr/share/icons/Adwaita/"
+        cp -a "$adwaita/symbolic" "$appdir/usr/share/icons/Adwaita/"
+        [ ! -d "$adwaita/symbolic-up-to-32" ] || cp -a "$adwaita/symbolic-up-to-32" "$appdir/usr/share/icons/Adwaita/"
+    fi
     # GTK's settings (its file chooser's, say), with indiEdit's.
     cp "$share"/glib-2.0/schemas/org.gtk.gtk4.*.gschema.xml "$appdir/usr/share/glib-2.0/schemas/"
     glib-compile-schemas "$appdir/usr/share/glib-2.0/schemas"
@@ -258,7 +267,9 @@ build_appimage() {
     fi
     mkdir -p "$appdir/apprun-hooks"
     cat > "$appdir/apprun-hooks/indiedit-environment.sh" <<'EOF'
-# What indiEdit brings with it, ahead of the system's own.
+# What indiEdit brings with it, ahead of the system's own. (APPDIR is the
+# AppImage's folder; AppRun's own, when run unpacked.)
+APPDIR=${APPDIR:-$this_dir}
 export XDG_DATA_DIRS="$APPDIR/usr/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
 export GDK_PIXBUF_MODULE_FILE="$APPDIR/usr/lib/gdk-pixbuf-loaders.cache"
 export GTK_PATH="$APPDIR/usr/lib/gtk-4.0"

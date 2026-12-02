@@ -609,7 +609,8 @@ fetches any that are missing; the `.deb` also recommends Git, the GVfs
 backends (for remote files) and a spelling dictionary, and suggests GDB,
 clangd, python3-pylsp and debugpy. Uninstall with `sudo apt remove indiedit`
 or `sudo dnf remove indiedit`. The AppImage brings its libraries with it
-(GTK, GtkSourceView, VTE and theirs), so it needs nothing installed.
+(GTK, GtkSourceView, VTE and theirs), its languages and its icons, so it
+needs nothing installed.
 
 Each needs at least the system libraries of the machine that built it (the
 AppImage, at least its C library), so build on the oldest system they are to
