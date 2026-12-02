@@ -132,6 +132,78 @@ fn widgets() {
     check_header_bar();
     check_choosing_language();
     check_custom_shortcuts();
+    check_bracket_preferences();
+}
+
+/// Preferences ▸ Editor ▸ Brackets and Quotes: each option sets what it
+/// says, the rest wait on the first, and documents follow on closing.
+fn check_bracket_preferences() {
+    use crate::editor::macros::type_text;
+    Settings { session_restore: false, ..Settings::default() }.save().unwrap();
+    let app = crate::app::IndiEditApp::new("com.indomitusgroup.indiedit.bracketprefs");
+    app.set_flags(gtk4::gio::ApplicationFlags::NON_UNIQUE);
+    app.register(gtk4::gio::Cancellable::NONE).unwrap();
+    let window = super::main_window::MainWindow::new(&app, &Settings { session_restore: false, ..Settings::default() });
+    window.present();
+    window.show_preferences();
+    pump(100);
+    let preferences = gtk4::Window::list_toplevels()
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk4::Window>().ok())
+        .find(|w| w.title().as_deref() == Some("Preferences") && w.is_visible())
+        .expect("Preferences shows");
+    let find = |name: &str| -> gtk4::CheckButton {
+        let mut stack = vec![preferences.clone().upcast::<gtk4::Widget>()];
+        while let Some(widget) = stack.pop() {
+            if widget.widget_name() == name {
+                return widget.downcast().expect("a check box");
+            }
+            let mut child = widget.first_child();
+            while let Some(c) = child {
+                child = c.next_sibling();
+                stack.push(c);
+            }
+        }
+        panic!("no {name} in Preferences");
+    };
+
+    // As the settings are: all on but quotes in prose.
+    let master = find("close-brackets");
+    assert!(master.is_active());
+    for open in crate::editor::brackets::DEFAULT_OPENERS.chars() {
+        assert!(find(&format!("close-{open}")).is_active(), "{open}");
+    }
+    assert!(find("close-around-selection").is_active());
+    assert!(!find("close-quotes-in-prose").is_active());
+
+    // Each one sets what it says.
+    find("close-'").set_active(false);
+    find("close-`").set_active(false);
+    assert_eq!(Settings::load().auto_close_pairs, "([{\"");
+    find("close-around-selection").set_active(false);
+    assert!(!Settings::load().auto_close_surround);
+    find("close-quotes-in-prose").set_active(true);
+    assert!(Settings::load().auto_close_quotes_in_prose);
+    // Off, the rest cannot be changed (but are kept).
+    master.set_active(false);
+    assert!(!Settings::load().auto_close_brackets);
+    assert!(!find("close-(").is_sensitive() && !find("close-around-selection").is_sensitive());
+    master.set_active(true);
+    assert!(find("close-(").is_sensitive());
+
+    // Closed, the documents type as chosen.
+    preferences.close();
+    pump(100);
+    let editor = window.current_editor().unwrap();
+    editor.choose_language(None);
+    type_text(&editor, "say \"x");
+    assert_eq!(editor.text(), "say \"x\"", "quotes close in prose now");
+    editor.set_text("");
+    type_text(&editor, "it's '");
+    assert_eq!(editor.text(), "it's '", "single quotes are not chosen");
+
+    Settings { session_restore: false, ..Settings::default() }.save().unwrap();
+    window.close();
 }
 
 /// Preferences ▸ Shortcuts: finding a command, giving it a free shortcut or

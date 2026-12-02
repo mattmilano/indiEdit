@@ -85,6 +85,7 @@ impl PreferencesDialog {
         Self::build_appearance_section(&page, settings, main_window);
         Self::build_indentation_section(&page, settings);
         Self::build_text_section(&page, settings);
+        Self::build_closing_section(&page, settings);
 
         scrolled.set_child(Some(&page));
 
@@ -342,7 +343,6 @@ impl PreferencesDialog {
             let _ = s.save();
         });
 
-        Self::build_closing(&content, settings, &s);
 
         Self::add_check(
             &content,
@@ -391,67 +391,101 @@ impl PreferencesDialog {
         page.append(&frame);
     }
 
-    /// Brackets and quotes that close themselves: whether any do, which,
-    /// and whether quotes do in plain text and prose.
-    fn build_closing(content: &gtk4::Box, settings: &Rc<RefCell<Settings>>, s: &Settings) {
+    /// Brackets and quotes typed for the user: whether at all, which ones,
+    /// around selected text, and in writing.
+    fn build_closing_section(page: &gtk4::Box, settings: &Rc<RefCell<Settings>>) {
         use crate::editor::brackets::PAIRS;
-        let enabled = gtk4::CheckButton::with_label("Close brackets and quotes as you type");
+        let frame = gtk4::Frame::new(Some("Brackets and Quotes"));
+        let content = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+        content.set_margin_all(12);
+        let s = settings.borrow().clone();
+
+        // A line of explanation under an option, lined up with its words.
+        let hint = |text: &str| {
+            let label = gtk4::Label::new(None);
+            label.set_markup(&format!("<small>{}</small>", text));
+            label.set_wrap(true);
+            label.set_xalign(0.0);
+            label.set_margin_start(28);
+            label.add_css_class("dim-label");
+            label
+        };
+
+        let enabled = gtk4::CheckButton::with_label("Type the closing bracket or quote for me");
+        enabled.set_widget_name("close-brackets");
         enabled.set_active(s.auto_close_brackets);
         content.append(&enabled);
+        content.append(&hint("Typing ( adds ) right after the cursor; typing ) there yourself just moves past it."));
 
-        let which = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-        which.set_margin_start(24);
-        let label = gtk4::Label::new(Some("Close:"));
-        which.append(&label);
-        let buttons = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
-        buttons.add_css_class("linked");
-        let toggles: Rc<Vec<(char, gtk4::ToggleButton)>> = Rc::new(
+        // The rest only matters while that is on.
+        let options = gtk4::Box::new(gtk4::Orientation::Vertical, 6);
+        options.set_margin_start(28);
+        options.set_margin_top(6);
+        let which = gtk4::Label::new(Some("Do it for:"));
+        which.set_xalign(0.0);
+        options.append(&which);
+        let grid = gtk4::Grid::new();
+        grid.set_column_spacing(24);
+        grid.set_row_spacing(2);
+        let names = ["Parentheses", "Square brackets", "Curly braces", "Double quotes", "Single quotes", "Backticks"];
+        let checks: Rc<Vec<(char, gtk4::CheckButton)>> = Rc::new(
             PAIRS
                 .iter()
-                .map(|&(open, close)| {
-                    let toggle = gtk4::ToggleButton::with_label(&format!("{} {}", open, close));
-                    toggle.set_active(s.auto_close_pairs.contains(open));
-                    toggle.set_tooltip_text(Some(&format!("Typing {} adds {} after the cursor", open, close)));
-                    buttons.append(&toggle);
-                    (open, toggle)
+                .zip(names)
+                .enumerate()
+                .map(|(i, (&(open, close), name))| {
+                    let label = gtk4::Label::new(None);
+                    label.set_markup(&format!(
+                        "<tt>{} {}</tt>  {}",
+                        glib::markup_escape_text(&open.to_string()),
+                        glib::markup_escape_text(&close.to_string()),
+                        name
+                    ));
+                    let check = gtk4::CheckButton::new();
+                    check.set_child(Some(&label));
+                    check.set_widget_name(&format!("close-{}", open));
+                    check.set_active(s.auto_close_pairs.contains(open));
+                    // Brackets in the first column, quotes in the second.
+                    grid.attach(&check, (i / 3) as i32, (i % 3) as i32, 1, 1);
+                    (open, check)
                 })
                 .collect(),
         );
-        which.append(&buttons);
-        content.append(&which);
+        options.append(&grid);
 
-        let surround = gtk4::CheckButton::with_label("Put them around selected text");
-        surround.set_margin_start(24);
+        let surround = gtk4::CheckButton::with_label("Wrap selected text in the pair");
+        surround.set_widget_name("close-around-selection");
+        surround.set_margin_top(6);
         surround.set_active(s.auto_close_surround);
-        surround.set_tooltip_text(Some("With text selected, typing [ makes it [text], still selected"));
-        content.append(&surround);
+        options.append(&surround);
+        options.append(&hint("With a word selected, typing [ turns it into [word] instead of replacing it."));
 
-        let prose = gtk4::CheckButton::with_label("Close quotes in plain text and prose (Markdown, LaTeX...) too");
-        prose.set_margin_start(24);
+        let prose = gtk4::CheckButton::with_label("Also add closing quotes in plain text and Markdown");
+        prose.set_widget_name("close-quotes-in-prose");
+        prose.set_margin_top(6);
         prose.set_active(s.auto_close_quotes_in_prose);
-        prose.set_tooltip_text(Some(
-            "In writing, a quote is mostly an apostrophe. (Anywhere, one typed just after a letter closes nothing.)",
+        options.append(&prose);
+        options.append(&hint(
+            "When this is off, quotes typed in plain text and prose (Markdown, LaTeX\u{2026}) are left alone, \
+             as there they are mostly apostrophes. A quote typed right after a letter, as in don\u{2019}t, is \
+             never closed, whatever this says.",
         ));
-        content.append(&prose);
+        options.set_sensitive(s.auto_close_brackets);
+        content.append(&options);
 
-        for dependent in [which.upcast_ref::<gtk4::Widget>(), surround.upcast_ref(), prose.upcast_ref()] {
-            dependent.set_sensitive(s.auto_close_brackets);
-        }
         let settings_clone = settings.clone();
-        let dependents = [which.clone().upcast::<gtk4::Widget>(), surround.clone().upcast(), prose.clone().upcast()];
+        let options_clone = options.clone();
         enabled.connect_toggled(move |check| {
-            for dependent in &dependents {
-                dependent.set_sensitive(check.is_active());
-            }
+            options_clone.set_sensitive(check.is_active());
             let mut s = settings_clone.borrow_mut();
             s.auto_close_brackets = check.is_active();
             let _ = s.save();
         });
-        for (_, toggle) in toggles.iter() {
-            let (settings_clone, toggles) = (settings.clone(), toggles.clone());
-            toggle.connect_toggled(move |_| {
+        for (_, check) in checks.iter() {
+            let (settings_clone, checks) = (settings.clone(), checks.clone());
+            check.connect_toggled(move |_| {
                 let mut s = settings_clone.borrow_mut();
-                s.auto_close_pairs = toggles.iter().filter(|(_, t)| t.is_active()).map(|(open, _)| *open).collect();
+                s.auto_close_pairs = checks.iter().filter(|(_, c)| c.is_active()).map(|(open, _)| *open).collect();
                 let _ = s.save();
             });
         }
@@ -467,6 +501,9 @@ impl PreferencesDialog {
             s.auto_close_quotes_in_prose = check.is_active();
             let _ = s.save();
         });
+
+        frame.set_child(Some(&content));
+        page.append(&frame);
     }
 
     /// A check box bound to one setting, saved as soon as it changes.
