@@ -578,25 +578,46 @@ meson compile -C build
 sudo meson install -C build
 ```
 
-### Debian, Ubuntu and Linux Mint package
+### Packages: .deb, .rpm and AppImage
 
-`build-aux/build-deb.sh` builds a `.deb`, which installs, upgrades and
-uninstalls like any other package. Besides the build dependencies above, it
-needs `dpkg-dev`:
+`build-aux/package.sh` builds all three on your own machine, as
+`tauri build` would: a `.deb` for Debian, Ubuntu and Linux Mint, an `.rpm`
+for Fedora and openSUSE, and an AppImage that runs on most other
+distributions without installing. Besides the build dependencies above, the
+`.deb` needs `dpkg-dev` and the `.rpm` needs `rpm` (for `rpmbuild`); the
+AppImage needs nothing more, as its tool, linuxdeploy, is downloaded the
+first time (and checked against its checksum) into
+`~/.cache/indiedit-packaging`.
 
 ```bash
-sudo apt install dpkg-dev
-build-aux/build-deb.sh
-sudo apt install ./dist/indiedit_VERSION_amd64.deb   # the file it names
+sudo apt install dpkg-dev rpm      # on Debian, Ubuntu or Mint
+build-aux/package.sh               # all three, into dist/
+build-aux/package.sh deb           # or only the ones named
+build-aux/package.sh --out ~/pkgs rpm appimage
 ```
 
-The package names the libraries it needs, so apt fetches any that are
-missing. It recommends Git, the GVfs backends (for remote files) and a
-spelling dictionary, and suggests GDB, clangd, python3-pylsp and debugpy.
-Build it on the release you will install it on, or an older one: it needs
-at least the library versions of the machine that built it.
+Then, on the machine they are for:
 
-Uninstall with `sudo apt remove indiedit`.
+```bash
+sudo apt install ./dist/indiedit_VERSION_amd64.deb          # Debian, Ubuntu, Mint
+sudo dnf install ./dist/indiedit-VERSION.x86_64.rpm         # Fedora
+chmod +x dist/indiEdit-VERSION-x86_64.AppImage && dist/indiEdit-VERSION-x86_64.AppImage
+```
+
+The `.deb` and `.rpm` name the libraries they need, so the package manager
+fetches any that are missing; the `.deb` also recommends Git, the GVfs
+backends (for remote files) and a spelling dictionary, and suggests GDB,
+clangd, python3-pylsp and debugpy. Uninstall with `sudo apt remove indiedit`
+or `sudo dnf remove indiedit`. The AppImage brings its libraries with it
+(GTK, GtkSourceView, VTE and theirs), so it needs nothing installed.
+
+Each needs at least the system libraries of the machine that built it (the
+AppImage, at least its C library), so build on the oldest system they are to
+run on: built on LMDE 7 or Ubuntu 25.04, they will not run on Ubuntu 24.04.
+Ubuntu 24.04, the oldest with GTK 4.14, makes packages that run on it and
+everything newer. A container works for that, or a CI service such as
+GitHub Actions, but neither is needed. `build-aux/build-deb.sh` still builds
+the `.deb` alone.
 
 ## Flatpak
 
