@@ -4307,6 +4307,13 @@ impl MainWindow {
         self.imp().tab_view.borrow().as_ref().map(|t| t.open_files().into_iter().map(|(p, _)| p).collect()).unwrap_or_default()
     }
 
+    /// The titles of the tabs, untitled documents too, for tests.
+    #[cfg(test)]
+    pub(crate) fn tab_titles(&self) -> Vec<String> {
+        let tab_view = self.imp().tab_view.borrow().clone();
+        tab_view.map(|t| t.editors().iter().map(|e| t.title_of(e)).collect()).unwrap_or_default()
+    }
+
     /// The folder in the sidebar, for tests.
     #[cfg(test)]
     pub(crate) fn sidebar_folder(&self) -> Option<PathBuf> {

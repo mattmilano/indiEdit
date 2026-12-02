@@ -97,6 +97,7 @@ fn widgets() {
     check_goto_line_on_fresh_editor();
     check_find_in_files_dialog();
     check_unsaved_changes();
+    check_blank_tab_replaced();
     check_file_formats();
     check_disk_changes();
     check_word_completion();
@@ -123,6 +124,56 @@ fn widgets() {
     super::debug_tests::check_debugging_in_window();
     super::script_tests::check_scripts();
     check_app_icon();
+    check_launch_with_file();
+}
+
+/// A file opened as indiEdit starts (named on the command line, say) takes
+/// the place of the empty document a new window begins with.
+fn check_launch_with_file() {
+    let tree = TempTree::new(&[]);
+    tree.write("hello.rs", "fn main() {}\n");
+    let app = crate::app::IndiEditApp::new("com.indomitusgroup.indiedit.launchtest");
+    app.set_flags(gtk4::gio::ApplicationFlags::NON_UNIQUE);
+    app.register(gtk4::gio::Cancellable::NONE).unwrap();
+    let settings = Settings { session_restore: false, ..Settings::default() };
+    let window = super::main_window::MainWindow::new(&app, &settings);
+    assert_eq!(window.tab_titles(), ["Untitled 1"]);
+    window.open_file(&tree.path().join("hello.rs"));
+    assert_eq!(window.tab_titles(), ["hello.rs"]);
+    window.close();
+}
+
+/// The empty document a window starts with gives way to the first file
+/// opened, but not once it has been used, nor beside other tabs.
+fn check_blank_tab_replaced() {
+    let tree = TempTree::new(&[]);
+    tree.write("a.txt", "alpha\n");
+    tree.write("b.txt", "beta\n");
+    tree.write("c.txt", "gamma\n");
+    let tabs = TabView::new(&Settings::default());
+    let window = gtk4::Window::new();
+    window.set_child(Some(&tabs));
+    window.present();
+    let titles = || tabs.editors().iter().map(|e| tabs.title_of(e)).collect::<Vec<_>>();
+
+    tabs.add_new_file();
+    tabs.open_file(&tree.path().join("a.txt"));
+    assert_eq!(titles(), ["a.txt"]);
+    // Its number is free again.
+    tabs.add_new_file();
+    assert_eq!(titles(), ["a.txt", "Untitled 1"]);
+    // An empty document beside others stays.
+    tabs.open_file(&tree.path().join("b.txt"));
+    assert_eq!(titles(), ["a.txt", "Untitled 1", "b.txt"]);
+
+    // Nor does one with text in it, alone or not.
+    let lone = TabView::new(&Settings::default());
+    window.set_child(Some(&lone));
+    lone.add_new_file();
+    type_at_end(&lone.current_editor().unwrap(), "notes\n");
+    lone.open_file(&tree.path().join("c.txt"));
+    assert_eq!(lone.editors().iter().map(|e| lone.title_of(e)).collect::<Vec<_>>(), ["Untitled 1", "c.txt"]);
+    window.close();
 }
 
 /// The application's icon comes with the program: GTK finds it (and its

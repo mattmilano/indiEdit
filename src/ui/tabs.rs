@@ -132,7 +132,29 @@ impl TabView {
         self.add_tab(title, editor, Some(path.to_path_buf()));
     }
 
+    /// The blank document a window starts with, while it is the only tab
+    /// and still untouched: a file opened then takes its place.
+    fn placeholder(&self) -> Option<EditorView> {
+        let editors = self.imp().editors.borrow().clone();
+        let [editor] = editors.as_slice() else { return None };
+        let untouched = self.path_of(editor).is_none() && !editor.is_modified() && editor.text().is_empty();
+        untouched.then(|| editor.clone())
+    }
+
     fn add_tab(&self, title: &str, editor: EditorView, path: Option<PathBuf>) {
+        let replaced = path.as_ref().and_then(|_| self.placeholder());
+        self.append_tab(title, editor, path);
+        if let Some(blank) = replaced {
+            // Its number is free again.
+            let counter = *self.imp().untitled_counter.borrow();
+            if self.title_of(&blank) == format!("Untitled {}", counter) {
+                self.imp().untitled_counter.replace(counter - 1);
+            }
+            self.remove_tab(blank.upcast_ref());
+        }
+    }
+
+    fn append_tab(&self, title: &str, editor: EditorView, path: Option<PathBuf>) {
         if let Some(notebook) = self.imp().primary_notebook.borrow().as_ref() {
             let label = self.create_tab_label(title, editor.upcast_ref());
             let menu_label = gtk4::Label::new(Some(title));
