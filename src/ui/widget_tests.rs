@@ -126,6 +126,36 @@ fn widgets() {
     check_app_icon();
     check_launch_with_file();
     check_sidebar_layout();
+    check_header_bar();
+}
+
+/// The header bar can be hidden, leaving the window the desktop's own title
+/// bar, and brought back, while the window shows.
+fn check_header_bar() {
+    let app = crate::app::IndiEditApp::new("com.indomitusgroup.indiedit.headertest");
+    app.set_flags(gtk4::gio::ApplicationFlags::NON_UNIQUE);
+    app.register(gtk4::gio::Cancellable::NONE).unwrap();
+    let settings = Settings { session_restore: false, show_header_bar: false, ..Settings::default() };
+    let window = super::main_window::MainWindow::new(&app, &settings);
+    window.present();
+    pump(100);
+    assert!(window.titlebar().is_none());
+
+    window.show_header_bar(true);
+    pump(100);
+    assert!(window.titlebar().is_some_and(|t| t.is::<gtk4::HeaderBar>()));
+    assert!(window.is_mapped());
+    // Its buttons work as before.
+    let (left, _, sidebar) = window.sidebar_parts();
+    left.emit_clicked();
+    assert!(!sidebar.get_visible());
+    assert!(!left.is_active());
+
+    window.show_header_bar(false);
+    pump(100);
+    assert!(window.titlebar().is_none());
+    assert!(window.is_mapped());
+    window.close();
 }
 
 /// The sidebar on either side of the window, and its header bar button

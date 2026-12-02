@@ -17,6 +17,9 @@ pub struct Settings {
     pub sidebar_width: i32,
     /// Show the sidebar on the window's right instead of its left.
     pub sidebar_on_right: bool,
+    /// Show the header bar (the buttons above the menus); without it the
+    /// desktop gives the window its own title bar.
+    pub show_header_bar: bool,
     pub terminal_visible: bool,
     pub terminal_height: i32,
     pub show_line_numbers: bool,
@@ -68,6 +71,7 @@ impl Default for Settings {
             sidebar_visible: true,
             sidebar_width: 250,
             sidebar_on_right: false,
+            show_header_bar: true,
             terminal_visible: false,
             terminal_height: 200,
             show_line_numbers: true,

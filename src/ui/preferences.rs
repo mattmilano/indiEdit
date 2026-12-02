@@ -437,6 +437,22 @@ impl PreferencesDialog {
             main_window_clone.place_sidebar(on_right);
         });
 
+        let header = gtk4::CheckButton::with_label("Show the header bar (the buttons above the menus)");
+        header.set_active(settings.borrow().show_header_bar);
+        content.append(&header);
+        let settings_clone = settings.clone();
+        let main_window_clone = main_window.clone();
+        header.connect_toggled(move |check| {
+            let mut s = settings_clone.borrow_mut();
+            s.show_header_bar = check.is_active();
+            let _ = s.save();
+            main_window_clone.show_header_bar(s.show_header_bar);
+            // The window comes back in front: keep Preferences above it.
+            if let Some(preferences) = check.root().and_downcast::<gtk4::Window>() {
+                preferences.present();
+            }
+        });
+
         frame.set_child(Some(&content));
         page.append(&frame);
         scrolled.set_child(Some(&page));

@@ -75,7 +75,10 @@ impl MainWindow {
         self.set_child(Some(&main_box));
 
         let header = self.create_header_bar();
-        self.set_titlebar(Some(&header));
+        if settings.show_header_bar {
+            self.set_titlebar(Some(&header));
+        }
+        self.imp().header_bar.replace(Some(header));
 
         let menubar = self.create_menu_bar();
         main_box.append(&menubar);
@@ -5122,6 +5125,30 @@ impl MainWindow {
         }
     }
 
+    /// Show or hide the header bar. Without it the desktop gives the window
+    /// a title bar of its own (or GTK a plain one), which GTK sets up only as
+    /// a window appears: one already showing is hidden, taken off the screen
+    /// and shown again, as it was.
+    pub fn show_header_bar(&self, shown: bool) {
+        if self.titlebar().is_some() == shown {
+            return;
+        }
+        let Some(header) = self.imp().header_bar.borrow().clone() else { return };
+        let realized = self.is_realized();
+        let maximized = self.is_maximized();
+        if realized {
+            self.set_visible(false);
+            self.unrealize();
+        }
+        self.set_titlebar(if shown { Some(&header) } else { None });
+        if realized {
+            if maximized {
+                self.maximize();
+            }
+            self.present();
+        }
+    }
+
     /// Which side the sidebar is on (true for the right), for tests.
     #[cfg(test)]
     pub(crate) fn sidebar_on_right(&self) -> bool {
@@ -5270,6 +5297,7 @@ impl MainWindow {
             tab_view.update_settings(settings);
         }
         self.place_sidebar(settings.sidebar_on_right);
+        self.show_header_bar(settings.show_header_bar);
         // Reconfigure auto-save timer when settings change
         self.setup_auto_save();
         let servers = crate::lsp::manager();
@@ -6003,6 +6031,8 @@ mod imp {
         pub search_bar: RefCell<Option<SearchBar>>,
         pub status_bar: RefCell<Option<StatusBar>>,
         pub content_paned: RefCell<Option<gtk4::Paned>>,
+        /// The header bar, kept while hidden.
+        pub header_bar: RefCell<Option<gtk4::HeaderBar>>,
         /// The header bar's sidebar buttons: the one for a sidebar on the left,
         /// and the one for a sidebar on the right.
         pub sidebar_toggles: RefCell<Option<(gtk4::ToggleButton, gtk4::ToggleButton)>>,

@@ -13,6 +13,8 @@ A high-performance text editor for Linux, built with GTK4 and Rust.
 - **File Browser**: Integrated project sidebar for easy navigation, on the
   left or right of the window (Preferences ▸ Window), shown and hidden with
   F9 or the button at its end of the header bar
+- **Compact Window**: Preferences ▸ Window can hide the header bar (the
+  buttons above the menus), leaving the window your desktop's own title bar
 - **Terminal**: Built-in terminal emulator
 - **Global Search**: Search across all files with regular expression support
 - **Session Management**: Optionally restore previous session on startup
