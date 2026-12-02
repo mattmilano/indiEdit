@@ -82,6 +82,16 @@ impl StatusBar {
 
         let language_label = gtk4::Label::new(Some("Plain Text"));
         language_label.add_css_class("dim-label");
+        // Clicking it lists the languages to highlight the document as.
+        language_label.set_tooltip_text(Some("Click to change the document's language"));
+        language_label.set_cursor_from_name(Some("pointer"));
+        let click = gtk4::GestureClick::new();
+        click.connect_released(|gesture, _, _, _| {
+            if let Some(widget) = gesture.widget() {
+                let _ = widget.activate_action("win.choose-language", None);
+            }
+        });
+        language_label.add_controller(click);
         self.append(&language_label);
 
         let separator2 = gtk4::Separator::new(gtk4::Orientation::Vertical);
@@ -145,6 +155,11 @@ impl StatusBar {
         if let Some(label) = self.imp().language_label.borrow().as_ref() {
             label.set_text(language);
         }
+    }
+
+    /// The language shown, where its list of languages opens.
+    pub fn language_label(&self) -> Option<gtk4::Label> {
+        self.imp().language_label.borrow().clone()
     }
 
     pub fn update_encoding(&self, encoding: &str) {

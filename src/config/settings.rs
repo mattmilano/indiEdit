@@ -32,6 +32,9 @@ pub struct Settings {
     pub font_size: u32,
     pub color_scheme: String,
     pub session_restore: bool,
+    /// The language new documents are highlighted as: a GtkSourceView
+    /// language id such as "markdown", or empty for plain text.
+    pub new_document_language: String,
     pub show_whitespace: bool,
     pub show_minimap: bool,
     pub auto_save: bool,
@@ -84,6 +87,7 @@ impl Default for Settings {
             font_size: 12,
             color_scheme: "Adwaita-dark".to_string(),
             session_restore: true,
+            new_document_language: String::new(),
             show_whitespace: false,
             show_minimap: false,
             auto_save: false,

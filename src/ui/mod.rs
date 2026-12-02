@@ -15,6 +15,7 @@ pub(crate) mod snippet_picker;
 pub(crate) mod go_to_file;
 pub(crate) mod project_dialog;
 pub(crate) mod debug_panel;
+pub(crate) mod language_picker;
 #[cfg(test)]
 pub(crate) mod test_support;
 #[cfg(test)]

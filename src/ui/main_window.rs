@@ -49,6 +49,12 @@ impl MainWindow {
         if let Some(tabs) = window.imp().tab_view.borrow().as_ref() {
             tabs.connect_saved(move |editor, path| {
                 if let Some(window) = saved.upgrade() {
+                    // Saved under a new name, it may be in another language,
+                    // with a language server of its own.
+                    crate::lsp::manager().attach(editor);
+                    if window.is_following(editor) {
+                        window.show_document_state(editor);
+                    }
                     window.run_save_scripts(editor, path);
                 }
             });
@@ -1007,8 +1013,9 @@ impl MainWindow {
 
         menu.append_submenu(Some("View"), &view_menu);
 
-        // Document menu: how the current file is stored on disk.
+        // Document menu: how the current file is highlighted and stored on disk.
         let document_menu = gio::Menu::new();
+        document_menu.append(Some("Language..."), Some("win.choose-language"));
 
         let endings_menu = gio::Menu::new();
         for ending in LineEnding::ALL {
@@ -1248,6 +1255,12 @@ impl MainWindow {
         let action_goto_line = gio::ActionEntry::builder("goto-line")
             .activate(|win: &Self, _, _| {
                 win.show_goto_line();
+            })
+            .build();
+
+        let action_choose_language = gio::ActionEntry::builder("choose-language")
+            .activate(|win: &Self, _, _| {
+                win.show_language_picker();
             })
             .build();
 
@@ -1606,6 +1619,7 @@ impl MainWindow {
             action_find_in_files,
             action_goto_line,
             action_toggle_sidebar,
+            action_choose_language,
             action_toggle_terminal,
             action_split_h,
             action_split_v,
@@ -5065,6 +5079,57 @@ impl MainWindow {
         search.grab_focus();
     }
 
+    /// List the languages to highlight the current document as, under its
+    /// language in the status bar.
+    pub(crate) fn show_language_picker(&self) {
+        use crate::ui::language_picker::LanguagePicker;
+        let Some(editor) = self.current_editor() else { return };
+        let Some(anchor) = self.imp().status_bar.borrow().as_ref().and_then(|b| b.language_label()) else { return };
+        let default = Settings::load().new_document_language;
+        let window = self.downgrade();
+        let picked = editor.downgrade();
+        let picker = LanguagePicker::new(
+            editor.language_id().as_deref(),
+            Some(default.as_str()).filter(|d| !d.is_empty()),
+            move |id| {
+                if let (Some(window), Some(editor)) = (window.upgrade(), picked.upgrade()) {
+                    window.set_document_language(&editor, id.as_deref());
+                }
+            },
+            |id| {
+                let mut settings = Settings::load();
+                settings.new_document_language = id.unwrap_or_default();
+                let _ = settings.save();
+            },
+        );
+        let window = self.downgrade();
+        picker.popover.connect_closed(move |popover| {
+            // Gone once closed; the window's settings follow any new default.
+            let popover = popover.clone();
+            glib::idle_add_local_once(move || popover.unparent());
+            if let Some(window) = window.upgrade() {
+                if let Some(tab_view) = window.imp().tab_view.borrow().as_ref() {
+                    tab_view.update_settings(&Settings::load());
+                }
+            }
+        });
+        picker.popover.set_parent(&anchor);
+        picker.popover.popup();
+        self.imp().language_picker.replace(Some(picker));
+    }
+
+    /// Highlight `editor` as the language `id` (plain text for `None`), as the
+    /// user chose, with the language server for it.
+    pub(crate) fn set_document_language(&self, editor: &EditorView, id: Option<&str>) {
+        editor.choose_language(id);
+        let servers = crate::lsp::manager();
+        servers.detach(editor);
+        servers.attach(editor);
+        if self.is_following(editor) {
+            self.show_document_state(editor);
+        }
+    }
+
     fn toggle_sidebar(&self) {
         if let Some(sidebar) = self.imp().sidebar.borrow().as_ref() {
             sidebar.set_visible(!sidebar.get_visible());
@@ -5147,6 +5212,32 @@ impl MainWindow {
             }
             self.present();
         }
+    }
+
+    /// Type `query` into the language list open from the status bar, and
+    /// press Enter, for tests. Says whether a list was open.
+    #[cfg(test)]
+    pub(crate) fn pick_language(&self, query: &str) -> bool {
+        let picker = self.imp().language_picker.borrow();
+        let Some(picker) = picker.as_ref().filter(|p| p.popover.is_visible()) else { return false };
+        picker.search.set_text(query);
+        picker.search.emit_activate();
+        true
+    }
+
+    /// Press the language list's button that makes the document's language
+    /// new documents', for tests.
+    #[cfg(test)]
+    pub(crate) fn make_language_default(&self) {
+        let picker = self.imp().language_picker.borrow();
+        picker.as_ref().unwrap().default_button.emit_clicked();
+    }
+
+    /// The language the status bar shows, for tests.
+    #[cfg(test)]
+    pub(crate) fn status_language(&self) -> String {
+        let bar = self.imp().status_bar.borrow();
+        bar.as_ref().and_then(|b| b.language_label()).map(|l| l.text().to_string()).unwrap_or_default()
     }
 
     /// Which side the sidebar is on (true for the right), for tests.
@@ -6031,6 +6122,8 @@ mod imp {
         pub search_bar: RefCell<Option<SearchBar>>,
         pub status_bar: RefCell<Option<StatusBar>>,
         pub content_paned: RefCell<Option<gtk4::Paned>>,
+        /// The language list last opened from the status bar.
+        pub language_picker: RefCell<Option<crate::ui::language_picker::LanguagePicker>>,
         /// The header bar, kept while hidden.
         pub header_bar: RefCell<Option<gtk4::HeaderBar>>,
         /// The header bar's sidebar buttons: the one for a sidebar on the left,

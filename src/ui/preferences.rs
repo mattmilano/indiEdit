@@ -466,6 +466,7 @@ impl PreferencesDialog {
         let page = gtk4::Box::new(gtk4::Orientation::Vertical, 16);
         page.set_margin_all(16);
 
+        Self::build_new_documents_section(&page, settings);
         Self::build_saving_section(&page, settings);
         Self::build_session_section(&page, settings);
 
@@ -473,6 +474,41 @@ impl PreferencesDialog {
 
         let label = gtk4::Label::new(Some("Files"));
         notebook.append_page(&scrolled, Some(&label));
+    }
+
+    fn build_new_documents_section(page: &gtk4::Box, settings: &Rc<RefCell<Settings>>) {
+        use crate::ui::language_picker::languages;
+        let frame = gtk4::Frame::new(Some("New Documents"));
+        let content = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+        content.set_margin_all(12);
+
+        let row = Self::create_row("Language:");
+        let entries = languages();
+        let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+        let dropdown = gtk4::DropDown::from_strings(&names);
+        // Typing finds a language.
+        dropdown.set_expression(Some(gtk4::PropertyExpression::new(
+            gtk4::StringObject::static_type(),
+            None::<gtk4::Expression>,
+            "string",
+        )));
+        dropdown.set_enable_search(true);
+        dropdown.set_search_match_mode(gtk4::StringFilterMatchMode::Substring);
+        let current = settings.borrow().new_document_language.clone();
+        let index = entries.iter().position(|e| e.id.as_deref().unwrap_or("") == current).unwrap_or(0);
+        dropdown.set_selected(index as u32);
+        row.append(&dropdown);
+        content.append(&row);
+        let settings_clone = settings.clone();
+        dropdown.connect_selected_notify(move |dropdown| {
+            let Some(entry) = entries.get(dropdown.selected() as usize) else { return };
+            let mut s = settings_clone.borrow_mut();
+            s.new_document_language = entry.id.clone().unwrap_or_default();
+            let _ = s.save();
+        });
+
+        frame.set_child(Some(&content));
+        page.append(&frame);
     }
 
     fn build_saving_section(page: &gtk4::Box, settings: &Rc<RefCell<Settings>>) {

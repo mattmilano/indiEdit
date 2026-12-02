@@ -98,6 +98,8 @@ fn widgets() {
     check_find_in_files_dialog();
     check_unsaved_changes();
     check_blank_tab_replaced();
+    check_language_picker();
+    check_new_document_language();
     check_file_formats();
     check_disk_changes();
     check_word_completion();
@@ -127,6 +129,132 @@ fn widgets() {
     check_launch_with_file();
     check_sidebar_layout();
     check_header_bar();
+    check_choosing_language();
+}
+
+/// The status bar's language opens the list of languages, which changes the
+/// document's, and can make it the one new documents start with.
+fn check_choosing_language() {
+    let tree = TempTree::new(&[]);
+    let app = crate::app::IndiEditApp::new("com.indomitusgroup.indiedit.languagetest");
+    app.set_flags(gtk4::gio::ApplicationFlags::NON_UNIQUE);
+    app.register(gtk4::gio::Cancellable::NONE).unwrap();
+    let mut settings = Settings { session_restore: false, ..Settings::default() };
+    settings.save().unwrap();
+    let window = super::main_window::MainWindow::new(&app, &settings);
+    window.present();
+    pump(100);
+    assert_eq!(window.status_language(), "Plain Text");
+    assert!(!window.pick_language("python"), "no list open yet");
+
+    gtk4::prelude::ActionGroupExt::activate_action(&window, "choose-language", None);
+    pump(100);
+    assert!(window.pick_language("pyth"));
+    pump(100);
+    let editor = window.current_editor().unwrap();
+    assert_eq!(editor.language_id().as_deref(), Some("python3"));
+    assert_eq!(window.status_language(), editor.language_name());
+
+    // Made the default, new documents start as Python.
+    gtk4::prelude::ActionGroupExt::activate_action(&window, "choose-language", None);
+    pump(100);
+    window.make_language_default();
+    pump(100);
+    assert_eq!(Settings::load().new_document_language, "python3");
+    gtk4::prelude::ActionGroupExt::activate_action(&window, "new-file", None);
+    assert_eq!(window.current_editor().unwrap().language_id().as_deref(), Some("python3"));
+
+    // Back to plain text, chosen by hand: saving keeps it.
+    gtk4::prelude::ActionGroupExt::activate_action(&window, "choose-language", None);
+    pump(100);
+    assert!(window.pick_language("plain"));
+    let plain = window.current_editor().unwrap();
+    assert_eq!(plain.language_id(), None);
+    assert_eq!(window.status_language(), "Plain Text");
+    assert!(!plain.adopt_language_of(&tree.path().join("script.sh")));
+
+    settings.new_document_language = String::new();
+    settings.save().unwrap();
+    window.close();
+}
+
+/// The language list: Plain Text first, then each section's languages;
+/// typing narrows it, Enter picks the first left; its last row makes the
+/// document's language new documents'.
+fn check_language_picker() {
+    use super::language_picker::LanguagePicker;
+    let chosen: Rc<RefCell<Vec<Option<String>>>> = Rc::default();
+    let defaults: Rc<RefCell<Vec<Option<String>>>> = Rc::default();
+    let (c, d) = (chosen.clone(), defaults.clone());
+    let picker = LanguagePicker::new(
+        Some("rust"),
+        Some("markdown"),
+        move |id| c.borrow_mut().push(id),
+        move |id| d.borrow_mut().push(id),
+    );
+    let all = picker.shown();
+    assert_eq!(all[0], "Plain Text");
+    assert!(all.len() > 50, "{} languages", all.len());
+    assert!(all.contains(&"Rust".to_string()) && all.contains(&"Markdown".to_string()));
+    // The document's language is the one selected.
+    let selected = picker.list.selected_row().map(|r| all[r.index() as usize].clone());
+    assert_eq!(selected.as_deref(), Some("Rust"));
+
+    picker.search.set_text("markd");
+    assert_eq!(picker.shown(), ["Markdown"]);
+    picker.search.emit_activate();
+    assert_eq!(*chosen.borrow(), [Some("markdown".to_string())]);
+    // By id, too.
+    picker.search.set_text("cpp");
+    assert!(picker.shown().contains(&"C++".to_string()));
+    picker.search.set_text("");
+    let first = picker.list.row_at_index(0).unwrap();
+    first.activate();
+    assert_eq!(chosen.borrow().last(), Some(&None));
+
+    assert_eq!(picker.default_button.label().as_deref(), Some("Start New Documents as Rust"));
+    picker.default_button.emit_clicked();
+    assert_eq!(*defaults.borrow(), [Some("rust".to_string())]);
+    assert!(!picker.default_button.is_sensitive());
+
+    // When it already is, the row says so.
+    let same = LanguagePicker::new(Some("c"), Some("c"), |_| {}, |_| {});
+    assert_eq!(same.default_button.label().as_deref(), Some("New documents start as C"));
+    assert!(!same.default_button.is_sensitive());
+}
+
+/// New documents start in the language the settings give, and take the
+/// language of the name they are first saved under, unless one was chosen.
+fn check_new_document_language() {
+    let tree = TempTree::new(&[]);
+    let settings = Settings { new_document_language: "markdown".into(), ..Settings::default() };
+    let tabs = TabView::new(&settings);
+    let window = gtk4::Window::new();
+    window.set_child(Some(&tabs));
+    window.present();
+
+    tabs.add_new_file();
+    let notes = tabs.current_editor().unwrap();
+    assert_eq!(notes.language_id().as_deref(), Some("markdown"));
+    type_at_end(&notes, "print('hi')\n");
+    tabs.save_editor(&notes, &tree.path().join("hello.py")).unwrap();
+    assert_eq!(notes.language_id().as_deref(), Some("python3"));
+    // A name that suggests nothing leaves it be.
+    tabs.save_editor(&notes, &tree.path().join("README")).unwrap();
+    assert_eq!(notes.language_id().as_deref(), Some("python3"));
+
+    tabs.add_new_file();
+    let chosen = tabs.current_editor().unwrap();
+    chosen.choose_language(Some("c"));
+    type_at_end(&chosen, "int x;\n");
+    tabs.save_editor(&chosen, &tree.path().join("x.py")).unwrap();
+    assert_eq!(chosen.language_id().as_deref(), Some("c"));
+
+    // Plain text by default.
+    tabs.update_settings(&Settings::default());
+    tabs.add_new_file();
+    assert_eq!(tabs.current_editor().unwrap().language_id(), None);
+    window.close();
 }
 
 /// The header bar can be hidden, leaving the window the desktop's own title

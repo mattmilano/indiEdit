@@ -2250,6 +2250,41 @@ impl EditorView {
         (0, 0)
     }
 
+    /// Highlight the document as `id` (a GtkSourceView language), or as
+    /// plain text, because the user chose it: saving the document under a
+    /// new name keeps it.
+    pub fn choose_language(&self, id: Option<&str>) {
+        match id {
+            Some(id) => self.set_language(id),
+            None => {
+                if let Some(buffer) = self.source_buffer() {
+                    buffer.set_language(None);
+                }
+                self.imp().language_name.replace("Plain Text".to_string());
+            }
+        }
+        self.imp().language_chosen.set(true);
+    }
+
+    /// Highlight the document as the language its new name `path` suggests
+    /// (as a new document is saved, say), unless the user chose one, or the
+    /// name suggests none. Says whether the language changed.
+    pub fn adopt_language_of(&self, path: &Path) -> bool {
+        if self.imp().language_chosen.get() {
+            return false;
+        }
+        let manager = sourceview5::LanguageManager::default();
+        let content_type = gio::content_type_guess(Some(path.to_string_lossy().as_ref()), &[]);
+        let Some(language) = manager.guess_language(Some(path), Some(content_type.0.as_str())) else {
+            return false;
+        };
+        if self.language_id().as_deref() == Some(language.id().as_str()) {
+            return false;
+        }
+        self.set_language(&language.id());
+        true
+    }
+
     /// Force a specific GtkSourceView language by id (e.g. "diff"), enabling
     /// syntax highlighting. Used when opening generated documents.
     pub fn set_language(&self, id: &str) {
@@ -3117,6 +3152,9 @@ mod imp {
         pub monitor: RefCell<Option<(PathBuf, gio::FileMonitor)>>,
         pub disk_check: RefCell<Option<glib::SourceId>>,
         pub language_name: RefCell<String>,
+        /// Set once the user picks the document's language, which saving it
+        /// under a new name then leaves alone.
+        pub language_chosen: Cell<bool>,
         pub css_provider: RefCell<Option<gtk4::CssProvider>>,
         pub search_context: RefCell<Option<sourceview5::SearchContext>>,
         pub modified_callback: RefCell<Option<Box<dyn Fn(bool)>>>,
@@ -3187,6 +3225,7 @@ mod imp {
                 monitor: RefCell::new(None),
                 disk_check: RefCell::new(None),
                 language_name: RefCell::new("Plain Text".to_string()),
+                language_chosen: Cell::new(false),
                 css_provider: RefCell::new(None),
                 search_context: RefCell::new(None),
                 modified_callback: RefCell::new(None),

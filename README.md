@@ -7,7 +7,12 @@ A high-performance text editor for Linux, built with GTK4 and Rust.
 - **Large Files**: multi-megabyte files open in well under a second, and the
   editor stays responsive while GTK finishes laying out very large ones in the
   background
-- **Syntax Highlighting**: Support for 50+ programming languages via GtkSourceView 5
+- **Syntax Highlighting**: Support for 50+ programming languages via GtkSourceView 5.
+  Click the language in the status bar (or Document ▸ Language...) for a
+  searchable list of them to highlight the document as; its last row makes
+  that language the one new documents start in (also Preferences ▸ Files).
+  A new document saved as `notes.py` is highlighted as Python, unless you
+  chose its language yourself
 - **Tabbed Interface**: Multiple document editing with tab support
 - **Split Panes**: View multiple files side by side
 - **File Browser**: Integrated project sidebar for easy navigation, on the

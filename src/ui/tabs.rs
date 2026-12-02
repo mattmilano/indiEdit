@@ -93,6 +93,9 @@ impl TabView {
     pub fn add_new_file(&self) {
         let settings = self.imp().settings.borrow().clone();
         let editor = EditorView::new(&settings);
+        if !settings.new_document_language.is_empty() {
+            editor.set_language(&settings.new_document_language);
+        }
 
         let counter = {
             let mut c = self.imp().untitled_counter.borrow_mut();
@@ -254,6 +257,8 @@ impl TabView {
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_else(|| path.display().to_string());
             self.set_tab_title(&page, &title, &path.display().to_string());
+            // Saved as "notes.py", it is highlighted as Python.
+            editor.adopt_language_of(path);
         }
         // A copy of a remote document goes back to its server.
         crate::editor::remote::saved(editor, path);
