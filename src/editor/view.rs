@@ -695,6 +695,18 @@ impl EditorView {
         buffer.language().map(|l| l.id().to_string())
     }
 
+    /// The name Save As suggests while the document has none: "untitled"
+    /// with its language's usual extension ("untitled.md").
+    pub fn suggested_file_name(&self) -> String {
+        let id = self.language_id();
+        let globs: Vec<String> = id
+            .as_deref()
+            .and_then(|id| sourceview5::LanguageManager::default().language(id))
+            .map(|language| language.globs().iter().map(|g| g.to_string()).collect())
+            .unwrap_or_default();
+        crate::editor::file_names::suggested_name(id.as_deref(), &globs)
+    }
+
     pub fn text_buffer(&self) -> Option<gtk4::TextBuffer> {
         self.imp().source_view.borrow().as_ref().map(|v| v.buffer())
     }

@@ -372,6 +372,14 @@ impl TabView {
         }
     }
 
+    /// The name Save As offers: the document's own, or for one never saved,
+    /// "untitled" with its language's extension.
+    pub(crate) fn save_as_name(&self, editor: &EditorView) -> String {
+        self.path_of(editor)
+            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
+            .unwrap_or_else(|| editor.suggested_file_name())
+    }
+
     /// Ask where to save `editor`, then save it there. Calls `done` as
     /// [`Self::save_interactive`] does.
     pub fn save_as_interactive<F: FnOnce(bool) + 'static>(&self, editor: &EditorView, done: F) {
@@ -384,10 +392,7 @@ impl TabView {
             .and_then(|p| p.parent().map(Path::to_path_buf))
             .or_else(|| self.imp().default_folder.borrow().as_ref().and_then(|f| f()))
             .or_else(dirs::home_dir);
-        let name = current
-            .as_ref()
-            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
-            .unwrap_or_else(|| "untitled.txt".to_string());
+        let name = self.save_as_name(editor);
 
         let dialog = gtk4::FileDialog::builder().title("Save As").modal(true).build();
         if let Some(folder) = folder {

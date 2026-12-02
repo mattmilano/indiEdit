@@ -12,7 +12,9 @@ A high-performance text editor for Linux, built with GTK4 and Rust.
   searchable list of them to highlight the document as; its last row makes
   that language the one new documents start in (also Preferences ▸ Files).
   A new document saved as `notes.py` is highlighted as Python, unless you
-  chose its language yourself
+  chose its language yourself; and Save As offers a new document a name with
+  its language's extension (`untitled.md` for Markdown, `untitled.txt` for
+  plain text)
 - **Word Count**: the status bar counts the words and characters of the
   document, or of the selection out of the document's ("12 of 1,234
   words"). Its tooltip adds characters without spaces and lines. A word is

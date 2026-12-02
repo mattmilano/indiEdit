@@ -724,15 +724,22 @@ fn check_new_document_language() {
     tabs.add_new_file();
     let notes = tabs.current_editor().unwrap();
     assert_eq!(notes.language_id().as_deref(), Some("markdown"));
+    assert_eq!(tabs.save_as_name(&notes), "untitled.md", "Save As offers the language's extension");
     type_at_end(&notes, "print('hi')\n");
     tabs.save_editor(&notes, &tree.path().join("hello.py")).unwrap();
     assert_eq!(notes.language_id().as_deref(), Some("python3"));
     // A name that suggests nothing leaves it be.
     tabs.save_editor(&notes, &tree.path().join("README")).unwrap();
     assert_eq!(notes.language_id().as_deref(), Some("python3"));
+    assert_eq!(tabs.save_as_name(&notes), "README", "a saved document keeps its name");
 
     tabs.add_new_file();
     let chosen = tabs.current_editor().unwrap();
+    // Save As follows the language chosen.
+    for (language, name) in [(Some("python3"), "untitled.py"), (None, "untitled.txt"), (Some("cmake"), "CMakeLists.txt")] {
+        chosen.choose_language(language);
+        assert_eq!(tabs.save_as_name(&chosen), name);
+    }
     chosen.choose_language(Some("c"));
     type_at_end(&chosen, "int x;\n");
     tabs.save_editor(&chosen, &tree.path().join("x.py")).unwrap();
