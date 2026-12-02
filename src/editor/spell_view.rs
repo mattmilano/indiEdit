@@ -164,8 +164,9 @@ pub struct SpellView {
     /// Where the last edit left the cursor, while it stays there: the word
     /// there is being typed, and is not checked until the cursor moves on.
     last_edit: Cell<Option<i32>>,
-    /// The text's right-click menu without spellings.
-    base_menu: RefCell<Option<gio::MenuModel>>,
+    /// The menu a misspelled word's right-click opens (made when first
+    /// needed), in place of the text's own.
+    popover: RefCell<Option<gtk4::PopoverMenu>>,
 }
 
 impl SpellView {
@@ -184,7 +185,7 @@ impl SpellView {
             timer: RefCell::new(None),
             clicked: RefCell::new(None),
             last_edit: Cell::new(None),
-            base_menu: RefCell::new(Some(view.extra_menu())),
+            popover: RefCell::new(None),
         });
         ALL.with(|a| {
             let mut all = a.borrow_mut();
@@ -418,29 +419,54 @@ impl SpellView {
         }
         self.view.insert_action_group("spell", Some(&group));
 
+        // A right-click on a misspelled word opens the spelling menu, in
+        // place of the text's own (taking the click from it); elsewhere the
+        // text's own menu opens as usual.
         let gesture = gtk4::GestureClick::new();
         gesture.set_button(3);
         gesture.set_propagation_phase(gtk4::PropagationPhase::Capture);
         let weak = Rc::downgrade(self);
-        gesture.connect_pressed(move |_, _, x, y| {
-            if let Some(spell) = weak.upgrade() {
-                spell.prepare_menu(x, y);
+        gesture.connect_pressed(move |gesture, _, x, y| {
+            if weak.upgrade().is_some_and(|spell| spell.open_menu(x, y)) {
+                gesture.set_state(gtk4::EventSequenceState::Claimed);
             }
         });
         self.view.add_controller(gesture);
     }
 
-    /// Before the right-click menu opens: offer spellings if the click is on
-    /// a misspelled word.
-    fn prepare_menu(&self, x: f64, y: f64) {
+    /// Open the spelling menu at (`x`, `y`) in the view, if a misspelled word
+    /// is there: its spellings first, then adding or ignoring it, then the
+    /// usual editing commands. Whether it opened.
+    fn open_menu(&self, x: f64, y: f64) -> bool {
         let (bx, by) = self.view.window_to_buffer_coords(gtk4::TextWindowType::Widget, x as i32, y as i32);
         let word = self.view.iter_at_location(bx, by).and_then(|iter| self.misspelling_at(&iter));
         self.clicked.replace(word.clone());
-        let base = self.base_menu.borrow().clone();
-        let Some((start, end, word)) = word else {
-            self.view.set_extra_menu(base.as_ref());
-            return;
-        };
+        let Some((start, end, word)) = word else { return false };
+        let menu = self.menu_for(start, end, &word);
+        let popover = self.popover.borrow_mut().get_or_insert_with(|| {
+            let popover = gtk4::PopoverMenu::from_model(None::<&gio::MenuModel>);
+            popover.set_has_arrow(false);
+            popover.set_position(gtk4::PositionType::Bottom);
+            popover.set_halign(gtk4::Align::Start);
+            popover.set_parent(&self.view);
+            popover
+        }).clone();
+        popover.set_menu_model(Some(&menu));
+        popover.set_pointing_to(Some(&gtk4::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+        popover.popup();
+        true
+    }
+
+    /// Remove the spelling menu from the view, which is going away.
+    pub fn detach(&self) {
+        if let Some(popover) = self.popover.take() {
+            popover.unparent();
+        }
+    }
+
+    /// The spelling menu for `word`, from character `start` to `end`.
+    fn menu_for(&self, start: i32, end: i32, word: &str) -> gio::Menu {
+        let word = word.to_string();
         let speller = self.speller.borrow().clone();
         let suggestions = speller.map(|s| s.suggest(&word, SUGGESTIONS)).unwrap_or_default();
         let spellings = gio::Menu::new();
@@ -460,13 +486,17 @@ impl SpellView {
         let ignore = gio::MenuItem::new(Some("Ignore"), None);
         ignore.set_action_and_target_value(Some("spell.ignore"), Some(&word.to_variant()));
         choices.append_item(&ignore);
+        // The text view's own commands, as its menu has them.
+        let editing = gio::Menu::new();
+        editing.append(Some("Cut"), Some("clipboard.cut"));
+        editing.append(Some("Copy"), Some("clipboard.copy"));
+        editing.append(Some("Paste"), Some("clipboard.paste"));
+        editing.append(Some("Select All"), Some("selection.select-all"));
         let menu = gio::Menu::new();
         menu.append_section(None, &spellings);
         menu.append_section(None, &choices);
-        if let Some(base) = base {
-            menu.append_section(None, &base);
-        }
-        self.view.set_extra_menu(Some(&menu));
+        menu.append_section(None, &editing);
+        menu
     }
 
     /// The misspelled word at `iter`, if any.
@@ -515,9 +545,12 @@ impl SpellView {
     pub fn menu_at(&self, offset: i32) -> Vec<(String, glib::Variant)> {
         let rect = self.view.iter_location(&self.view.buffer().iter_at_offset(offset));
         let (x, y) = self.view.buffer_to_window_coords(gtk4::TextWindowType::Widget, rect.x() + 1, rect.y() + 1);
-        self.prepare_menu(x as f64, y as f64);
-        let menu = self.view.extra_menu();
-        let Some(spellings) = menu.item_link(0, "section") else { return Vec::new() };
+        if !self.open_menu(x as f64, y as f64) {
+            return Vec::new();
+        }
+        let popover = self.popover.borrow().clone().unwrap();
+        popover.popdown();
+        let Some(spellings) = popover.menu_model().and_then(|m| m.item_link(0, "section")) else { return Vec::new() };
         (0..spellings.n_items())
             .filter(|&i| {
                 spellings.item_attribute_value(i, "action", None).and_then(|a| a.get::<String>()).as_deref()

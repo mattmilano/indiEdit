@@ -3319,6 +3319,9 @@ mod imp {
             if let Some(hints) = self.signature_hints.take() {
                 hints.detach();
             }
+            if let Some(spelling) = self.spelling.take() {
+                spelling.detach();
+            }
             // And tell its language server it is closed.
             if let Some(uri) = self.lsp_uri.take() {
                 crate::lsp::manager().close_uri(&uri);
