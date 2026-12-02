@@ -66,10 +66,14 @@ impl TabView {
 
         let label = gtk4::Label::new(Some(title));
         label.set_ellipsize(pango::EllipsizeMode::End);
-        label.set_max_width_chars(25);
-        label.set_width_chars(8);  // Minimum width to ensure filename is visible
         label.set_hexpand(false);
         label.set_tooltip_text(Some(title));
+        // The notebook gives a tab its label's least width, so that is
+        // made the whole title's, up to TAB_TITLE_CHARS; and kept so as
+        // the title changes (renamed, marked unsaved) or the font does.
+        fit_tab_label(&label);
+        label.connect_label_notify(fit_tab_label);
+        label.connect_map(fit_tab_label);
 
         let close_btn = gtk4::Button::from_icon_name("window-close-symbolic");
         close_btn.add_css_class("flat");
@@ -608,6 +612,12 @@ impl TabView {
         }
     }
 
+    /// The tab's label, to see how much of it shows.
+    #[cfg(test)]
+    pub(crate) fn tab_label_for_test(&self, editor: &EditorView) -> gtk4::Label {
+        self.tab_label(editor.upcast_ref()).unwrap()
+    }
+
     /// The tab's label exactly as shown, marker included.
     #[cfg(test)]
     pub(crate) fn tab_text(&self, editor: &EditorView) -> String {
@@ -913,6 +923,25 @@ pub enum CloseChoice {
     Cancel,
     Discard,
     Save,
+}
+
+/// Tabs show up to this many characters of their title, then "…".
+const TAB_TITLE_CHARS: usize = 50;
+
+/// Size a tab's label to its whole title, or to its first
+/// [`TAB_TITLE_CHARS`] characters and "…" when it is longer.
+fn fit_tab_label(label: &gtk4::Label) {
+    let text = label.text();
+    let title = text.trim_end_matches(MODIFIED_MARKER);
+    let shown = if title.chars().count() <= TAB_TITLE_CHARS {
+        text.to_string()
+    } else {
+        title.chars().take(TAB_TITLE_CHARS).chain(['\u{2026}']).collect()
+    };
+    let (width, _) = label.create_pango_layout(Some(&shown)).pixel_size();
+    if label.width_request() != width {
+        label.set_size_request(width, -1);
+    }
 }
 
 mod imp {

@@ -20,7 +20,9 @@ A high-performance text editor for Linux, built with GTK4 and Rust.
   words"). Its tooltip adds characters without spaces and lines. A word is
   text between spaces or dashes with a letter or digit in it, so a lone
   dash or bullet is not counted; characters leave out line breaks
-- **Tabbed Interface**: Multiple document editing with tab support
+- **Tabbed Interface**: Multiple document editing with tab support. A tab
+  shows its document's whole name up to 50 characters, then ends in "…"
+  (its tooltip has the rest)
 - **Split Panes**: View multiple files side by side
 - **File Browser**: Integrated project sidebar for easy navigation, on the
   left or right of the window (Preferences ▸ Window), shown and hidden with

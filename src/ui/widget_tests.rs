@@ -138,6 +138,50 @@ fn widgets() {
     check_preview_place();
     check_searching();
     check_word_count();
+    check_tab_widths();
+}
+
+/// A tab shows its whole name up to about 50 characters, then ends in "…",
+/// keeping to that as the name changes.
+fn check_tab_widths() {
+    let tree = TempTree::new(&[]);
+    let short = "Chapter 3.md";
+    let long = "Draft chapter on the 2025 insurance retreat v3.md"; // 49
+    let longer = format!("{}{}", "An exceedingly long working title for a chapter ", "that keeps on going and going.md"); // 80
+    for name in [short, long, longer.as_str()] {
+        tree.write(name, "text\n");
+    }
+    let tabs = TabView::new(&Settings::default());
+    let window = gtk4::Window::new();
+    window.set_default_size(1500, 400);
+    window.set_child(Some(&tabs));
+    window.present();
+    let mut labels = Vec::new();
+    for name in [short, long, longer.as_str()] {
+        tabs.open_file(&tree.path().join(name));
+        labels.push(tabs.tab_label_for_test(&tabs.current_editor().unwrap()));
+    }
+    pump(300);
+    let ellipsized = |label: &gtk4::Label| label.layout().is_ellipsized();
+    let width_of = |label: &gtk4::Label, text: &str| label.create_pango_layout(Some(text)).pixel_size().0;
+    assert!(!ellipsized(&labels[0]) && !ellipsized(&labels[1]), "{} and {} wide", labels[0].width(), labels[1].width());
+    assert_eq!(labels[1].width(), width_of(&labels[1], long), "as wide as its name");
+    assert!(ellipsized(&labels[2]), "an 80-character name is cut short");
+    let fifty: String = longer.chars().take(50).chain(['\u{2026}']).collect();
+    assert_eq!(labels[2].width(), width_of(&labels[2], &fifty), "to its first 50 characters");
+
+    // Renamed shorter, the tab fits the new name.
+    let editor = tabs.current_editor().unwrap();
+    tabs.save_editor(&editor, &tree.path().join("Short.md")).unwrap();
+    pump(200);
+    assert_eq!(labels[2].text(), "Short.md");
+    assert!(!ellipsized(&labels[2]) && labels[2].width() < labels[0].width(), "{} wide", labels[2].width());
+    // Marked unsaved, the marker shows too.
+    type_at_end(&editor, "more");
+    pump(200);
+    assert_eq!(labels[2].text(), "Short.md \u{2022}");
+    assert!(!ellipsized(&labels[2]), "{:?} is cut short", labels[2].text());
+    window.close();
 }
 
 /// The status bar counts the words and characters of the document in front,
