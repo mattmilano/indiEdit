@@ -73,6 +73,7 @@ mod imp {
             if layer != gtk4::TextViewLayer::AboveText {
                 return;
             }
+            crate::editor::spell_view::draw_underlines(self.obj().upcast_ref(), &snapshot);
             let carets = self.carets.borrow();
             if carets.is_empty() {
                 return;

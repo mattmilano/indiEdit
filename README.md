@@ -375,11 +375,12 @@ the change. Language servers can be turned off altogether in Preferences.
 
 ### Spelling
 
-Misspelled words are underlined as you type: everywhere in prose (plain
+Misspelled words are underlined, with a bold red wavy line, as you type: everywhere in prose (plain
 text, Markdown, LaTeX...), but in code only in comments and strings, and
 never in code spans, web addresses, file names, or names like
 `snake_case`, `camelCase`, and `ALLCAPS`. The word you are typing is left
-alone until you move on. Right-click one for spellings to choose from, to
+alone until you move on (a word you click into stays underlined).
+Right-click one for spellings to choose from, to
 add it to your dictionary (kept in `~/.config/indiedit/dictionary.txt`), or
 to ignore it until indiEdit quits.
 

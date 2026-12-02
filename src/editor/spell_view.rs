@@ -79,6 +79,77 @@ fn accept_word(word: &str, keep: bool) {
     }
 }
 
+/// The tag on misspelled words.
+pub const MISSPELLED: &str = "misspelled";
+
+/// Underline the misspelled words `view` shows with a wavy red line, bolder
+/// than Pango's (whose thickness comes from the font: a hairline). Drawn
+/// with the text, in buffer coordinates.
+pub fn draw_underlines(view: &gtk4::TextView, snapshot: &gtk4::Snapshot) {
+    let buffer = view.buffer();
+    let Some(tag) = buffer.tag_table().lookup(MISSPELLED) else { return };
+    let visible = view.visible_rect();
+    let (mut at, _) = view.line_at_y(visible.y());
+    let (mut last, _) = view.line_at_y(visible.y() + visible.height());
+    last.forward_to_line_end();
+    if !at.has_tag(&tag) && !at.forward_to_tag_toggle(Some(&tag)) {
+        return;
+    }
+    let path = gtk4::gsk::PathBuilder::new();
+    let mut thickness: f32 = 0.0;
+    while at < last {
+        let start = at;
+        if !at.forward_to_tag_toggle(Some(&tag)) {
+            at = buffer.end_iter();
+        }
+        // A run per display line the word is on (one, but for wrapping).
+        let mut run: Option<(f32, f32, f32)> = None;
+        let mut iter = start;
+        while iter < at {
+            let rect = view.iter_location(&iter);
+            let bottom = (rect.y() + rect.height()) as f32;
+            let (x, right) = (rect.x() as f32, (rect.x() + rect.width()) as f32);
+            thickness = thickness.max((rect.height() as f32 / 9.0).clamp(1.5, 3.5));
+            run = match run {
+                Some((from, _, y)) if y == bottom => Some((from, right, y)),
+                Some(done) => {
+                    wave(&path, done, thickness);
+                    Some((x, right, bottom))
+                }
+                None => Some((x, right, bottom)),
+            };
+            iter.forward_char();
+        }
+        if let Some(done) = run {
+            wave(&path, done, thickness);
+        }
+        if !at.forward_to_tag_toggle(Some(&tag)) {
+            break;
+        }
+    }
+    if thickness > 0.0 {
+        let stroke = gtk4::gsk::Stroke::new(thickness);
+        stroke.set_line_cap(gtk4::gsk::LineCap::Round);
+        stroke.set_line_join(gtk4::gsk::LineJoin::Round);
+        snapshot.append_stroke(&path.to_path(), &stroke, &gtk4::gdk::RGBA::new(0.88, 0.11, 0.14, 1.0));
+    }
+}
+
+/// A wavy line from `x` to `right`, its lowest point at `bottom`.
+fn wave(path: &gtk4::gsk::PathBuilder, (x, right, bottom): (f32, f32, f32), thickness: f32) {
+    let half = thickness * 1.6 + 1.5;
+    let swing = thickness * 1.5;
+    let y = bottom - swing / 2.0 - thickness / 2.0;
+    path.move_to(x, y);
+    let (mut at, mut up) = (x, true);
+    while at < right - 0.5 {
+        let next = (at + half).min(right);
+        let peak = if up { y - swing } else { y + swing };
+        path.quad_to((at + next) / 2.0, peak, next, y);
+        (at, up) = (next, !up);
+    }
+}
+
 pub struct SpellView {
     view: sourceview5::View,
     tag: gtk4::TextTag,
@@ -87,8 +158,12 @@ pub struct SpellView {
     language: RefCell<String>,
     speller: RefCell<Option<Speller>>,
     timer: RefCell<Option<glib::SourceId>>,
-    /// The right-clicked misspelling: its character range and text.
+    /// The right-clicked misspelling: its character range and text (for
+    /// tests; the menu's choices carry their own).
     clicked: RefCell<Option<(i32, i32, String)>>,
+    /// Where the last edit left the cursor, while it stays there: the word
+    /// there is being typed, and is not checked until the cursor moves on.
+    last_edit: Cell<Option<i32>>,
     /// The text's right-click menu without spellings.
     base_menu: RefCell<Option<gio::MenuModel>>,
 }
@@ -96,11 +171,9 @@ pub struct SpellView {
 impl SpellView {
     pub fn new(view: &sourceview5::View, enabled: bool, language: &str) -> Rc<Self> {
         let buffer = view.buffer();
-        let tag = gtk4::TextTag::builder()
-            .name("misspelled")
-            .underline(pango::Underline::Error)
-            .underline_rgba(&gtk4::gdk::RGBA::new(0.75, 0.11, 0.16, 1.0))
-            .build();
+        // Drawn by the view (see `draw_underlines`): Pango's own wavy line
+        // is a hairline, easily missed.
+        let tag = gtk4::TextTag::builder().name(MISSPELLED).build();
         buffer.tag_table().add(&tag);
         let spell = Rc::new(SpellView {
             view: view.clone(),
@@ -110,6 +183,7 @@ impl SpellView {
             speller: RefCell::new(None),
             timer: RefCell::new(None),
             clicked: RefCell::new(None),
+            last_edit: Cell::new(None),
             base_menu: RefCell::new(Some(view.extra_menu())),
         });
         ALL.with(|a| {
@@ -125,9 +199,26 @@ impl SpellView {
                 spell.schedule(Duration::from_millis(400));
             }
         });
+        // Typing (or deleting) leaves the cursor where the edit was; a click
+        // or a key that moves it elsewhere ends the typing.
         let weak = Rc::downgrade(&spell);
-        buffer.connect_notify_local(Some("cursor-position"), move |_, _| {
+        buffer.connect_insert_text(move |_, at, text| {
             if let Some(spell) = weak.upgrade() {
+                spell.last_edit.set(Some(at.offset() + text.chars().count() as i32));
+            }
+        });
+        let weak = Rc::downgrade(&spell);
+        buffer.connect_delete_range(move |_, start, _| {
+            if let Some(spell) = weak.upgrade() {
+                spell.last_edit.set(Some(start.offset()));
+            }
+        });
+        let weak = Rc::downgrade(&spell);
+        buffer.connect_notify_local(Some("cursor-position"), move |buffer, _| {
+            if let Some(spell) = weak.upgrade() {
+                if spell.last_edit.get() != Some(buffer.cursor_position()) {
+                    spell.last_edit.set(None);
+                }
                 spell.schedule(Duration::from_millis(500));
             }
         });
@@ -254,6 +345,7 @@ impl SpellView {
 
         let prose = source_buffer.language().map_or(true, |l| PROSE.contains(&l.id().as_str()));
         let cursor = buffer.iter_at_mark(&buffer.get_insert()).offset();
+        let typing = self.last_edit.get();
         for line in first..=last {
             let Some(line_start) = buffer.iter_at_line(line) else { continue };
             let mut line_end = line_start;
@@ -264,8 +356,10 @@ impl SpellView {
             for word in spelling::words(&text) {
                 let from = buffer.iter_at_offset(line_start.offset() + word.start as i32);
                 let to = buffer.iter_at_offset(line_start.offset() + word.end as i32);
-                // Not the word being typed.
-                if from.offset() <= cursor && cursor <= to.offset() {
+                // Not the word being typed (a word the cursor is only put
+                // in, as by a click, is checked).
+                let around = |offset: i32| from.offset() <= offset && offset <= to.offset();
+                if around(cursor) && typing.is_some_and(around) {
                     continue;
                 }
                 let checked = !source_buffer.iter_has_context_class(&from, "no-spell-check")
@@ -301,19 +395,22 @@ impl SpellView {
     fn setup_menu(self: &Rc<Self>) {
         let group = gio::SimpleActionGroup::new();
         let weak = Rc::downgrade(self);
-        let replace = gio::SimpleAction::new("replace", Some(glib::VariantTy::STRING));
+        // Each choice carries the word it is for (and where it is), so it
+        // acts on that word whatever has happened since the menu opened.
+        // (the misspelling's range and text, and the spelling)
+        let target = <(i32, i32, String, String) as glib::variant::StaticVariantType>::static_variant_type();
+        let replace = gio::SimpleAction::new("replace", Some(&target));
         replace.connect_activate(move |_, value| {
-            let (Some(spell), Some(with)) = (weak.upgrade(), value.and_then(|v| v.get::<String>())) else { return };
-            spell.replace_clicked(&with);
+            let Some(spell) = weak.upgrade() else { return };
+            if let Some((start, end, word, with)) = value.and_then(|v| v.get::<(i32, i32, String, String)>()) {
+                spell.replace(start, end, &word, &with);
+            }
         });
         group.add_action(&replace);
         for (name, keep) in [("add", true), ("ignore", false)] {
-            let action = gio::SimpleAction::new(name, None);
-            let weak = Rc::downgrade(self);
-            action.connect_activate(move |_, _| {
-                let Some(spell) = weak.upgrade() else { return };
-                let word = spell.clicked.borrow().as_ref().map(|(_, _, w)| w.clone());
-                if let Some(word) = word {
+            let action = gio::SimpleAction::new(name, Some(glib::VariantTy::STRING));
+            action.connect_activate(move |_, value| {
+                if let Some(word) = value.and_then(|v| v.get::<String>()) {
                     accept_word(&word, keep);
                 }
             });
@@ -340,7 +437,7 @@ impl SpellView {
         let word = self.view.iter_at_location(bx, by).and_then(|iter| self.misspelling_at(&iter));
         self.clicked.replace(word.clone());
         let base = self.base_menu.borrow().clone();
-        let Some((_, _, word)) = word else {
+        let Some((start, end, word)) = word else {
             self.view.set_extra_menu(base.as_ref());
             return;
         };
@@ -352,12 +449,17 @@ impl SpellView {
         }
         for suggestion in &suggestions {
             let item = gio::MenuItem::new(Some(suggestion), None);
-            item.set_action_and_target_value(Some("spell.replace"), Some(&suggestion.to_variant()));
+            let target = (start, end, word.clone(), suggestion.clone()).to_variant();
+            item.set_action_and_target_value(Some("spell.replace"), Some(&target));
             spellings.append_item(&item);
         }
         let choices = gio::Menu::new();
-        choices.append(Some(&format!("Add \u{201c}{}\u{201d} to Dictionary", word)), Some("spell.add"));
-        choices.append(Some("Ignore"), Some("spell.ignore"));
+        let add = gio::MenuItem::new(Some(&format!("Add \u{201c}{}\u{201d} to Dictionary", word)), None);
+        add.set_action_and_target_value(Some("spell.add"), Some(&word.to_variant()));
+        choices.append_item(&add);
+        let ignore = gio::MenuItem::new(Some("Ignore"), None);
+        ignore.set_action_and_target_value(Some("spell.ignore"), Some(&word.to_variant()));
+        choices.append_item(&ignore);
         let menu = gio::Menu::new();
         menu.append_section(None, &spellings);
         menu.append_section(None, &choices);
@@ -382,9 +484,8 @@ impl SpellView {
         (!word.is_empty()).then_some((start.offset(), end.offset(), word))
     }
 
-    /// Put `with` in place of the right-clicked misspelling.
-    fn replace_clicked(&self, with: &str) {
-        let Some((start, end, word)) = self.clicked.take() else { return };
+    /// Put `with` in place of `word`, from character `start` to `end`.
+    fn replace(&self, start: i32, end: i32, word: &str, with: &str) {
         let buffer = self.view.buffer();
         let mut from = buffer.iter_at_offset(start);
         let mut to = buffer.iter_at_offset(end);
@@ -408,6 +509,27 @@ impl SpellView {
         word.map(|(_, _, w)| w)
     }
 
+    /// Right-click character `offset` as the user does, and read the
+    /// spellings the menu offers: each one's label and what it carries.
+    #[cfg(test)]
+    pub fn menu_at(&self, offset: i32) -> Vec<(String, glib::Variant)> {
+        let rect = self.view.iter_location(&self.view.buffer().iter_at_offset(offset));
+        let (x, y) = self.view.buffer_to_window_coords(gtk4::TextWindowType::Widget, rect.x() + 1, rect.y() + 1);
+        self.prepare_menu(x as f64, y as f64);
+        let menu = self.view.extra_menu();
+        let Some(spellings) = menu.item_link(0, "section") else { return Vec::new() };
+        (0..spellings.n_items())
+            .filter(|&i| {
+                spellings.item_attribute_value(i, "action", None).and_then(|a| a.get::<String>()).as_deref()
+                    == Some("spell.replace")
+            })
+            .filter_map(|i| {
+                let label = spellings.item_attribute_value(i, "label", None)?.get::<String>()?;
+                Some((label, spellings.item_attribute_value(i, "target", None)?))
+            })
+            .collect()
+    }
+
     #[cfg(test)]
     pub fn suggestions(&self, word: &str) -> Vec<String> {
         self.speller.borrow().as_ref().map(|s| s.suggest(word, SUGGESTIONS)).unwrap_or_default()
@@ -416,7 +538,11 @@ impl SpellView {
     #[cfg(test)]
     pub fn choose(&self, action: &str, value: Option<&str>) {
         match (action, value) {
-            ("replace", Some(with)) => self.replace_clicked(with),
+            ("replace", Some(with)) => {
+                if let Some((start, end, word)) = self.clicked.take() {
+                    self.replace(start, end, &word, with);
+                }
+            }
             ("add", _) | ("ignore", _) => {
                 let word = self.clicked.borrow().as_ref().map(|(_, _, w)| w.clone());
                 if let Some(word) = word {

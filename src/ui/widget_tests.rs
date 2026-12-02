@@ -1257,6 +1257,29 @@ fn check_spelling() {
     buffer.place_cursor(&buffer.start_iter());
     assert!(pump_until(|| words(&prose).contains(&"typng".to_string()), 3000));
 
+    // A word the cursor is only put in (as a click does) stays underlined.
+    let typng = prose.text().find("typng").unwrap() as i32;
+    buffer.place_cursor(&buffer.iter_at_offset(typng + 2));
+    pump(700);
+    assert!(words(&prose).contains(&"typng".to_string()), "{:?}", words(&prose));
+
+    // The menu's spellings act on the word they were offered for, whatever
+    // has happened since it opened.
+    let view = prose.source_view().unwrap();
+    let choices = spelling.menu_at(typng + 2);
+    let (label, target) = choices.first().cloned().expect("spellings offered");
+    assert_eq!(label, spelling.suggestions("typng")[0]);
+    spelling.right_click(2);
+    pump(700);
+    view.activate_action("spell.replace", Some(&target)).unwrap();
+    assert!(prose.text().ends_with(&label), "{:?}", prose.text());
+    // Ignore, from the menu, carries its word too.
+    buffer.insert(&mut buffer.end_iter(), " zorbl.");
+    buffer.place_cursor(&buffer.start_iter());
+    assert!(pump_until(|| words(&prose).contains(&"zorbl".to_string()), 3000));
+    view.activate_action("spell.ignore", Some(&"zorbl".to_variant())).unwrap();
+    assert!(pump_until(|| !words(&prose).contains(&"zorbl".to_string()), 3000));
+
     // Turned off, nothing is underlined.
     prose.set_spell_check(false);
     assert!(words(&prose).is_empty());
