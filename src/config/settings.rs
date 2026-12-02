@@ -47,6 +47,9 @@ pub struct Settings {
     pub auto_close_pairs: String,
     /// Quotes close themselves in plain text and prose (Markdown...) too.
     pub auto_close_quotes_in_prose: bool,
+    /// Typed with text selected, an opening bracket or quote puts the pair
+    /// around it.
+    pub auto_close_surround: bool,
     pub recent_files_limit: usize,
     /// Offer completions for words found in the open documents.
     pub word_completion: bool,
@@ -102,6 +105,7 @@ impl Default for Settings {
             auto_close_brackets: true,
             auto_close_pairs: crate::editor::brackets::DEFAULT_OPENERS.to_string(),
             auto_close_quotes_in_prose: false,
+            auto_close_surround: true,
             recent_files_limit: 20,
             word_completion: true,
             vim_mode: false,

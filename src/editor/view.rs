@@ -1185,9 +1185,11 @@ impl EditorView {
     pub fn type_bracket(&self, ch: char) -> bool {
         use super::brackets::Typed;
         let Some(buffer) = self.text_buffer() else { return false };
-        // Typing over a selection replaces it, as usual.
-        if buffer.has_selection() {
-            return false;
+        // Over a selection: the pair goes around it, or it is replaced.
+        if let Some((start, end)) = buffer.selection_bounds() {
+            let Some(close) = self.imp().closing.borrow().surround(ch) else { return false };
+            self.surround_selection(&buffer, ch, close, start.offset(), end.offset());
+            return true;
         }
         let cursor = buffer.iter_at_offset(buffer.cursor_position());
         let mut line_start = cursor;
@@ -1333,6 +1335,23 @@ impl EditorView {
             completion.unblock_interactive();
         }
         self.imp().macro_blocks_completion.set(block);
+    }
+
+    /// Put `open` before the text from `start` to `end` and `close` after it,
+    /// keeping that text selected (as it was, from either end), so another
+    /// pair can go around it.
+    fn surround_selection(&self, buffer: &gtk4::TextBuffer, open: char, close: char, start: i32, end: i32) {
+        let backwards = buffer.cursor_position() == start;
+        buffer.begin_user_action();
+        buffer.insert(&mut buffer.iter_at_offset(end), &close.to_string());
+        buffer.insert(&mut buffer.iter_at_offset(start), &open.to_string());
+        let (inner_start, inner_end) = (buffer.iter_at_offset(start + 1), buffer.iter_at_offset(end + 1));
+        if backwards {
+            buffer.select_range(&inner_start, &inner_end);
+        } else {
+            buffer.select_range(&inner_end, &inner_start);
+        }
+        buffer.end_user_action();
     }
 
     fn insert_bracket_pair(&self, open: char, close: char) {

@@ -68,6 +68,13 @@ pub(super) fn check_cursors() {
     assert_eq!(editor.text(), "w();\nw();\nw();\n");
     typed(&editor, "a)");
     assert_eq!(editor.text(), "w(a);\nw(a);\nw(a);\n", "the closing one is stepped over");
+    // Over a selection at each caret, the pair goes around it, still selected.
+    assert!(press(&editor, Key::Left, none));
+    assert!(press(&editor, Key::Left, ModifierType::SHIFT_MASK));
+    typed(&editor, "[");
+    assert_eq!(editor.text(), "w([a]);\nw([a]);\nw([a]);\n");
+    typed(&editor, "b");
+    assert_eq!(editor.text(), "w([b]);\nw([b]);\nw([b]);\n", "the selection was still there");
     // Escape: back to one caret.
     assert!(press(&editor, Key::Escape, none));
     assert_eq!(editor.cursor_count(), 1);

@@ -80,7 +80,9 @@ break added on saving; see below.)
   typed just after a letter is an apostrophe (`don't`) and closes nothing,
   nor does one that ends a string; and in plain text and prose (Markdown,
   reStructuredText, AsciiDoc, LaTeX) quotes close nothing unless that is
-  turned on, while brackets still do.
+  turned on, while brackets still do. Typed with text selected, an opening
+  one puts the pair around the text instead (quotes too, in prose as well),
+  leaving it selected so another can go around it; this can be turned off.
 - **Indentation**: each file is edited with the indentation it already uses,
   tabs or spaces and how wide, detected from its contents. Tab types that at
   the cursor, or indents the selected lines (Shift+Tab unindents).

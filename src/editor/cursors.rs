@@ -392,6 +392,14 @@ fn type_each(editor: &EditorView, view: &CaretView, c: char) {
     let language = editor.language_id();
     edit_each(editor, view, |buffer, mut start, mut end| {
         let had_selection = start != end;
+        // An opening one typed over a selection goes around it, which stays
+        // selected.
+        if let Some(close) = closing.surround(c).filter(|_| had_selection) {
+            let (from, to) = (start.offset(), end.offset());
+            buffer.insert(&mut buffer.iter_at_offset(to), &close.to_string());
+            buffer.insert(&mut buffer.iter_at_offset(from), &c.to_string());
+            return Some((to + 1, from + 1));
+        }
         buffer.delete(&mut start, &mut end);
         let mut line_start = start;
         line_start.set_line_offset(0);

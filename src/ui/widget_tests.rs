@@ -586,11 +586,47 @@ fn check_closing_brackets() {
     editor.update_settings(&settings);
     assert_eq!(typing(Some("rust"), "f("), "f(");
 
-    // Typing over a selection replaces it.
+    // Typed over a selection, an opening one puts the pair around it, which
+    // stays selected: another goes just around it too.
     editor.update_settings(&Settings::default());
-    editor.set_text("call word");
     let buffer = editor.text_buffer().unwrap();
-    buffer.select_range(&buffer.iter_at_offset(5), &buffer.end_iter());
+    let selected = || {
+        let (a, b) = buffer.selection_bounds().expect("still selected");
+        buffer.text(&a, &b, false).to_string()
+    };
+    // Selected from `from` (the end the cursor is at) to `to`.
+    let select = |text: &str, from: i32, to: i32| {
+        editor.set_text(text);
+        buffer.select_range(&buffer.iter_at_offset(from), &buffer.iter_at_offset(to));
+    };
+    select("call word now", 9, 5);
+    type_text(&editor, "[");
+    assert_eq!(editor.text(), "call [word] now");
+    assert_eq!(selected(), "word");
+    type_text(&editor, "(");
+    assert_eq!(editor.text(), "call [(word)] now");
+    assert_eq!(selected(), "word");
+    assert_eq!(buffer.cursor_position(), 11, "the cursor stays at the end");
+    // Selected backwards, quotes too, in prose too; across lines.
+    editor.choose_language(None);
+    select("it is fine\nhere", 3, 10);
+    type_text(&editor, "'");
+    assert_eq!(editor.text(), "it 'is fine'\nhere");
+    assert_eq!(selected(), "is fine");
+    assert_eq!(buffer.cursor_position(), 4, "the cursor stays at the start");
+    select("one\ntwo", 0, 7);
+    type_text(&editor, "{");
+    assert_eq!(editor.text(), "{one\ntwo}");
+    // A closing one, or one not chosen, or with this turned off, replaces it.
+    select("call word", 5, 9);
+    type_text(&editor, "]");
+    assert_eq!(editor.text(), "call ]");
+    editor.update_settings(&Settings { auto_close_pairs: "(".into(), ..Settings::default() });
+    select("call word", 5, 9);
+    type_text(&editor, "[");
+    assert_eq!(editor.text(), "call [");
+    editor.update_settings(&Settings { auto_close_surround: false, ..Settings::default() });
+    select("call word", 5, 9);
     type_text(&editor, "(");
     assert_eq!(editor.text(), "call (");
     window.close();

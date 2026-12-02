@@ -420,6 +420,12 @@ impl PreferencesDialog {
         which.append(&buttons);
         content.append(&which);
 
+        let surround = gtk4::CheckButton::with_label("Put them around selected text");
+        surround.set_margin_start(24);
+        surround.set_active(s.auto_close_surround);
+        surround.set_tooltip_text(Some("With text selected, typing [ makes it [text], still selected"));
+        content.append(&surround);
+
         let prose = gtk4::CheckButton::with_label("Close quotes in plain text and prose (Markdown, LaTeX...) too");
         prose.set_margin_start(24);
         prose.set_active(s.auto_close_quotes_in_prose);
@@ -428,12 +434,15 @@ impl PreferencesDialog {
         ));
         content.append(&prose);
 
-        which.set_sensitive(s.auto_close_brackets);
-        prose.set_sensitive(s.auto_close_brackets);
-        let (settings_clone, which_clone, prose_clone) = (settings.clone(), which.clone(), prose.clone());
+        for dependent in [which.upcast_ref::<gtk4::Widget>(), surround.upcast_ref(), prose.upcast_ref()] {
+            dependent.set_sensitive(s.auto_close_brackets);
+        }
+        let settings_clone = settings.clone();
+        let dependents = [which.clone().upcast::<gtk4::Widget>(), surround.clone().upcast(), prose.clone().upcast()];
         enabled.connect_toggled(move |check| {
-            which_clone.set_sensitive(check.is_active());
-            prose_clone.set_sensitive(check.is_active());
+            for dependent in &dependents {
+                dependent.set_sensitive(check.is_active());
+            }
             let mut s = settings_clone.borrow_mut();
             s.auto_close_brackets = check.is_active();
             let _ = s.save();
@@ -446,6 +455,12 @@ impl PreferencesDialog {
                 let _ = s.save();
             });
         }
+        let settings_clone = settings.clone();
+        surround.connect_toggled(move |check| {
+            let mut s = settings_clone.borrow_mut();
+            s.auto_close_surround = check.is_active();
+            let _ = s.save();
+        });
         let settings_clone = settings.clone();
         prose.connect_toggled(move |check| {
             let mut s = settings_clone.borrow_mut();

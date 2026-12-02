@@ -2,7 +2,8 @@
 //! (Preferences ▸ Editor), and when. A quote typed just after a letter is an
 //! apostrophe ("don't"), and one that ends a string closes nothing. In plain
 //! text and prose (Markdown, LaTeX...) quotes are left alone unless asked
-//! for, as they are mostly apostrophes there.
+//! for, as they are mostly apostrophes there. Typed with text selected, an
+//! opening one puts the pair around it instead.
 
 use crate::config::Settings;
 
@@ -36,11 +37,13 @@ pub struct Closing {
     pub openers: String,
     /// Quotes close themselves in plain text and prose too.
     pub quotes_in_prose: bool,
+    /// Typed with text selected, an opening one puts the pair around it.
+    pub surround: bool,
 }
 
 impl Default for Closing {
     fn default() -> Self {
-        Closing { enabled: true, openers: DEFAULT_OPENERS.to_string(), quotes_in_prose: false }
+        Closing { enabled: true, openers: DEFAULT_OPENERS.to_string(), quotes_in_prose: false, surround: true }
     }
 }
 
@@ -50,7 +53,18 @@ impl Closing {
             enabled: settings.auto_close_brackets,
             openers: settings.auto_close_pairs.clone(),
             quotes_in_prose: settings.auto_close_quotes_in_prose,
+            surround: settings.auto_close_surround,
         }
+    }
+
+    /// The closing one to put after selected text, with `open` before it,
+    /// when `open` is typed over a selection. (In prose too: with text
+    /// selected, a quote is no apostrophe.)
+    pub fn surround(&self, open: char) -> Option<char> {
+        if !(self.enabled && self.surround && self.openers.contains(open)) {
+            return None;
+        }
+        PAIRS.iter().find(|&&(o, _)| o == open).map(|&(_, close)| close)
     }
 
     /// Whether `open` closes itself in `language`.
@@ -150,6 +164,18 @@ mod tests {
         let everywhere = Closing { quotes_in_prose: true, ..Closing::default() };
         assert_eq!(typed('"', "", None, None, &everywhere), Typed::Pair('"'));
         assert_eq!(typed('\'', "don", None, None, &everywhere), Typed::Plain, "still an apostrophe");
+    }
+
+    #[test]
+    fn selected_text_is_put_in_the_pair() {
+        let closing = Closing::default();
+        assert_eq!(closing.surround('['), Some(']'));
+        assert_eq!(closing.surround('\''), Some('\''), "quotes too, prose or not");
+        assert_eq!(closing.surround(']'), None, "only opening ones");
+        assert_eq!(closing.surround('a'), None);
+        assert_eq!(Closing { surround: false, ..Closing::default() }.surround('('), None);
+        assert_eq!(Closing { openers: "(".into(), ..Closing::default() }.surround('"'), None);
+        assert_eq!(Closing { enabled: false, ..Closing::default() }.surround('('), None);
     }
 
     #[test]
