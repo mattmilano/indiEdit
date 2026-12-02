@@ -22,6 +22,15 @@ glib::wrapper! {
 /// The application's icon, as its icon theme knows it.
 pub const ICON_NAME: &str = "com.indomitusgroup.indiedit";
 
+/// indiEdit's version, with the Git commit it was built from when known:
+/// "0.1.0 (0e4cd3e)".
+pub fn version() -> String {
+    match option_env!("INDIEDIT_COMMIT").filter(|c| !c.is_empty()) {
+        Some(commit) => format!("{} ({})", env!("CARGO_PKG_VERSION"), commit),
+        None => env!("CARGO_PKG_VERSION").to_string(),
+    }
+}
+
 /// The shortcut `action` (a detailed action name) has now, as the keyboard
 /// shows it ("Ctrl+Shift+P"), if it has one.
 pub fn shortcut_label(action: &str) -> Option<String> {
@@ -151,7 +160,7 @@ impl IndiEditApp {
         let dialog = gtk4::AboutDialog::builder()
             .program_name("indiEdit")
             .logo_icon_name(ICON_NAME)
-            .version(env!("CARGO_PKG_VERSION"))
+            .version(version())
             .license_type(gtk4::License::Gpl30)
             .website("https://github.com/mattmilano/indiEdit")
             .website_label("GitHub Repository")
@@ -208,6 +217,15 @@ mod tests {
                 action
             );
         }
+    }
+
+    #[test]
+    fn the_version_names_the_commit() {
+        let version = super::version();
+        assert!(version.starts_with(env!("CARGO_PKG_VERSION")), "{version}");
+        let head = std::process::Command::new("git").args(["rev-parse", "--short=7", "HEAD"]).output().unwrap();
+        let head = String::from_utf8_lossy(&head.stdout).trim().to_string();
+        assert!(version.ends_with(&format!("({})", head)), "{version} is not of commit {head}");
     }
 
     #[test]
