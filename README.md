@@ -605,6 +605,12 @@ build-aux/package.sh deb           # or only the ones named
 build-aux/package.sh --out ~/pkgs rpm appimage
 ```
 
+It builds the commit checked out, so it first fetches the branch from GitHub
+and, if there are newer commits, says so and asks whether to build anyway:
+`git pull` first to build the newest. `--as-is` builds without asking (and
+is needed to build an older commit when not run from a terminal);
+`--no-fetch` skips the check, for building offline.
+
 Then, on the machine they are for:
 
 ```bash

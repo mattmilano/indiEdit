@@ -2,11 +2,18 @@
 # Build indiEdit's packages from this source tree: a .deb (Debian, Ubuntu,
 # Linux Mint), an .rpm (Fedora, openSUSE) and an AppImage (most others):
 #
-#   build-aux/package.sh [--out DIR] [deb] [rpm] [appimage]
+#   build-aux/package.sh [--out DIR] [--no-fetch] [--as-is] [deb] [rpm] [appimage]
 #
 # With no format named, it builds all three. They go in DIR, which is dist/
-# in the source tree unless given. Building needs the build dependencies the
-# README lists, plus, for each format:
+# in the source tree unless given.
+#
+# It builds the commit checked out, so it first fetches its branch from where
+# it was cloned from, and if that has newer commits it says so and asks
+# whether to build anyway (or, not run from a terminal, stops). --as-is
+# builds without asking; --no-fetch skips the fetch.
+#
+# Building needs the build dependencies the README lists, plus, for each
+# format:
 #
 #   deb       dpkg-dev
 #   rpm       rpm (which has rpmbuild)
@@ -29,10 +36,14 @@ export LC_ALL=C
 src=$(cd "$(dirname "$0")/.." && pwd)
 out=$src/dist
 formats=()
+fetch=yes
+as_is=no
 while [ $# -gt 0 ]; do
     case $1 in
         --out) out=$2; shift 2 ;;
         --out=*) out=${1#--out=}; shift ;;
+        --no-fetch) fetch=no; shift ;;
+        --as-is) as_is=yes; shift ;;
         deb|rpm|appimage) formats+=("$1"); shift ;;
         -h|--help) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
         *) echo "package: unknown argument \"$1\" (formats: deb, rpm, appimage)" >&2; exit 1 ;;
@@ -54,6 +65,42 @@ need cargo ""
 if wants deb; then need dpkg-deb " for a .deb"; need dpkg-shlibdeps " for a .deb: it is in dpkg-dev"; fi
 if wants rpm; then need rpmbuild " for an .rpm: it is in the rpm package"; fi
 if wants appimage; then need curl " for the AppImage"; need pkg-config " for the AppImage"; need glib-compile-schemas " for the AppImage"; fi
+
+# The newest commit of the branch is what is wanted, nearly always: a build of
+# an older one (forgetting to pull first) is easy to make and hard to notice.
+check_checkout() {
+    git -C "$src" rev-parse --git-dir >/dev/null 2>&1 || return 0
+    local upstream
+    upstream=$(git -C "$src" rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' 2>/dev/null) || return 0
+    if [ "$fetch" = yes ]; then
+        echo "Checking $upstream for newer commits (--no-fetch skips this)"
+        # Asking for no password: a fetch that needs one is skipped.
+        if ! GIT_TERMINAL_PROMPT=0 timeout 60 git -C "$src" fetch --quiet 2>/dev/null; then
+            echo "package: could not fetch $upstream; building what is here" >&2
+        fi
+    fi
+    local behind
+    behind=$(git -C "$src" rev-list --count 'HEAD..@{upstream}' 2>/dev/null || echo 0)
+    if [ "$behind" -gt 0 ]; then
+        local commits="$behind commits"
+        [ "$behind" -ne 1 ] || commits="1 commit"
+        echo "package: this checkout is $commits behind $upstream: \"git pull\" first to build the newest" >&2
+        if [ "$as_is" = yes ]; then
+            echo "package: building it as it is (--as-is)" >&2
+        elif [ -t 0 ]; then
+            local answer
+            read -r -p "Build it as it is anyway? [y/N] " answer
+            [[ $answer == [yY]* ]] || exit 1
+        else
+            echo "package: stopping (--as-is builds it anyway)" >&2
+            exit 1
+        fi
+    fi
+    if [ -n "$(git -C "$src" status --porcelain --untracked-files=no)" ]; then
+        echo "package: note: changes not yet committed are built too, though the version names the last commit" >&2
+    fi
+}
+check_checkout
 
 base_version=$(sed -n "s/^ *version: *'\([^']*\)'.*/\1/p" "$src/meson.build" | head -n 1)
 version=$base_version
