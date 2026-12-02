@@ -317,6 +317,29 @@ impl SearchBar {
         }
     }
 
+    /// Type `query` into the bar, for tests (searching at once, not after
+    /// the entry's pause).
+    #[cfg(test)]
+    pub(crate) fn set_query(&self, query: &str) {
+        let entry = self.imp().search_entry.borrow().clone().unwrap();
+        entry.set_text(query);
+        self.search_changed(query);
+    }
+
+    /// Press Enter in the bar's entry, for tests.
+    #[cfg(test)]
+    pub(crate) fn activate_entry(&self) {
+        let entry = self.imp().search_entry.borrow().clone().unwrap();
+        entry.emit_activate();
+    }
+
+    /// What the bar searches for, with its options (case sensitive, regular
+    /// expression, whole words), if anything.
+    pub fn current_search(&self) -> Option<(String, bool, bool, bool)> {
+        let query = self.imp().search_entry.borrow().as_ref()?.text().to_string();
+        (!query.is_empty()).then(|| (query, self.is_case_sensitive(), self.is_regex(), self.is_whole_word()))
+    }
+
     fn is_case_sensitive(&self) -> bool {
         self.imp().case_sensitive.borrow()
             .as_ref()

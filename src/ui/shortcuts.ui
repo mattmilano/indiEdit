@@ -213,6 +213,18 @@
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">Find next</property>
+                <property name="action-name">win.find-next</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">Find previous</property>
+                <property name="action-name">win.find-previous</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Find in files</property>
                 <property name="action-name">win.find-in-files</property>
               </object>

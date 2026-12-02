@@ -2153,58 +2153,62 @@ impl EditorView {
         }
     }
 
+    /// Search for `query` from now on (as find next and previous do), and go
+    /// to its first match from the cursor, as one types it.
     pub fn find_text(&self, query: &str, case_sensitive: bool, use_regex: bool, whole_word: bool) {
-        if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
-            let buffer = source_view.buffer();
-
-            let search_settings = sourceview5::SearchSettings::new();
-            search_settings.set_case_sensitive(case_sensitive);
-            search_settings.set_regex_enabled(use_regex);
-            search_settings.set_at_word_boundaries(whole_word);
-            search_settings.set_wrap_around(true);
-            search_settings.set_search_text(Some(query));
-
-            let sv_buffer = buffer.downcast_ref::<sourceview5::Buffer>().unwrap();
-            let search_context = sourceview5::SearchContext::new(sv_buffer, Some(&search_settings));
-
-            self.imp().search_context.replace(Some(search_context));
-        }
+        self.set_search(query, case_sensitive, use_regex, whole_word);
+        // From the start of the selection, so a match already selected (as
+        // the query grows) stays.
+        let Some(buffer) = self.text_buffer() else { return };
+        let from = buffer.selection_bounds().map(|(start, _)| start).unwrap_or_else(|| buffer.iter_at_offset(buffer.cursor_position()));
+        self.go_to_match(true, &from);
     }
 
+    /// Search for `query` from now on, highlighting it, without moving.
+    pub fn set_search(&self, query: &str, case_sensitive: bool, use_regex: bool, whole_word: bool) {
+        let Some(buffer) = self.source_buffer() else { return };
+        let search_settings = sourceview5::SearchSettings::new();
+        search_settings.set_case_sensitive(case_sensitive);
+        search_settings.set_regex_enabled(use_regex);
+        search_settings.set_at_word_boundaries(whole_word);
+        search_settings.set_wrap_around(true);
+        search_settings.set_search_text(Some(query));
+        let search_context = sourceview5::SearchContext::new(&buffer, Some(&search_settings));
+        self.imp().search_context.replace(Some(search_context));
+    }
+
+    /// What is being searched for, if anything.
+    pub fn searching_for(&self) -> Option<String> {
+        let context = self.imp().search_context.borrow().clone()?;
+        context.settings().search_text().map(|t| t.to_string()).filter(|t| !t.is_empty())
+    }
+
+    /// Select the next match after the one selected (or the cursor), round
+    /// to the first after the last.
     pub fn find_next(&self) {
-        if let (Some(source_view), Some(search_context)) = (
-            self.imp().source_view.borrow().as_ref(),
-            self.imp().search_context.borrow().as_ref(),
-        ) {
-            let buffer = source_view.buffer();
-            let cursor_pos = buffer.cursor_position();
-            let start_iter = buffer.iter_at_offset(cursor_pos);
-
-            if let Some((match_start, match_end, _has_wrapped)) =
-                search_context.forward(&start_iter)
-            {
-                buffer.select_range(&match_start, &match_end);
-                source_view.scroll_to_iter(&mut match_start.clone(), 0.1, false, 0.0, 0.5);
-            }
-        }
+        let Some(buffer) = self.text_buffer() else { return };
+        let from = buffer.selection_bounds().map(|(_, end)| end).unwrap_or_else(|| buffer.iter_at_offset(buffer.cursor_position()));
+        self.go_to_match(true, &from);
     }
 
+    /// Select the match before the one selected (or the cursor), round to
+    /// the last before the first.
     pub fn find_prev(&self) {
-        if let (Some(source_view), Some(search_context)) = (
-            self.imp().source_view.borrow().as_ref(),
-            self.imp().search_context.borrow().as_ref(),
-        ) {
-            let buffer = source_view.buffer();
-            let cursor_pos = buffer.cursor_position();
-            let end_iter = buffer.iter_at_offset(cursor_pos);
+        let Some(buffer) = self.text_buffer() else { return };
+        let from = buffer.selection_bounds().map(|(start, _)| start).unwrap_or_else(|| buffer.iter_at_offset(buffer.cursor_position()));
+        self.go_to_match(false, &from);
+    }
 
-            if let Some((match_start, match_end, _has_wrapped)) =
-                search_context.backward(&end_iter)
-            {
-                buffer.select_range(&match_start, &match_end);
-                source_view.scroll_to_iter(&mut match_start.clone(), 0.1, false, 0.0, 0.5);
-            }
-        }
+    /// Select the first match `forward` of `from` (or back from it), and
+    /// bring it into view. Says whether there was one.
+    fn go_to_match(&self, forward: bool, from: &gtk4::TextIter) -> bool {
+        let Some(source_view) = self.imp().source_view.borrow().clone() else { return false };
+        let Some(search_context) = self.imp().search_context.borrow().clone() else { return false };
+        let found = if forward { search_context.forward(from) } else { search_context.backward(from) };
+        let Some((match_start, match_end, _wrapped)) = found else { return false };
+        source_view.buffer().select_range(&match_start, &match_end);
+        source_view.scroll_to_iter(&mut match_start.clone(), 0.1, false, 0.0, 0.5);
+        true
     }
 
     pub fn replace_current(&self, replacement: &str) {

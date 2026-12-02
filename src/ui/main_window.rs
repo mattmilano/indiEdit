@@ -977,6 +977,8 @@ impl MainWindow {
         let search_menu = gio::Menu::new();
         search_menu.append(Some("Find..."), Some("win.find"));
         search_menu.append(Some("Find and Replace..."), Some("win.find-replace"));
+        search_menu.append(Some("Find Next"), Some("win.find-next"));
+        search_menu.append(Some("Find Previous"), Some("win.find-previous"));
         search_menu.append(Some("Find in Files..."), Some("win.find-in-files"));
         search_menu.append(Some("Replace in Files..."), Some("win.replace-in-files"));
         search_menu.append(Some("Find Differences..."), Some("win.find-differences"));
@@ -1243,6 +1245,13 @@ impl MainWindow {
             .activate(|win: &Self, _, _| {
                 win.show_search(false);
             })
+            .build();
+
+        let action_find_next = gio::ActionEntry::builder("find-next")
+            .activate(|win: &Self, _, _| win.find_again(true))
+            .build();
+        let action_find_previous = gio::ActionEntry::builder("find-previous")
+            .activate(|win: &Self, _, _| win.find_again(false))
             .build();
 
         let action_find_replace = gio::ActionEntry::builder("find-replace")
@@ -1630,6 +1639,8 @@ impl MainWindow {
             action_goto_line,
             action_toggle_sidebar,
             action_choose_language,
+            action_find_next,
+            action_find_previous,
             action_toggle_terminal,
             action_split_h,
             action_split_v,
@@ -2075,22 +2086,10 @@ impl MainWindow {
         });
 
         let window = self.clone();
-        let sched = schedule_count.clone();
-        search_bar.set_find_next_callback(move || {
-            if let Some(e) = window.current_editor() {
-                e.find_next();
-            }
-            sched();
-        });
+        search_bar.set_find_next_callback(move || window.find_again(true));
 
         let window = self.clone();
-        let sched = schedule_count.clone();
-        search_bar.set_find_prev_callback(move || {
-            if let Some(e) = window.current_editor() {
-                e.find_prev();
-            }
-            sched();
-        });
+        search_bar.set_find_prev_callback(move || window.find_again(false));
 
         let window = self.clone();
         search_bar.set_replace_callback(move |text| {
@@ -2113,6 +2112,33 @@ impl MainWindow {
             if let Some(e) = window.current_editor() {
                 e.clear_search();
             }
+        });
+    }
+
+    /// Go to the next match of the search bar's search (or the previous),
+    /// in the document in front, whichever that is now; with nothing to
+    /// search for, open the search bar.
+    pub(crate) fn find_again(&self, forward: bool) {
+        let Some(bar) = self.imp().search_bar.borrow().clone() else { return };
+        let Some(editor) = self.current_editor() else { return };
+        let Some((query, case, regex, word)) = bar.current_search() else {
+            self.show_search(false);
+            return;
+        };
+        if editor.searching_for().as_deref() != Some(query.as_str()) {
+            editor.set_search(&query, case, regex, word);
+        }
+        if forward {
+            editor.find_next();
+        } else {
+            editor.find_prev();
+        }
+        let window = self.downgrade();
+        glib::timeout_add_local_once(std::time::Duration::from_millis(60), move || {
+            let Some(window) = window.upgrade() else { return };
+            let (Some(bar), Some(editor)) = (window.imp().search_bar.borrow().clone(), window.current_editor()) else { return };
+            let (at, total) = editor.search_match_info();
+            bar.update_match_count(at.max(0) as usize, total.max(0) as usize);
         });
     }
 
@@ -5421,6 +5447,20 @@ impl MainWindow {
             let markup = crate::editor::markup::render_preview(&text, &editor.language_name());
             label.set_markup(&markup);
         }
+    }
+
+    /// Type `query` into the search bar, as the user would, for tests.
+    #[cfg(test)]
+    pub(crate) fn search_for(&self, query: &str) {
+        let bar = self.imp().search_bar.borrow().clone().unwrap();
+        bar.set_query(query);
+    }
+
+    /// Press Enter in the search bar, for tests.
+    #[cfg(test)]
+    pub(crate) fn press_enter_in_search(&self) {
+        let bar = self.imp().search_bar.borrow().clone().unwrap();
+        bar.activate_entry();
     }
 
     /// The preview's place: the document it is beside, if it shows, for tests.

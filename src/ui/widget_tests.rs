@@ -136,6 +136,73 @@ fn widgets() {
     check_window_place();
     check_preview_colors();
     check_preview_place();
+    check_searching();
+}
+
+/// Searching: typing goes to the first match from the cursor; next and
+/// previous go on from the match selected, round the ends; F3 (Find Next)
+/// does too, in another tab and with the bar closed.
+fn check_searching() {
+    let tree = TempTree::new(&[]);
+    tree.write("a.txt", "one two one three one\n");
+    tree.write("b.txt", "none\nnone one\n");
+    let editor = EditorView::new(&Settings::default());
+    editor.set_text("one two one three one\n");
+    let buffer = editor.text_buffer().unwrap();
+    let selected = || buffer.selection_bounds().map(|(a, b)| (a.offset(), b.offset()));
+    buffer.place_cursor(&buffer.iter_at_offset(5));
+    editor.find_text("one", false, false, false);
+    assert_eq!(selected(), Some((8, 11)), "the first after the cursor");
+    editor.find_next();
+    assert_eq!(selected(), Some((18, 21)));
+    editor.find_next();
+    assert_eq!(selected(), Some((0, 3)), "round to the first");
+    editor.find_prev();
+    assert_eq!(selected(), Some((18, 21)), "back round to the last");
+    editor.find_prev();
+    assert_eq!(selected(), Some((8, 11)));
+    // As the query grows, the match selected stays if it still matches.
+    editor.find_text("one ", false, false, false);
+    assert_eq!(selected(), Some((8, 12)));
+
+    let app = crate::app::IndiEditApp::new("com.indomitusgroup.indiedit.searchtest");
+    app.set_flags(gtk4::gio::ApplicationFlags::NON_UNIQUE);
+    app.register(gtk4::gio::Cancellable::NONE).unwrap();
+    let window = super::main_window::MainWindow::new(&app, &Settings { session_restore: false, ..Settings::default() });
+    window.present();
+    window.open_file(&tree.path().join("a.txt"));
+    pump(100);
+    let a = window.current_editor().unwrap();
+    let a_buffer = a.text_buffer().unwrap();
+    a_buffer.place_cursor(&a_buffer.start_iter());
+    let act = |name: &str| gtk4::prelude::ActionGroupExt::activate_action(&window, name, None);
+    // Nothing searched for yet: Find Next opens the bar.
+    act("find-next");
+    window.search_for("one");
+    pump(250);
+    let a_selected = || a_buffer.selection_bounds().map(|(x, y)| (x.offset(), y.offset()));
+    assert_eq!(a_selected(), Some((0, 3)), "typing goes to the first match");
+    window.press_enter_in_search();
+    assert_eq!(a_selected(), Some((8, 11)), "Enter goes to the next");
+    window.press_enter_in_search();
+    assert_eq!(a_selected(), Some((18, 21)));
+    act("find-previous");
+    assert_eq!(a_selected(), Some((8, 11)), "Shift+F3 goes back");
+    act("find-next");
+    assert_eq!(a_selected(), Some((18, 21)), "F3 goes on");
+
+    // In another document, F3 looks for the same thing.
+    window.open_file(&tree.path().join("b.txt"));
+    pump(100);
+    let b = window.current_editor().unwrap();
+    let b_buffer = b.text_buffer().unwrap();
+    b_buffer.place_cursor(&b_buffer.start_iter());
+    act("find-next");
+    let b_selected = || b_buffer.selection_bounds().map(|(x, y)| (x.offset(), y.offset()));
+    assert_eq!(b_selected(), Some((1, 4)), "the one in \"none\"");
+    act("find-next");
+    assert_eq!(b_selected(), Some((6, 9)));
+    window.close();
 }
 
 /// The preview goes beside the document in front, under its tab like the

@@ -20,6 +20,8 @@ pub const DEFAULTS: &[(&str, &[&str])] = &[
     ("win.close-tab", &["<Control>w"]),
     ("win.find", &["<Control>f"]),
     ("win.find-replace", &["<Control>h"]),
+    ("win.find-next", &["F3"]),
+    ("win.find-previous", &["<Shift>F3"]),
     ("win.find-in-files", &["<Control><Shift>f"]),
     ("win.replace-in-files", &["<Control><Shift>h"]),
     ("win.show-completions", &["<Control>space"]),

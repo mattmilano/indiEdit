@@ -705,6 +705,8 @@ The usual shortcuts are:
 |----------|--------|
 | Ctrl+F | Find |
 | Ctrl+H | Find and replace |
+| F3 | Find next (Enter in the search bar) |
+| Shift+F3 | Find previous (Shift+Enter in the search bar) |
 | Ctrl+Shift+F | Find in files |
 | Ctrl+Shift+H | Replace in files |
 | Ctrl+G | Go to line |
