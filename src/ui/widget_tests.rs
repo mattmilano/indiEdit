@@ -139,6 +139,33 @@ fn widgets() {
     check_searching();
     check_word_count();
     check_tab_widths();
+    check_new_document_focus();
+}
+
+/// A new document takes the keyboard focus, ready to type in, from wherever
+/// it was (here the search bar).
+fn check_new_document_focus() {
+    let app = crate::app::IndiEditApp::new("com.indomitusgroup.indiedit.newfocus");
+    app.set_flags(gtk4::gio::ApplicationFlags::NON_UNIQUE);
+    app.register(gtk4::gio::Cancellable::NONE).unwrap();
+    let window = super::main_window::MainWindow::new(&app, &Settings { session_restore: false, ..Settings::default() });
+    window.present();
+    pump(200);
+    let act = |name: &str| gtk4::prelude::ActionGroupExt::activate_action(&window, name, None);
+    act("find");
+    pump(200);
+    let focused_text = || {
+        let editor = window.current_editor().unwrap();
+        let view = editor.source_view().unwrap();
+        gtk4::prelude::GtkWindowExt::focus(&window).is_some_and(|f| f == view.upcast::<gtk4::Widget>())
+    };
+    assert!(!focused_text(), "the search bar has it");
+    let before = window.current_editor().unwrap();
+    act("new-file");
+    pump(200);
+    assert_ne!(window.current_editor().unwrap(), before, "a new tab");
+    assert!(focused_text(), "the new document's text has the focus");
+    window.close();
 }
 
 /// A tab shows its whole name up to about 50 characters, then ends in "…",

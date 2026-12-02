@@ -2404,6 +2404,18 @@ impl MainWindow {
         if let Some(tab_view) = self.imp().tab_view.borrow().as_ref() {
             tab_view.add_new_file();
         }
+        // Ready to type in: the focus goes to the new document's text, and
+        // again once what asked for it (a menu, a button) has let go, as a
+        // closing menu gives the focus back to where it was.
+        if let Some(editor) = self.current_editor() {
+            editor.focus_text();
+            let editor = editor.downgrade();
+            glib::idle_add_local_once(move || {
+                if let Some(editor) = editor.upgrade() {
+                    editor.focus_text();
+                }
+            });
+        }
     }
 
     pub fn open_file(&self, path: &Path) {
