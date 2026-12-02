@@ -122,20 +122,17 @@ impl MainWindow {
         let search_bar = SearchBar::new();
         editor_box.append(&search_bar);
 
-        let preview_paned = gtk4::Paned::new(gtk4::Orientation::Horizontal);
-        preview_paned.set_vexpand(true);
 
         let tab_view = TabView::new(settings);
         tab_view.set_vexpand(true);
-        preview_paned.set_start_child(Some(&tab_view));
-        preview_paned.set_resize_start_child(true);
-        preview_paned.set_shrink_start_child(false);
 
         let preview_scrolled = gtk4::ScrolledWindow::new();
         preview_scrolled.set_policy(gtk4::PolicyType::Automatic, gtk4::PolicyType::Automatic);
         // Coloured as the editor's colour scheme colours text (see style_preview).
         preview_scrolled.add_css_class("indiedit-preview");
         preview_scrolled.set_visible(false);
+        // Beside the document in front, under its tab (see place_preview).
+        preview_scrolled.set_width_request(160);
         let preview_label = gtk4::Label::new(None);
         preview_label.set_wrap(true);
         preview_label.set_xalign(0.0);
@@ -143,11 +140,8 @@ impl MainWindow {
         preview_label.set_selectable(true);
         preview_label.set_margin_all(12);
         preview_scrolled.set_child(Some(&preview_label));
-        preview_paned.set_end_child(Some(&preview_scrolled));
-        preview_paned.set_resize_end_child(false);
-        preview_paned.set_shrink_end_child(false);
 
-        editor_box.append(&preview_paned);
+        editor_box.append(&tab_view);
 
         editor_terminal_paned.set_start_child(Some(&editor_box));
 
@@ -167,7 +161,6 @@ impl MainWindow {
         self.imp().preview_scrolled.replace(Some(preview_scrolled));
         self.style_preview(&settings.color_scheme);
         self.imp().preview_label.replace(Some(preview_label));
-        self.imp().preview_paned.replace(Some(preview_paned));
         self.imp().status_bar.replace(Some(status_bar));
 
         let build_output = BuildOutput::new();
@@ -254,6 +247,8 @@ impl MainWindow {
     /// now in front, and keep them up to date as it changes.
     fn follow_editor(&self, editor: &EditorView) {
         self.imp().followed_editor.set(Some(editor));
+        // The preview goes with it.
+        self.place_preview(editor);
         // Its language server starts following it, if it has one.
         crate::lsp::manager().attach(editor);
 
@@ -5356,14 +5351,17 @@ impl MainWindow {
     }
 
     fn toggle_preview(&self) {
-        let scrolled = match self.imp().preview_scrolled.borrow().as_ref() {
-            Some(s) => s.clone(),
-            None => return,
-        };
-        let visible = !scrolled.is_visible();
-        scrolled.set_visible(visible);
-        if visible {
-            scrolled.set_width_request(420);
+        let Some(scrolled) = self.imp().preview_scrolled.borrow().clone() else { return };
+        let shown = !self.imp().preview_shown.get();
+        if !shown {
+            self.remember_preview_width();
+        }
+        self.imp().preview_shown.set(shown);
+        scrolled.set_visible(shown);
+        if shown {
+            if let Some(editor) = self.current_editor() {
+                self.place_preview(&editor);
+            }
             self.imp().preview_last.replace(String::new()); // force a render
             self.refresh_preview();
             if self.imp().preview_source_id.borrow().is_none() {
@@ -5379,15 +5377,39 @@ impl MainWindow {
         }
     }
 
-    fn refresh_preview(&self) {
-        let (label, scrolled) = match (
-            self.imp().preview_label.borrow().as_ref().cloned(),
-            self.imp().preview_scrolled.borrow().as_ref().cloned(),
-        ) {
-            (Some(l), Some(s)) => (l, s),
-            _ => return,
+    /// Keep the preview's width, as the user left it, for where it goes next.
+    fn remember_preview_width(&self) {
+        let Some(scrolled) = self.imp().preview_scrolled.borrow().clone() else { return };
+        if scrolled.is_visible() && scrolled.width() > 0 {
+            self.imp().preview_width.set(scrolled.width());
+        }
+    }
+
+    /// Put the preview, while it shows, beside `editor`'s text, under its tab.
+    fn place_preview(&self, editor: &EditorView) {
+        if !self.imp().preview_shown.get() {
+            return;
+        }
+        let Some(scrolled) = self.imp().preview_scrolled.borrow().clone() else { return };
+        self.remember_preview_width();
+        let width = match self.imp().preview_width.get() {
+            0 => 420,
+            width => width,
         };
-        if !scrolled.is_visible() {
+        editor.show_beside(scrolled.upcast_ref(), width);
+        // Its text, once the switch is done.
+        self.imp().preview_last.replace(String::new());
+        let window = self.downgrade();
+        glib::idle_add_local_once(move || {
+            if let Some(window) = window.upgrade() {
+                window.refresh_preview();
+            }
+        });
+    }
+
+    fn refresh_preview(&self) {
+        let Some(label) = self.imp().preview_label.borrow().as_ref().cloned() else { return };
+        if !self.imp().preview_shown.get() {
             return;
         }
         if let Some(editor) = self.current_editor() {
@@ -5399,6 +5421,16 @@ impl MainWindow {
             let markup = crate::editor::markup::render_preview(&text, &editor.language_name());
             label.set_markup(&markup);
         }
+    }
+
+    /// The preview's place: the document it is beside, if it shows, for tests.
+    #[cfg(test)]
+    pub(crate) fn preview_beside(&self) -> Option<EditorView> {
+        let scrolled = self.imp().preview_scrolled.borrow().clone()?;
+        if !scrolled.get_visible() {
+            return None;
+        }
+        scrolled.ancestor(EditorView::static_type()).and_downcast()
     }
 
     fn split_view(&self, orientation: gtk4::Orientation) {
@@ -6240,7 +6272,10 @@ mod imp {
         pub preview_label: RefCell<Option<gtk4::Label>>,
         /// The preview's colours, from the editor's colour scheme.
         pub preview_css: RefCell<Option<gtk4::CssProvider>>,
-        pub preview_paned: RefCell<Option<gtk4::Paned>>,
+        /// Whether the preview shows (beside the document in front), and how
+        /// wide it was last.
+        pub preview_shown: std::cell::Cell<bool>,
+        pub preview_width: std::cell::Cell<i32>,
         pub preview_source_id: RefCell<Option<glib::SourceId>>,
         pub preview_last: RefCell<String>,
         /// Set once the user has dealt with unsaved changes, so the window can

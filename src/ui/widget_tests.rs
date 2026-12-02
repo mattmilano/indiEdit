@@ -135,6 +135,62 @@ fn widgets() {
     check_bracket_preferences();
     check_window_place();
     check_preview_colors();
+    check_preview_place();
+}
+
+/// The preview goes beside the document in front, under its tab like the
+/// text, and moves with the tab brought forward.
+fn check_preview_place() {
+    let tree = TempTree::new(&[]);
+    tree.write("a.md", "# A\n");
+    tree.write("b.md", "# B\n");
+    let app = crate::app::IndiEditApp::new("com.indomitusgroup.indiedit.previewplace");
+    app.set_flags(gtk4::gio::ApplicationFlags::NON_UNIQUE);
+    app.register(gtk4::gio::Cancellable::NONE).unwrap();
+    let window = super::main_window::MainWindow::new(&app, &Settings { session_restore: false, ..Settings::default() });
+    window.set_default_size(1000, 600);
+    window.present();
+    window.open_file(&tree.path().join("a.md"));
+    window.open_file(&tree.path().join("b.md"));
+    pump(100);
+    assert_eq!(window.preview_beside(), None);
+    let toggle = || gtk4::prelude::ActionGroupExt::activate_action(&window, "toggle-preview", None);
+
+    toggle();
+    pump(300);
+    let b = window.current_editor().unwrap();
+    assert_eq!(window.preview_beside().as_ref(), Some(&b));
+    // Under the tab bar: its top is the document's, not the tabs'.
+    let label = window.preview_label();
+    let top = |w: &gtk4::Widget| w.compute_point(&window, &gtk4::graphene::Point::new(0.0, 0.0)).unwrap().y();
+    let text = b.source_view().unwrap();
+    assert!(top(label.upcast_ref()) >= top(b.upcast_ref()), "the preview starts below the tabs");
+    assert!((top(b.upcast_ref()) - top(text.upcast_ref())).abs() < 2.0);
+    assert!(label.text().contains('B'), "{}", label.text());
+    let width = window.preview_label().parent().unwrap().parent().unwrap().width();
+    assert!(width > 300, "the preview is {width} wide");
+
+    // Another tab brought forward takes it, as wide, showing its text.
+    gtk4::prelude::ActionGroupExt::activate_action(&window, "prev-tab", None);
+    pump(300);
+    let a = window.current_editor().unwrap();
+    assert_ne!(a, b);
+    assert_eq!(window.preview_beside().as_ref(), Some(&a));
+    assert!(window.preview_label().text().contains('A'), "{}", window.preview_label().text());
+    let moved = window.preview_label().parent().unwrap().parent().unwrap().width();
+    assert!((moved - width).abs() <= 2, "{moved} wide, was {width}");
+
+    // Hidden and shown again; and after the tab it is in is closed.
+    toggle();
+    assert_eq!(window.preview_beside(), None);
+    toggle();
+    pump(100);
+    assert_eq!(window.preview_beside().as_ref(), Some(&a));
+    gtk4::prelude::ActionGroupExt::activate_action(&window, "close-tab", None);
+    pump(300);
+    assert_eq!(window.preview_beside().as_ref(), Some(&b));
+    assert!(window.preview_label().text().contains('B'));
+    window.close();
 }
 
 /// Where the window was is kept on closing and given back on opening (on

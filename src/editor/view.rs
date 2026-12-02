@@ -170,9 +170,18 @@ impl EditorView {
         minimap.set_visible(settings.show_minimap);
         editor_box.append(&minimap);
 
+        // Room beside the text for a pane that goes with the document in
+        // front (the preview), under its tab like the text.
+        let side_paned = gtk4::Paned::new(gtk4::Orientation::Horizontal);
+        side_paned.set_vexpand(true);
+        side_paned.set_start_child(Some(&editor_box));
+        side_paned.set_resize_start_child(true);
+        side_paned.set_shrink_start_child(false);
+
         self.append(&self.build_banner());
-        self.append(&editor_box);
+        self.append(&side_paned);
         self.append(&self.build_vim_bar());
+        self.imp().side_paned.replace(Some(side_paned));
 
         self.imp().source_view.replace(Some(source_view.clone()));
         self.imp().scrolled_window.replace(Some(scrolled));
@@ -1291,6 +1300,31 @@ impl EditorView {
             completion.unblock_interactive();
         }
         self.imp().cursors_block_completion.set(block);
+    }
+
+    /// Show `pane` beside the text, `width` wide (the preview, which goes
+    /// with whichever document is in front), taking it from beside another
+    /// document's if it is there.
+    pub fn show_beside(&self, pane: &gtk4::Widget, width: i32) {
+        let Some(paned) = self.imp().side_paned.borrow().clone() else { return };
+        if paned.end_child().as_ref() == Some(pane) {
+            return;
+        }
+        if let Some(other) = pane.parent().and_downcast::<gtk4::Paned>() {
+            other.set_end_child(None::<&gtk4::Widget>);
+        }
+        paned.set_end_child(Some(pane));
+        paned.set_resize_end_child(false);
+        paned.set_shrink_end_child(false);
+        // Its width, once the document has one (it may be coming forward).
+        paned.add_tick_callback(move |paned, _| {
+            let total = paned.width();
+            if total <= 0 {
+                return glib::ControlFlow::Continue;
+            }
+            paned.set_position((total - width).max(total / 4));
+            glib::ControlFlow::Break
+        });
     }
 
     /// Which brackets and quotes close themselves as they are typed.
@@ -3137,6 +3171,8 @@ mod imp {
         /// Whether completion is held back for several carets.
         pub cursors_block_completion: Cell<bool>,
         pub minimap: RefCell<Option<sourceview5::Map>>,
+        /// The text, and room beside it for the preview.
+        pub side_paned: RefCell<Option<gtk4::Paned>>,
         /// Which brackets and quotes close themselves.
         pub closing: RefCell<crate::editor::brackets::Closing>,
         /// Whether the shared word-completion provider is attached.
@@ -3208,6 +3244,7 @@ mod imp {
                 breakpoints_callback: RefCell::new(None),
                 cursors_block_completion: Cell::new(false),
                 minimap: RefCell::new(None),
+                side_paned: RefCell::new(None),
                 closing: RefCell::new(crate::editor::brackets::Closing::default()),
                 word_completion: Cell::new(false),
                 bookmarks: RefCell::new(Vec::new()),
