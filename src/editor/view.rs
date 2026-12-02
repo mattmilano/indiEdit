@@ -178,7 +178,7 @@ impl EditorView {
         self.imp().scrolled_window.replace(Some(scrolled));
         self.imp().css_provider.replace(Some(css_provider));
         self.imp().minimap.replace(Some(minimap));
-        self.imp().auto_close_brackets.set(settings.auto_close_brackets);
+        self.imp().closing.replace(super::brackets::Closing::from_settings(settings));
 
         self.connect_buffer_signals();
         self.setup_auto_close_brackets(&source_view);
@@ -1180,40 +1180,27 @@ impl EditorView {
 
     /// Type `ch` as the brackets setting has it: an opening bracket or quote
     /// gets its closing one too, and a closing one already at the cursor is
-    /// stepped over. Returns whether it did either (otherwise `ch` is typed
-    /// as usual).
+    /// stepped over (see [`super::brackets`]). Returns whether it did either
+    /// (otherwise `ch` is typed as usual).
     pub fn type_bracket(&self, ch: char) -> bool {
-        if !self.imp().auto_close_brackets.get() {
+        use super::brackets::Typed;
+        let Some(buffer) = self.text_buffer() else { return false };
+        // Typing over a selection replaces it, as usual.
+        if buffer.has_selection() {
             return false;
         }
-        let closing = match ch {
-            '(' => Some(')'),
-            '[' => Some(']'),
-            '{' => Some('}'),
-            '"' => Some('"'),
-            '\'' => Some('\''),
-            '`' => Some('`'),
-            _ => None,
-        };
-        let quote = matches!(ch, '"' | '\'' | '`');
-        if let Some(closing) = closing {
-            if quote && self.should_skip_closing_bracket(ch) {
-                self.skip_closing_bracket();
-                return true;
-            }
-            // A quote closes another, rather than opening a pair, inside
-            // a string.
-            if quote && self.is_inside_string(ch) {
-                return false;
-            }
-            self.insert_bracket_pair(ch, closing);
-            return true;
+        let cursor = buffer.iter_at_offset(buffer.cursor_position());
+        let mut line_start = cursor;
+        line_start.set_line_offset(0);
+        let line_before = buffer.text(&line_start, &cursor, false);
+        let after = (!cursor.is_end()).then(|| cursor.char());
+        let language = self.language_id();
+        match super::brackets::typed(ch, &line_before, after, language.as_deref(), &self.imp().closing.borrow()) {
+            Typed::Pair(close) => self.insert_bracket_pair(ch, close),
+            Typed::StepOver => self.skip_closing_bracket(),
+            Typed::Plain => return false,
         }
-        if matches!(ch, ')' | ']' | '}') && self.should_skip_closing_bracket(ch) {
-            self.skip_closing_bracket();
-            return true;
-        }
-        false
+        true
     }
 
     /// Record what is done here in a macro, while one is being recorded:
@@ -1304,9 +1291,9 @@ impl EditorView {
         self.imp().cursors_block_completion.set(block);
     }
 
-    /// Whether typing an opening bracket or quote adds its closing one.
-    pub fn closes_brackets(&self) -> bool {
-        self.imp().auto_close_brackets.get()
+    /// Which brackets and quotes close themselves as they are typed.
+    pub fn closing(&self) -> super::brackets::Closing {
+        self.imp().closing.borrow().clone()
     }
 
     /// Tell whoever follows the cursor that it (or the carets) changed.
@@ -1365,21 +1352,6 @@ impl EditorView {
         }
     }
 
-    fn should_skip_closing_bracket(&self, ch: char) -> bool {
-        if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
-            let buffer = source_view.buffer();
-            let cursor_pos = buffer.cursor_position();
-            let iter = buffer.iter_at_offset(cursor_pos);
-
-            // Check if the character at cursor is the closing bracket
-            let next_char = iter.char();
-            if next_char != '\0' && next_char == ch {
-                return true;
-            }
-        }
-        false
-    }
-
     fn skip_closing_bracket(&self) {
         if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
             let buffer = source_view.buffer();
@@ -1387,25 +1359,6 @@ impl EditorView {
             let new_iter = buffer.iter_at_offset(cursor_pos + 1);
             buffer.place_cursor(&new_iter);
         }
-    }
-
-    fn is_inside_string(&self, quote_char: char) -> bool {
-        if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
-            let buffer = source_view.buffer();
-            let cursor_pos = buffer.cursor_position();
-
-            // Simple heuristic: count quotes before cursor on the same line
-            let start = buffer.iter_at_offset(cursor_pos);
-            let mut line_start = start.clone();
-            line_start.set_line_offset(0);
-
-            let text = buffer.text(&line_start, &start, false);
-            let quote_count = text.matches(quote_char).count();
-
-            // If odd number of quotes, we're inside a string
-            return quote_count % 2 == 1;
-        }
-        false
     }
 
     fn connect_buffer_signals(&self) {
@@ -2072,6 +2025,7 @@ impl EditorView {
             git.set_enabled(settings.git_changes);
         }
         self.imp().snippets_on.set(settings.snippets);
+        self.imp().closing.replace(super::brackets::Closing::from_settings(settings));
         if let Some(spelling) = self.imp().spelling.borrow().clone() {
             spelling.set_language(&settings.spell_language);
             spelling.set_enabled(settings.spell_check);
@@ -3164,7 +3118,8 @@ mod imp {
         /// Whether completion is held back for several carets.
         pub cursors_block_completion: Cell<bool>,
         pub minimap: RefCell<Option<sourceview5::Map>>,
-        pub auto_close_brackets: Cell<bool>,
+        /// Which brackets and quotes close themselves.
+        pub closing: RefCell<crate::editor::brackets::Closing>,
         /// Whether the shared word-completion provider is attached.
         pub word_completion: Cell<bool>,
         pub bookmarks: RefCell<Vec<sourceview5::Mark>>,
@@ -3234,7 +3189,7 @@ mod imp {
                 breakpoints_callback: RefCell::new(None),
                 cursors_block_completion: Cell::new(false),
                 minimap: RefCell::new(None),
-                auto_close_brackets: Cell::new(true),
+                closing: RefCell::new(crate::editor::brackets::Closing::default()),
                 word_completion: Cell::new(false),
                 bookmarks: RefCell::new(Vec::new()),
                 build_marks: RefCell::new(Vec::new()),

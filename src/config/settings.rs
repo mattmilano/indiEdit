@@ -43,6 +43,10 @@ pub struct Settings {
     pub right_margin_position: u32,
     pub bracket_matching: bool,
     pub auto_close_brackets: bool,
+    /// The opening brackets and quotes that close themselves, such as "([{".
+    pub auto_close_pairs: String,
+    /// Quotes close themselves in plain text and prose (Markdown...) too.
+    pub auto_close_quotes_in_prose: bool,
     pub recent_files_limit: usize,
     /// Offer completions for words found in the open documents.
     pub word_completion: bool,
@@ -96,6 +100,8 @@ impl Default for Settings {
             right_margin_position: 80,
             bracket_matching: true,
             auto_close_brackets: true,
+            auto_close_pairs: crate::editor::brackets::DEFAULT_OPENERS.to_string(),
+            auto_close_quotes_in_prose: false,
             recent_files_limit: 20,
             word_completion: true,
             vim_mode: false,

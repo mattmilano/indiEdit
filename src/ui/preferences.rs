@@ -342,16 +342,7 @@ impl PreferencesDialog {
             let _ = s.save();
         });
 
-        let auto_brackets = gtk4::CheckButton::with_label("Auto-close brackets");
-        auto_brackets.set_active(s.auto_close_brackets);
-        content.append(&auto_brackets);
-
-        let settings_clone = settings.clone();
-        auto_brackets.connect_toggled(move |btn| {
-            let mut s = settings_clone.borrow_mut();
-            s.auto_close_brackets = btn.is_active();
-            let _ = s.save();
-        });
+        Self::build_closing(&content, settings, &s);
 
         Self::add_check(
             &content,
@@ -398,6 +389,69 @@ impl PreferencesDialog {
 
         frame.set_child(Some(&content));
         page.append(&frame);
+    }
+
+    /// Brackets and quotes that close themselves: whether any do, which,
+    /// and whether quotes do in plain text and prose.
+    fn build_closing(content: &gtk4::Box, settings: &Rc<RefCell<Settings>>, s: &Settings) {
+        use crate::editor::brackets::PAIRS;
+        let enabled = gtk4::CheckButton::with_label("Close brackets and quotes as you type");
+        enabled.set_active(s.auto_close_brackets);
+        content.append(&enabled);
+
+        let which = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        which.set_margin_start(24);
+        let label = gtk4::Label::new(Some("Close:"));
+        which.append(&label);
+        let buttons = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+        buttons.add_css_class("linked");
+        let toggles: Rc<Vec<(char, gtk4::ToggleButton)>> = Rc::new(
+            PAIRS
+                .iter()
+                .map(|&(open, close)| {
+                    let toggle = gtk4::ToggleButton::with_label(&format!("{} {}", open, close));
+                    toggle.set_active(s.auto_close_pairs.contains(open));
+                    toggle.set_tooltip_text(Some(&format!("Typing {} adds {} after the cursor", open, close)));
+                    buttons.append(&toggle);
+                    (open, toggle)
+                })
+                .collect(),
+        );
+        which.append(&buttons);
+        content.append(&which);
+
+        let prose = gtk4::CheckButton::with_label("Close quotes in plain text and prose (Markdown, LaTeX...) too");
+        prose.set_margin_start(24);
+        prose.set_active(s.auto_close_quotes_in_prose);
+        prose.set_tooltip_text(Some(
+            "In writing, a quote is mostly an apostrophe. (Anywhere, one typed just after a letter closes nothing.)",
+        ));
+        content.append(&prose);
+
+        which.set_sensitive(s.auto_close_brackets);
+        prose.set_sensitive(s.auto_close_brackets);
+        let (settings_clone, which_clone, prose_clone) = (settings.clone(), which.clone(), prose.clone());
+        enabled.connect_toggled(move |check| {
+            which_clone.set_sensitive(check.is_active());
+            prose_clone.set_sensitive(check.is_active());
+            let mut s = settings_clone.borrow_mut();
+            s.auto_close_brackets = check.is_active();
+            let _ = s.save();
+        });
+        for (_, toggle) in toggles.iter() {
+            let (settings_clone, toggles) = (settings.clone(), toggles.clone());
+            toggle.connect_toggled(move |_| {
+                let mut s = settings_clone.borrow_mut();
+                s.auto_close_pairs = toggles.iter().filter(|(_, t)| t.is_active()).map(|(open, _)| *open).collect();
+                let _ = s.save();
+            });
+        }
+        let settings_clone = settings.clone();
+        prose.connect_toggled(move |check| {
+            let mut s = settings_clone.borrow_mut();
+            s.auto_close_quotes_in_prose = check.is_active();
+            let _ = s.save();
+        });
     }
 
     /// A check box bound to one setting, saved as soon as it changes.

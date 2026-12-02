@@ -74,6 +74,13 @@ break added on saving; see below.)
 - **Word Completion**: suggests words from every open document as you type,
   or on Ctrl+Space. Enter or Tab accepts a suggestion; Escape dismisses the
   list.
+- **Closing Brackets and Quotes**: typing `(`, `[`, `{`, `"`, `'` or a
+  backquote adds its closing one after the cursor, and typing that closing
+  one steps over it. Preferences ▸ Editor chooses which do, or none. A quote
+  typed just after a letter is an apostrophe (`don't`) and closes nothing,
+  nor does one that ends a string; and in plain text and prose (Markdown,
+  reStructuredText, AsciiDoc, LaTeX) quotes close nothing unless that is
+  turned on, while brackets still do.
 - **Indentation**: each file is edited with the indentation it already uses,
   tabs or spaces and how wide, detected from its contents. Tab types that at
   the cursor, or indents the selected lines (Shift+Tab unindents).

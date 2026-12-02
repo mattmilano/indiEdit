@@ -384,37 +384,35 @@ pub fn insert_each(editor: &EditorView, text: &str) {
     });
 }
 
-/// Type `c` at each caret, closing brackets and quotes as typing does.
+/// Type `c` at each caret, closing brackets and quotes as typing does
+/// (see [`super::brackets`]).
 fn type_each(editor: &EditorView, view: &CaretView, c: char) {
-    let pairs = editor.closes_brackets();
+    use super::brackets::Typed;
+    let closing = editor.closing();
+    let language = editor.language_id();
     edit_each(editor, view, |buffer, mut start, mut end| {
         let had_selection = start != end;
         buffer.delete(&mut start, &mut end);
-        let next = start.char();
-        let before = {
-            let mut b = start;
-            if b.backward_char() { Some(b.char()) } else { None }
+        let mut line_start = start;
+        line_start.set_line_offset(0);
+        let line_before = buffer.text(&line_start, &start, false);
+        let after = (!start.is_end()).then(|| start.char());
+        let what = if had_selection {
+            Typed::Plain
+        } else {
+            super::brackets::typed(c, &line_before, after, language.as_deref(), &closing)
         };
-        if pairs && !had_selection && matches!(c, ')' | ']' | '}' | '"' | '\'' | '`') && next == c {
-            // Step over the closing one already there.
-            let over = start.offset() + 1;
-            return Some((over, over));
-        }
-        let closing = match c {
-            '(' => Some(')'),
-            '[' => Some(']'),
-            '{' => Some('}'),
-            '"' | '\'' | '`' if !before.is_some_and(char::is_alphanumeric) => Some(c),
-            _ => None,
-        };
-        let pair_fits = next == '\0' || next.is_whitespace() || matches!(next, ')' | ']' | '}' | ',' | ';');
-        match closing {
-            Some(close) if pairs && pair_fits => {
+        match what {
+            Typed::StepOver => {
+                let over = start.offset() + 1;
+                Some((over, over))
+            }
+            Typed::Pair(close) => {
                 let at = start.offset();
                 buffer.insert(&mut start, &format!("{}{}", c, close));
                 Some((at + 1, at + 1))
             }
-            _ => {
+            Typed::Plain => {
                 buffer.insert(&mut start, &c.to_string());
                 None
             }

@@ -89,6 +89,7 @@ fn widgets() {
     check_git();
     check_spelling();
     check_snippets();
+    check_closing_brackets();
     super::macro_tests::check_macro_playback();
     super::cursor_tests::check_cursors();
     super::debug_tests::check_debug_session();
@@ -532,6 +533,67 @@ fn check_app_icon() {
         assert_eq!(icon.icon_name().map(|p| p.to_string_lossy().to_string()).as_deref(), Some(name));
     }
     assert_eq!(gtk4::Window::default_icon_name().as_deref(), Some(crate::app::ICON_NAME));
+}
+
+/// Brackets and quotes close themselves as they are typed: in code, but not
+/// as apostrophes, nor quotes in plain text and prose; only those chosen; and
+/// a change of settings reaches documents already open.
+fn check_closing_brackets() {
+    use crate::editor::macros::type_text;
+    let window = gtk4::Window::new();
+    let editor = EditorView::new(&Settings::default());
+    window.set_child(Some(&editor));
+    window.present();
+    let typing = |language: Option<&str>, text: &str| {
+        editor.set_text("");
+        match language {
+            Some(id) => editor.set_language(id),
+            None => editor.choose_language(None),
+        }
+        type_text(&editor, text);
+        editor.text()
+    };
+
+    // Typed in full, closing ones are stepped over: the text comes out as typed.
+    let code = "let s = \"hi\"; let c = 'x'; f(a[0], {b}); // don't";
+    assert_eq!(typing(Some("rust"), code), code);
+    // Typed as far as an opening one, its closing one follows.
+    assert_eq!(typing(Some("rust"), "f("), "f()");
+    assert_eq!(typing(Some("rust"), "let s = \""), "let s = \"\"");
+    assert_eq!(typing(Some("rust"), "// don'"), "// don'", "an apostrophe");
+
+    // Writing: quotes are left alone, brackets still close.
+    let prose = "Don't say 'hello' (please) - it's \"fine\".";
+    assert_eq!(typing(None, prose), prose);
+    assert_eq!(typing(None, "say '"), "say '");
+    assert_eq!(typing(Some("markdown"), "a \""), "a \"");
+    assert_eq!(typing(None, "see ("), "see ()");
+
+    // Only those chosen; and the change reaches the document now.
+    let mut settings = Settings { auto_close_pairs: "([".into(), ..Settings::default() };
+    editor.update_settings(&settings);
+    assert_eq!(typing(Some("c"), "x = \""), "x = \"");
+    assert_eq!(typing(Some("c"), "if (x) {"), "if (x) {");
+    assert_eq!(typing(Some("c"), "a["), "a[]");
+    // Quotes in prose too, when asked.
+    settings.auto_close_pairs = crate::editor::brackets::DEFAULT_OPENERS.into();
+    settings.auto_close_quotes_in_prose = true;
+    editor.update_settings(&settings);
+    assert_eq!(typing(None, "say '"), "say ''");
+    assert_eq!(typing(None, "don'"), "don'", "still an apostrophe");
+    // None at all.
+    settings.auto_close_brackets = false;
+    editor.update_settings(&settings);
+    assert_eq!(typing(Some("rust"), "f("), "f(");
+
+    // Typing over a selection replaces it.
+    editor.update_settings(&Settings::default());
+    editor.set_text("call word");
+    let buffer = editor.text_buffer().unwrap();
+    buffer.select_range(&buffer.iter_at_offset(5), &buffer.end_iter());
+    type_text(&editor, "(");
+    assert_eq!(editor.text(), "call (");
+    window.close();
 }
 
 /// Snippets: a trigger and Tab, places to type, the selection kept, the
