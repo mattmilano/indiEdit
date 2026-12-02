@@ -1,5 +1,7 @@
 mod app;
 mod config;
+mod debug;
+mod scripts;
 mod editor;
 mod lsp;
 mod ui;

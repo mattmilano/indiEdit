@@ -1,5 +1,6 @@
 use crate::app::IndiEditApp;
-use crate::config::{BuildCommands, RecentFiles, Session, Settings};
+use crate::config::project::{self, RecentProjects};
+use crate::config::{BuildCommands, Project, RecentFiles, Session, Settings};
 use crate::editor::build::{self, Commands};
 use crate::editor::codec::{self, LineEnding};
 use crate::editor::vim::VimCommand;
@@ -31,9 +32,28 @@ impl MainWindow {
             .build();
 
         window.setup_ui(settings);
+        let notices = window.downgrade();
+        crate::editor::remote::set_notifier(move |text| {
+            if let Some(window) = notices.upgrade() {
+                window.notice(text);
+            }
+        });
         window.setup_actions();
+        // Once every action exists.
+        window.record_commands_in_macros();
+        window.load_scripts();
+        window.watch_scripts();
+        let saved = window.downgrade();
+        if let Some(tabs) = window.imp().tab_view.borrow().as_ref() {
+            tabs.connect_saved(move |editor, path| {
+                if let Some(window) = saved.upgrade() {
+                    window.run_save_scripts(editor, path);
+                }
+            });
+        }
         window.wire_search_bar();
         window.setup_drag_and_drop();
+        window.setup_function_keys();
         window.restore_state(settings);
         window.restore_session(settings);
         window.setup_auto_save();
@@ -138,6 +158,7 @@ impl MainWindow {
         build_output.connect_finished(move || {
             if let Some(window) = window.upgrade() {
                 window.mark_build_problems();
+                window.build_finished_for_debug();
             }
         });
         self.imp().build_output.replace(Some(build_output));
@@ -149,12 +170,31 @@ impl MainWindow {
             }
         });
         self.imp().references.replace(Some(references));
+        let problems = crate::ui::problems::ProblemsPanel::new();
+        let window = self.downgrade();
+        problems.connect_open(move |problem| {
+            if let Some(window) = window.upgrade() {
+                window.open_problem(problem);
+            }
+        });
+        self.imp().problems.replace(Some(problems));
 
         // Edits servers send are made in the window in use.
         self.register_edit_applier();
         self.connect_is_active_notify(|window| {
             if window.is_active() {
                 window.register_edit_applier();
+                // A commit or a change of branch may have happened meanwhile.
+                if let Some(editor) = window.current_editor() {
+                    editor.git_refresh();
+                }
+                window.schedule_git_status();
+            }
+        });
+        let window = self.downgrade();
+        crate::editor::git_view::connect_refreshed(move || {
+            if let Some(window) = window.upgrade() {
+                window.schedule_git_status();
             }
         });
         self.imp().content_paned.replace(Some(content_paned));
@@ -170,6 +210,7 @@ impl MainWindow {
             if let (Some(editor), Some(status_bar)) = (window.imp().followed_editor.upgrade(), status_bar) {
                 status_bar.update_server(crate::lsp::manager().status(&editor).as_deref());
             }
+            window.schedule_problems_refresh();
         });
 
         if let Some(tab_view) = self.imp().tab_view.borrow().as_ref() {
@@ -210,8 +251,37 @@ impl MainWindow {
                 status_bar.update_position(line, column);
                 let (lines, chars) = editor.selection_info();
                 status_bar.update_selection(lines, chars);
+                status_bar.update_cursors(editor.cursor_count());
             }
         });
+
+        let window = self.downgrade();
+        editor.connect_breakpoints_changed(move |editor| {
+            if let Some(window) = window.upgrade() {
+                window.breakpoints_changed(editor);
+            }
+        });
+
+        let window = self.downgrade();
+        editor.connect_notice(move |text| {
+            if let Some(window) = window.upgrade() {
+                window.notice(text);
+            }
+        });
+
+        let window = self.downgrade();
+        editor.connect_show_commit(move |root, commit| {
+            if let Some(window) = window.upgrade() {
+                window.show_commit(root, commit);
+            }
+        });
+        if let Some(action) = self.lookup_action("git-blame").and_downcast::<gio::SimpleAction>() {
+            action.set_state(&editor.git_blame_visible().to_variant());
+        }
+        if let Some(action) = self.lookup_action("spell-check").and_downcast::<gio::SimpleAction>() {
+            action.set_state(&editor.spell_check().to_variant());
+        }
+        self.schedule_git_status();
 
         let window = self.downgrade();
         editor.connect_definition_click(move |_| {
@@ -323,8 +393,14 @@ impl MainWindow {
     /// The project the current document belongs to (see
     /// [`build::project_root`]), the document, and the project's commands:
     /// the user's own if set, otherwise indiEdit's suggestions.
-    fn build_context(&self) -> (PathBuf, Option<PathBuf>, Commands) {
+    pub(crate) fn build_context(&self) -> (PathBuf, Option<PathBuf>, Commands) {
         let document = self.current_file_path();
+        // The open project's commands, run in its folder, for its documents.
+        if let Some(project) = self.project_for(document.as_deref()) {
+            if let Some(commands) = project.commands() {
+                return (project.root(), document, commands);
+            }
+        }
         let root = build::project_root(document.as_deref(), &self.search_root());
         let commands = BuildCommands::load()
             .get(&root)
@@ -453,6 +529,10 @@ impl MainWindow {
     /// Edit the project's build and run commands.
     fn show_build_commands_dialog(&self) {
         let (root, document, current) = self.build_context();
+        // With a project open (and the document in it), the commands are
+        // the project's, kept in its file.
+        let in_project = self.project_for(document.as_deref());
+        let root = in_project.as_ref().map(|p| p.root()).unwrap_or(root);
         let defaults = build::default_commands(&root, document.as_deref());
 
         let dialog = gtk4::Window::builder()
@@ -464,7 +544,10 @@ impl MainWindow {
         let content = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
         content.set_margin_all(16);
 
-        let heading = gtk4::Label::new(Some(&format!("Commands for {}", root.display())));
+        let heading = gtk4::Label::new(Some(&match &in_project {
+            Some(project) => format!("Commands for the project \u{201c}{}\u{201d}", project.name),
+            None => format!("Commands for {}", root.display()),
+        }));
         heading.set_xalign(0.0);
         heading.set_wrap(true);
         heading.add_css_class("heading");
@@ -515,17 +598,33 @@ impl MainWindow {
         let dlg = dialog.clone();
         cancel.connect_clicked(move |_| dlg.close());
         let dlg = dialog.clone();
+        let window = self.downgrade();
         save.connect_clicked(move |_| {
             let chosen = Commands {
                 build: build_entry.text().trim().to_string(),
                 run: run_entry.text().trim().to_string(),
             };
-            let mut store = BuildCommands::load();
             // Matching the suggestions means "follow the suggestions", so a
             // later change to the project (a new build file) is picked up.
-            store.set(&root, (chosen != defaults).then_some(chosen));
-            if let Err(e) = store.save() {
-                log::warn!("Failed to save build commands: {}", e);
+            let chosen = (chosen != defaults).then_some(chosen);
+            match (&in_project, window.upgrade()) {
+                (Some(project), Some(window)) => {
+                    let mut project = project.clone();
+                    let chosen = chosen.unwrap_or_default();
+                    project.build = chosen.build;
+                    project.run = chosen.run;
+                    match project.save() {
+                        Ok(()) => window.adopt_project(project),
+                        Err(e) => window.show_message("Build Commands", &format!("The project file could not be saved: {}", e)),
+                    }
+                }
+                _ => {
+                    let mut store = BuildCommands::load();
+                    store.set(&root, chosen);
+                    if let Err(e) = store.save() {
+                        log::warn!("Failed to save build commands: {}", e);
+                    }
+                }
             }
             dlg.close();
         });
@@ -672,6 +771,7 @@ impl MainWindow {
         file_menu.append(Some("New"), Some("win.new-file"));
         file_menu.append(Some("New Window"), Some("app.new-window"));
         file_menu.append(Some("Open..."), Some("win.open-file"));
+        file_menu.append(Some("Open Location..."), Some("win.open-location"));
 
         // Recent Files submenu
         let recent_files_menu = gio::Menu::new();
@@ -708,6 +808,20 @@ impl MainWindow {
 
         let edit_selection = gio::Menu::new();
         edit_selection.append(Some("Select All"), Some("win.select-all"));
+        let cursors_menu = gio::Menu::new();
+        let cursors_add = gio::Menu::new();
+        cursors_add.append(Some("Add Cursor Above"), Some("win.add-cursor-above"));
+        cursors_add.append(Some("Add Cursor Below"), Some("win.add-cursor-below"));
+        cursors_menu.append_section(None, &cursors_add);
+        let cursors_select = gio::Menu::new();
+        cursors_select.append(Some("Add Next Occurrence"), Some("win.add-next-occurrence"));
+        cursors_select.append(Some("Select All Occurrences"), Some("win.select-all-occurrences"));
+        cursors_select.append(Some("Split Selection into Lines"), Some("win.split-selection-into-lines"));
+        cursors_menu.append_section(None, &cursors_select);
+        let cursors_one = gio::Menu::new();
+        cursors_one.append(Some("Single Cursor"), Some("win.single-cursor"));
+        cursors_menu.append_section(None, &cursors_one);
+        edit_selection.append_submenu(Some("Multiple Cursors"), &cursors_menu);
         edit_menu.append_section(None, &edit_selection);
 
         let edit_lines = gio::Menu::new();
@@ -722,6 +836,30 @@ impl MainWindow {
         edit_code.append(Some("Indent"), Some("win.indent"));
         edit_code.append(Some("Unindent"), Some("win.unindent"));
         edit_menu.append_section(None, &edit_code);
+
+        let macros_menu = gio::Menu::new();
+        let macros_record = gio::Menu::new();
+        macros_record.append(Some("Record Macro"), Some("win.record-macro"));
+        macros_record.append(Some("Play Macro"), Some("win.play-macro"));
+        macros_record.append(Some("Play Macro Repeatedly\u{2026}"), Some("win.play-macro-repeatedly"));
+        macros_menu.append_section(None, &macros_record);
+        let macros_saved = gio::Menu::new();
+        macros_saved.append(Some("Save Macro\u{2026}"), Some("win.save-macro"));
+        let saved_macros_menu = gio::Menu::new();
+        self.imp().saved_macros_menu.replace(Some(saved_macros_menu.clone()));
+        macros_saved.append_submenu(Some("Saved Macros"), &saved_macros_menu);
+        macros_saved.append(Some("Edit Macros"), Some("win.edit-macros"));
+        macros_menu.append_section(None, &macros_saved);
+        self.populate_saved_macros_menu();
+
+        let edit_snippets = gio::Menu::new();
+        let snippets_menu = gio::Menu::new();
+        snippets_menu.append(Some("Insert Snippet\u{2026}"), Some("win.insert-snippet"));
+        snippets_menu.append(Some("New Snippet from Selection\u{2026}"), Some("win.new-snippet"));
+        snippets_menu.append(Some("Edit Snippets"), Some("win.edit-snippets"));
+        edit_snippets.append_submenu(Some("Snippets"), &snippets_menu);
+        edit_snippets.append_submenu(Some("Macros"), &macros_menu);
+        edit_menu.append_section(None, &edit_snippets);
 
         let edit_prefs = gio::Menu::new();
         edit_prefs.append(Some("Preferences"), Some("app.preferences"));
@@ -894,6 +1032,22 @@ impl MainWindow {
         document_menu.append_submenu(Some("Encoding"), &encoding_menu);
         document_menu.append_submenu(Some("Reopen with Encoding"), &reopen_menu);
 
+        let spelling = gio::Menu::new();
+        spelling.append(Some("Check Spelling"), Some("win.spell-check"));
+        let languages = gio::Menu::new();
+        let installed = crate::editor::spell_view::installed();
+        if installed.is_empty() {
+            languages.append(Some("No dictionaries installed (install hunspell-en-us, say)"), Some("win.no-dictionaries"));
+        }
+        languages.append(Some("Your Language"), Some("win.spell-language::"));
+        for dictionary in &installed {
+            let item = gio::MenuItem::new(Some(&dictionary.language), None);
+            item.set_action_and_target_value(Some("win.spell-language"), Some(&dictionary.language.to_variant()));
+            languages.append_item(&item);
+        }
+        spelling.append_submenu(Some("Spelling Language"), &languages);
+        document_menu.append_section(None, &spelling);
+
         let reload_section = gio::Menu::new();
         reload_section.append(Some("Reload from Disk"), Some("win.reload-file"));
         document_menu.append_section(None, &reload_section);
@@ -907,6 +1061,7 @@ impl MainWindow {
         code_nav.append(Some("Go to Definition"), Some("win.go-to-definition"));
         code_nav.append(Some("Find References"), Some("win.find-references"));
         code_nav.append(Some("Go Back"), Some("win.go-back"));
+        code_nav.append(Some("Problems"), Some("win.show-problems"));
         code_menu.append_section(None, &code_nav);
         let code_edit = gio::Menu::new();
         code_edit.append(Some("Quick Fix..."), Some("win.quick-fix"));
@@ -921,6 +1076,25 @@ impl MainWindow {
         code_menu.append_section(None, &code_server);
         menu.append_submenu(Some("Code"), &code_menu);
 
+        // Project menu
+        let project_menu = gio::Menu::new();
+        let project_open = gio::Menu::new();
+        project_open.append(Some("New Project..."), Some("win.new-project"));
+        project_open.append(Some("Open Project..."), Some("win.open-project"));
+        let recent_projects_menu = gio::Menu::new();
+        self.imp().recent_projects_menu.replace(Some(recent_projects_menu.clone()));
+        project_open.append_submenu(Some("Open Recent Project"), &recent_projects_menu);
+        project_menu.append_section(None, &project_open);
+        let project_files = gio::Menu::new();
+        project_files.append(Some("Go to File..."), Some("win.go-to-file"));
+        project_menu.append_section(None, &project_files);
+        let project_manage = gio::Menu::new();
+        project_manage.append(Some("Project Settings..."), Some("win.project-settings"));
+        project_manage.append(Some("Close Project"), Some("win.close-project"));
+        project_menu.append_section(None, &project_manage);
+        menu.append_submenu(Some("Project"), &project_menu);
+        self.populate_recent_projects_menu();
+
         // Build menu
         let build_menu = gio::Menu::new();
         let build_run = gio::Menu::new();
@@ -929,20 +1103,68 @@ impl MainWindow {
         build_run.append(Some("Stop"), Some("win.stop"));
         build_menu.append_section(None, &build_run);
         let build_nav = gio::Menu::new();
-        build_nav.append(Some("Next Error"), Some("win.next-error"));
-        build_nav.append(Some("Previous Error"), Some("win.previous-error"));
+        build_nav.append(Some("Next Problem"), Some("win.next-error"));
+        build_nav.append(Some("Previous Problem"), Some("win.previous-error"));
         build_menu.append_section(None, &build_nav);
         let build_config = gio::Menu::new();
         build_config.append(Some("Configure Build Commands..."), Some("win.configure-build"));
         build_menu.append_section(None, &build_config);
         menu.append_submenu(Some("Build"), &build_menu);
 
+        // Debug menu
+        let debug_menu = gio::Menu::new();
+        let debug_run = gio::Menu::new();
+        debug_run.append(Some("Start or Continue Debugging"), Some("win.debug-start"));
+        debug_run.append(Some("Pause"), Some("win.debug-pause"));
+        debug_run.append(Some("Step Over"), Some("win.debug-step-over"));
+        debug_run.append(Some("Step Into"), Some("win.debug-step-in"));
+        debug_run.append(Some("Step Out"), Some("win.debug-step-out"));
+        debug_run.append(Some("Stop Debugging"), Some("win.debug-stop"));
+        debug_menu.append_section(None, &debug_run);
+        let debug_marks = gio::Menu::new();
+        debug_marks.append(Some("Toggle Breakpoint"), Some("win.toggle-breakpoint"));
+        debug_marks.append(Some("Remove All Breakpoints"), Some("win.clear-breakpoints"));
+        debug_menu.append_section(None, &debug_marks);
+        let debug_config = gio::Menu::new();
+        debug_config.append(Some("Debug Settings..."), Some("win.debug-settings"));
+        debug_menu.append_section(None, &debug_config);
+        menu.append_submenu(Some("Debug"), &debug_menu);
+
+        // Git menu
+        let git_menu = gio::Menu::new();
+        let git_view = gio::Menu::new();
+        git_view.append(Some("Compare with Last Commit"), Some("win.git-compare"));
+        git_view.append(Some("Show Blame"), Some("win.git-blame"));
+        git_menu.append_section(None, &git_view);
+        let git_changes = gio::Menu::new();
+        git_changes.append(Some("Next Change"), Some("win.git-next-change"));
+        git_changes.append(Some("Previous Change"), Some("win.git-previous-change"));
+        git_changes.append(Some("Revert Change"), Some("win.git-revert"));
+        git_menu.append_section(None, &git_changes);
+        menu.append_submenu(Some("Git"), &git_menu);
+
         // Help menu
+        // Tools menu: the command palette, filters, scripts and plugins.
+        let tools_menu = gio::Menu::new();
+        let tools_main = gio::Menu::new();
+        tools_main.append(Some("Command Palette..."), Some("win.command-palette"));
+        tools_main.append(Some("Apply Filter..."), Some("win.apply-filter"));
+        tools_menu.append_section(None, &tools_main);
+        let scripts_section = gio::Menu::new();
+        self.imp().scripts_menu.replace(Some(scripts_section.clone()));
+        tools_menu.append_section(Some("Scripts"), &scripts_section);
+        let tools_folders = gio::Menu::new();
+        tools_folders.append(Some("Open Scripts Folder"), Some("win.open-scripts-folder"));
+        tools_folders.append(Some("Open Plugins Folder"), Some("win.open-plugins-folder"));
+        tools_menu.append_section(None, &tools_folders);
+        menu.append_submenu(Some("Tools"), &tools_menu);
+
         let help_menu = gio::Menu::new();
         help_menu.append(Some("Keyboard Shortcuts"), Some("win.show-shortcuts"));
         help_menu.append(Some("About indiEdit"), Some("app.about"));
         menu.append_submenu(Some("Help"), &help_menu);
 
+        self.imp().menu_model.replace(Some(menu.clone()));
         gtk4::PopoverMenuBar::from_model(Some(&menu))
     }
 
@@ -956,6 +1178,12 @@ impl MainWindow {
         let action_open = gio::ActionEntry::builder("open-file")
             .activate(|win: &Self, _, _| {
                 win.show_open_dialog();
+            })
+            .build();
+
+        let action_open_location = gio::ActionEntry::builder("open-location")
+            .activate(|win: &Self, _, _| {
+                win.show_open_location();
             })
             .build();
 
@@ -1163,6 +1391,24 @@ impl MainWindow {
             })
             .build();
 
+        let action_insert_snippet = gio::ActionEntry::builder("insert-snippet")
+            .activate(|win: &Self, _, _| {
+                win.show_insert_snippet();
+            })
+            .build();
+
+        let action_new_snippet = gio::ActionEntry::builder("new-snippet")
+            .activate(|win: &Self, _, _| {
+                win.show_new_snippet();
+            })
+            .build();
+
+        let action_edit_snippets = gio::ActionEntry::builder("edit-snippets")
+            .activate(|win: &Self, _, _| {
+                win.edit_snippets();
+            })
+            .build();
+
         let action_clear_recent = gio::ActionEntry::builder("clear-recent-files")
             .activate(|win: &Self, _, _| {
                 win.clear_recent_files();
@@ -1331,6 +1577,7 @@ impl MainWindow {
         self.add_action_entries([
             action_new,
             action_open,
+            action_open_location,
             action_save,
             action_save_as,
             action_close_tab,
@@ -1364,6 +1611,9 @@ impl MainWindow {
             action_toggle_comment,
             action_indent,
             action_unindent,
+            action_insert_snippet,
+            action_new_snippet,
+            action_edit_snippets,
             action_clear_recent,
             action_print,
             action_text_uppercase,
@@ -1500,10 +1750,8 @@ impl MainWindow {
             gio::ActionEntry::builder("build").activate(|win: &Self, _, _| win.build_project()).build(),
             gio::ActionEntry::builder("run").activate(|win: &Self, _, _| win.run_project()).build(),
             gio::ActionEntry::builder("stop").activate(|win: &Self, _, _| win.stop_build_and_run()).build(),
-            gio::ActionEntry::builder("next-error").activate(|win: &Self, _, _| win.step_build_problem(true)).build(),
-            gio::ActionEntry::builder("previous-error")
-                .activate(|win: &Self, _, _| win.step_build_problem(false))
-                .build(),
+            gio::ActionEntry::builder("next-error").activate(|win: &Self, _, _| win.step_problem(true)).build(),
+            gio::ActionEntry::builder("previous-error").activate(|win: &Self, _, _| win.step_problem(false)).build(),
             gio::ActionEntry::builder("configure-build")
                 .activate(|win: &Self, _, _| win.show_build_commands_dialog())
                 .build(),
@@ -1522,6 +1770,7 @@ impl MainWindow {
                 })
                 .build(),
             gio::ActionEntry::builder("quick-fix").activate(|win: &Self, _, _| win.show_quick_fixes()).build(),
+            gio::ActionEntry::builder("show-problems").activate(|win: &Self, _, _| win.show_problems()).build(),
             gio::ActionEntry::builder("workspace-symbols")
                 .activate(|win: &Self, _, _| win.show_workspace_symbols())
                 .build(),
@@ -1536,6 +1785,170 @@ impl MainWindow {
                 .build(),
         ];
         self.add_action_entries(code_actions);
+
+        let git_actions = [
+            gio::ActionEntry::builder("git-compare").activate(|win: &Self, _, _| win.git_compare()).build(),
+            gio::ActionEntry::builder("git-next-change").activate(|win: &Self, _, _| win.git_step(true)).build(),
+            gio::ActionEntry::builder("git-previous-change").activate(|win: &Self, _, _| win.git_step(false)).build(),
+            gio::ActionEntry::builder("git-revert").activate(|win: &Self, _, _| win.git_revert()).build(),
+            gio::ActionEntry::builder("git-blame")
+                .state(false.to_variant())
+                .activate(|win: &Self, action, _| {
+                    let Some(editor) = win.current_editor() else { return };
+                    let on = !editor.git_blame_visible();
+                    if on && editor.file_path().is_none() {
+                        win.notice("Save the document first: blame needs it in a Git checkout");
+                        return;
+                    }
+                    editor.set_git_blame(on);
+                    action.set_state(&on.to_variant());
+                })
+                .build(),
+        ];
+        self.add_action_entries(git_actions);
+
+        let spell_actions = [
+            gio::ActionEntry::builder("spell-check")
+                .state(true.to_variant())
+                .activate(|win: &Self, action, _| {
+                    let Some(editor) = win.current_editor() else { return };
+                    let on = !editor.spell_check();
+                    editor.set_spell_check(on);
+                    action.set_state(&on.to_variant());
+                    if on && crate::editor::spell_view::installed().is_empty() {
+                        win.notice("No spelling dictionaries are installed (install hunspell-en-us, say)");
+                    }
+                })
+                .build(),
+            gio::ActionEntry::builder("spell-language")
+                .parameter_type(Some(glib::VariantTy::STRING))
+                .state(String::new().to_variant())
+                .activate(|win: &Self, action, value| {
+                    let Some(language) = value.and_then(|v| v.get::<String>()) else { return };
+                    action.set_state(&language.to_variant());
+                    // For every document, and from now on, as Preferences do.
+                    let mut settings = Settings::load();
+                    settings.spell_language = language;
+                    if let Err(e) = settings.save() {
+                        log::warn!("Failed to save settings: {}", e);
+                    }
+                    win.apply_settings(&settings);
+                })
+                .build(),
+        ];
+        self.add_action_entries(spell_actions);
+
+        let tool_actions = [
+            gio::ActionEntry::builder("command-palette").activate(|win: &Self, _, _| win.show_command_palette()).build(),
+            gio::ActionEntry::builder("apply-filter").activate(|win: &Self, _, _| win.show_apply_filter()).build(),
+            gio::ActionEntry::builder("run-script")
+                .parameter_type(Some(glib::VariantTy::STRING))
+                .activate(|win: &Self, _, value| {
+                    if let Some(id) = value.and_then(|v| v.get::<String>()) {
+                        win.run_script(&id);
+                    }
+                })
+                .build(),
+            gio::ActionEntry::builder("open-scripts-folder").activate(|win: &Self, _, _| win.open_scripts_folder(false)).build(),
+            gio::ActionEntry::builder("open-plugins-folder").activate(|win: &Self, _, _| win.open_scripts_folder(true)).build(),
+        ];
+        self.add_action_entries(tool_actions);
+
+        let debug_actions = [
+            gio::ActionEntry::builder("debug-start").activate(|win: &Self, _, _| win.debug_start()).build(),
+            gio::ActionEntry::builder("debug-pause").activate(|win: &Self, _, _| win.debug_command("pause")).build(),
+            gio::ActionEntry::builder("debug-step-over").activate(|win: &Self, _, _| win.debug_command("next")).build(),
+            gio::ActionEntry::builder("debug-step-in").activate(|win: &Self, _, _| win.debug_command("in")).build(),
+            gio::ActionEntry::builder("debug-step-out").activate(|win: &Self, _, _| win.debug_command("out")).build(),
+            gio::ActionEntry::builder("debug-stop").activate(|win: &Self, _, _| win.debug_command("stop")).build(),
+            gio::ActionEntry::builder("toggle-breakpoint")
+                .activate(|win: &Self, _, _| win.editor_action(|e| e.toggle_breakpoint()))
+                .build(),
+            gio::ActionEntry::builder("clear-breakpoints").activate(|win: &Self, _, _| win.clear_breakpoints()).build(),
+            gio::ActionEntry::builder("debug-settings")
+                .activate(|win: &Self, _, _| {
+                    win.show_debug_settings(None);
+                })
+                .build(),
+        ];
+        self.add_action_entries(debug_actions);
+        self.update_debug_actions();
+
+        use crate::editor::cursors;
+        let cursor_actions = [
+            gio::ActionEntry::builder("add-cursor-above")
+                .activate(|win: &Self, _, _| win.editor_action(|e| cursors::add_vertical(e, false)))
+                .build(),
+            gio::ActionEntry::builder("add-cursor-below")
+                .activate(|win: &Self, _, _| win.editor_action(|e| cursors::add_vertical(e, true)))
+                .build(),
+            gio::ActionEntry::builder("add-next-occurrence")
+                .activate(|win: &Self, _, _| win.editor_action(cursors::add_next_occurrence))
+                .build(),
+            gio::ActionEntry::builder("select-all-occurrences")
+                .activate(|win: &Self, _, _| win.editor_action(cursors::select_all_occurrences))
+                .build(),
+            gio::ActionEntry::builder("split-selection-into-lines")
+                .activate(|win: &Self, _, _| win.editor_action(cursors::split_into_lines))
+                .build(),
+            gio::ActionEntry::builder("single-cursor").activate(|win: &Self, _, _| win.editor_action(cursors::clear)).build(),
+        ];
+        self.add_action_entries(cursor_actions);
+
+        let macro_actions = [
+            gio::ActionEntry::builder("record-macro")
+                .state(false.to_variant())
+                .activate(|win: &Self, action, _| {
+                    let recording = !crate::editor::macros::is_recording();
+                    win.set_macro_recording(recording);
+                    action.set_state(&recording.to_variant());
+                })
+                .build(),
+            gio::ActionEntry::builder("play-macro")
+                .activate(|win: &Self, _, _| {
+                    win.play_macro(crate::editor::macros::last(), crate::editor::macros::Repeat::Times(1));
+                })
+                .build(),
+            gio::ActionEntry::builder("play-macro-repeatedly")
+                .activate(|win: &Self, _, _| win.show_play_repeatedly())
+                .build(),
+            gio::ActionEntry::builder("save-macro").activate(|win: &Self, _, _| win.show_save_macro()).build(),
+            gio::ActionEntry::builder("play-saved-macro")
+                .parameter_type(Some(glib::VariantTy::STRING))
+                .activate(|win: &Self, _, value| {
+                    let Some(name) = value.and_then(|v| v.get::<String>()) else { return };
+                    match crate::editor::macros::library().get(&name) {
+                        Some(saved) => win.play_macro(saved.steps.clone(), crate::editor::macros::Repeat::Times(1)),
+                        None => win.notice(&format!("There is no macro \u{201c}{}\u{201d} now", name)),
+                    }
+                })
+                .build(),
+            gio::ActionEntry::builder("edit-macros").activate(|win: &Self, _, _| win.edit_macros()).build(),
+        ];
+        self.add_action_entries(macro_actions);
+        self.watch_macros_file();
+
+        let project_actions = [
+            gio::ActionEntry::builder("new-project").activate(|win: &Self, _, _| {
+                win.show_new_project();
+            }).build(),
+            gio::ActionEntry::builder("open-project").activate(|win: &Self, _, _| win.show_open_project()).build(),
+            gio::ActionEntry::builder("open-recent-project")
+                .parameter_type(Some(glib::VariantTy::STRING))
+                .activate(|win: &Self, _, value| {
+                    if let Some(file) = value.and_then(|v| v.get::<String>()) {
+                        win.open_project_file(Path::new(&file));
+                    }
+                })
+                .build(),
+            gio::ActionEntry::builder("go-to-file").activate(|win: &Self, _, _| win.show_go_to_file()).build(),
+            gio::ActionEntry::builder("project-settings").activate(|win: &Self, _, _| {
+                win.show_project_settings();
+            }).build(),
+            gio::ActionEntry::builder("close-project").activate(|win: &Self, _, _| win.close_project()).build(),
+        ];
+        self.add_action_entries(project_actions);
+        self.update_project_state();
 
         let bookmark_actions = [
             gio::ActionEntry::builder("toggle-bookmark")
@@ -1573,7 +1986,7 @@ impl MainWindow {
         }
     }
 
-    fn current_editor(&self) -> Option<EditorView> {
+    pub(crate) fn current_editor(&self) -> Option<EditorView> {
         self.imp()
             .tab_view
             .borrow()
@@ -1666,6 +2079,48 @@ impl MainWindow {
                 window.open_file(&path);
             });
         }
+        if let Some(sidebar) = self.imp().sidebar.borrow().as_ref() {
+            let window = self.downgrade();
+            sidebar.connect_root_changed(move |_| {
+                if let Some(window) = window.upgrade() {
+                    window.schedule_git_status();
+                }
+            });
+        }
+    }
+
+    /// Function-key shortcuts (F6, F8, F10...) ahead of the widgets that
+    /// would take those keys first: panes take F6 and F8 to move between
+    /// their sides, the menu bar F10. A key goes to its command only while
+    /// the command is available (so F10 still opens the menus when not
+    /// debugging).
+    fn setup_function_keys(&self) {
+        let keys = gtk4::EventControllerKey::new();
+        keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        let window = self.downgrade();
+        keys.connect_key_pressed(move |_, key, _, state| {
+            use glib::translate::IntoGlib;
+            let value = key.into_glib();
+            let (f1, f12) = (gtk4::gdk::Key::F1.into_glib(), gtk4::gdk::Key::F12.into_glib());
+            if !(f1..=f12).contains(&value) {
+                return glib::Propagation::Proceed;
+            }
+            let Some(window) = window.upgrade() else { return glib::Propagation::Proceed };
+            let Some(app) = window.application() else { return glib::Propagation::Proceed };
+            let accel = gtk4::accelerator_name(key, state & gtk4::accelerator_get_default_mod_mask());
+            for detailed in app.actions_for_accel(&accel) {
+                let Some(name) = detailed.strip_prefix("win.") else { continue };
+                if name.contains("::") || name.contains('(') {
+                    continue;
+                }
+                if window.lookup_action(name).is_some_and(|a| a.is_enabled()) {
+                    gio::prelude::ActionGroupExt::activate_action(&window, name, None);
+                    return glib::Propagation::Stop;
+                }
+            }
+            glib::Propagation::Proceed
+        });
+        self.add_controller(keys);
     }
 
     fn setup_drag_and_drop(&self) {
@@ -1744,20 +2199,43 @@ impl MainWindow {
         }
 
         let session = Session::load();
-        if session.files.is_empty() {
-            self.new_file();
+        // The project open at the end, if there was one.
+        if let Some(project) = session.project.as_deref().and_then(|f| Project::load(f).ok()) {
+            let project_session = Session::load_from(&project.session_file());
+            self.adopt_project(project);
+            self.open_session(&project_session);
             return;
         }
+        if let Some(folder) = session.current_directory.as_ref().filter(|d| d.is_dir()) {
+            self.set_sidebar_path(folder);
+        }
+        self.open_session(&session);
+    }
 
-        for file in &session.files {
-            if file.path.exists() {
-                self.open_file(&file.path);
+    /// Open the documents in `session`, with their cursors where they were,
+    /// or an empty document if none is left.
+    fn open_session(&self, session: &Session) {
+        for file in session.files.iter().filter(|f| f.path.is_file()) {
+            self.open_file(&file.path);
+            if file.cursor_line > 0 {
+                if let Some(editor) = self.open_editor_for(&file.path) {
+                    editor.goto_position(file.cursor_line, Some(file.cursor_column.max(1) as u32));
+                }
             }
         }
-
-        if let Some(active) = session.files.iter().find(|f| f.active) {
+        if let Some(active) = session.files.iter().find(|f| f.active && f.path.is_file()) {
             self.focus_file(&active.path);
         }
+        let empty = self.imp().tab_view.borrow().as_ref().is_none_or(|t| t.editors().is_empty());
+        if empty {
+            self.new_file();
+        }
+    }
+
+    /// The document open for `path`, without opening it.
+    fn open_editor_for(&self, path: &Path) -> Option<EditorView> {
+        let tabs = self.imp().tab_view.borrow().clone()?;
+        tabs.open_files().into_iter().find(|(p, _)| same_file(p, path)).map(|(_, e)| e)
     }
 
     fn save_state(&self) {
@@ -1783,12 +2261,17 @@ impl MainWindow {
         self.save_session();
     }
 
-    fn save_session(&self) {
+    /// Remember what is open: in the project's session while a project is
+    /// open (noting the project, to open it next time), otherwise in the
+    /// session of documents outside projects.
+    pub(crate) fn save_session(&self) {
         let mut session = Session::default();
 
         if let Some(tab_view) = self.imp().tab_view.borrow().as_ref() {
-            for (path, _) in tab_view.open_files() {
+            for (path, editor) in tab_view.open_files() {
                 session.add_file(path.clone());
+                let (line, column) = editor.cursor_position();
+                session.update_file(&path, line, column, 0.0);
             }
             if let Some(path) = tab_view.current_file_path() {
                 session.set_active(&path);
@@ -1799,7 +2282,15 @@ impl MainWindow {
             session.current_directory = sidebar.current_directory();
         }
 
-        if let Err(e) = session.save() {
+        let saved = match self.project() {
+            Some(project) => session.save_to(&project.session_file()).and_then(|_| {
+                let mut outside = Session::load();
+                outside.project = Some(project.file.clone());
+                outside.save()
+            }),
+            None => session.save(),
+        };
+        if let Err(e) = saved {
             log::error!("Failed to save session: {}", e);
         }
     }
@@ -1811,8 +2302,36 @@ impl MainWindow {
     }
 
     pub fn open_file(&self, path: &Path) {
+        // A project file opens the project (its text is opened only while
+        // the project is open, to edit it by hand); a folder shows in the
+        // sidebar.
+        if project::is_project_file(path) && !self.project().is_some_and(|p| same_file(&p.file, path)) {
+            self.open_project_file(path);
+            return;
+        }
+        if path.is_dir() {
+            self.set_sidebar_path(path);
+            return;
+        }
+        // A remote document: a copy not open now (from Open Recent, or the
+        // last session) is fetched afresh; a file in GVfs's folder of mounts
+        // is copied rather than edited through it.
+        use crate::editor::remote;
+        let remote_uri = if remote::is_cache_path(path) && remote::lookup(path).is_none() {
+            remote::uri_for_cache(path)
+        } else {
+            remote::uri_for_mount_path(path)
+        };
+        if let Some(uri) = remote_uri {
+            self.open_location(&uri);
+            return;
+        }
+        let was_open = self.open_editor_for(path).is_some();
         if let Some(tab_view) = self.imp().tab_view.borrow().as_ref() {
             tab_view.open_file(path);
+        }
+        if !was_open {
+            self.restore_debug_marks(path);
         }
         self.add_to_recent_files(path);
         self.update_status_bar();
@@ -1933,10 +2452,11 @@ impl MainWindow {
                 Ok(files) => {
                     for i in 0..files.n_items() {
                         if let Some(file) = files.item(i).and_downcast::<gio::File>() {
-                            if let Some(path) = file.path() {
-                                if path.is_file() {
-                                    window.open_file(&path);
-                                }
+                            match file.path() {
+                                Some(path) if path.is_file() => window.open_file(&path),
+                                Some(_) => {}
+                                // On a server the file chooser reached.
+                                None => window.open_location(&file.uri()),
                             }
                         }
                     }
@@ -2031,7 +2551,7 @@ impl MainWindow {
         )
     }
 
-    fn current_file_path(&self) -> Option<PathBuf> {
+    pub(crate) fn current_file_path(&self) -> Option<PathBuf> {
         self.imp()
             .tab_view
             .borrow()
@@ -2677,6 +3197,1668 @@ impl MainWindow {
         dialog.present();
     }
 
+    // ------------------------------------------------ scripts and plugins --
+
+    /// Read the scripts and plugins again: their menu, and their shortcuts.
+    pub(crate) fn load_scripts(&self) {
+        let (commands, problems) = crate::scripts::all();
+        let Some(app) = self.application() else { return };
+        // Take back the shortcuts given before.
+        for detailed in self.imp().command_accels.borrow_mut().drain(..) {
+            app.set_accels_for_action(&detailed, &[]);
+        }
+        let mut given = Vec::new();
+        let mut clashes = Vec::new();
+        for command in &commands {
+            let Some(shortcut) = &command.shortcut else { continue };
+            let detailed = gio::Action::print_detailed_name("win.run-script", Some(&command.id().to_variant())).to_string();
+            let taken = gtk4::accelerator_parse(shortcut).is_none() || !app.actions_for_accel(shortcut).is_empty();
+            if taken {
+                clashes.push(format!("{} ({})", command.name, shortcut));
+                continue;
+            }
+            app.set_accels_for_action(&detailed, &[shortcut.as_str()]);
+            given.push(detailed);
+        }
+        self.imp().command_accels.replace(given);
+        if let Some(menu) = self.imp().scripts_menu.borrow().clone() {
+            menu.remove_all();
+            let mut plugins: Vec<(String, gio::Menu)> = Vec::new();
+            for command in &commands {
+                let item = gio::MenuItem::new(Some(&command.name), None);
+                item.set_action_and_target_value(Some("win.run-script"), Some(&command.id().to_variant()));
+                match &command.plugin {
+                    None => menu.append_item(&item),
+                    Some(plugin) => {
+                        if !plugins.iter().any(|(name, _)| name == plugin) {
+                            let submenu = gio::Menu::new();
+                            menu.append_submenu(Some(plugin), &submenu);
+                            plugins.push((plugin.clone(), submenu));
+                        }
+                        if let Some((_, submenu)) = plugins.iter().find(|(name, _)| name == plugin) {
+                            submenu.append_item(&item);
+                        }
+                    }
+                }
+            }
+            if menu.n_items() == 0 {
+                // An action that does not exist: shown greyed out.
+                menu.append(Some("No Scripts Yet (Open Scripts Folder adds one)"), Some("win.no-scripts"));
+            }
+        }
+        self.imp().commands.replace(commands);
+        if !problems.is_empty() {
+            let list: Vec<String> = problems.iter().map(|(plugin, why)| format!("{}: {}", plugin, why)).collect();
+            self.notice(&format!("Plugins not loaded: {}", list.join("; ")));
+        } else if !clashes.is_empty() {
+            self.notice(&format!("Shortcuts taken already, so not given: {}", clashes.join(", ")));
+        }
+    }
+
+    /// Read the scripts and plugins again whenever their folders change.
+    fn watch_scripts(&self) {
+        let mut monitors = Vec::new();
+        for folder in [crate::scripts::scripts_folder(), crate::scripts::plugins_folder()] {
+            let Ok(monitor) = gio::File::for_path(&folder).monitor_directory(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE) else { continue };
+            let window = self.downgrade();
+            let pending: std::rc::Rc<RefCell<Option<glib::SourceId>>> = Default::default();
+            monitor.connect_changed(move |_, _, _, _| {
+                // Once things settle (an editor saving writes more than once).
+                if let Some(id) = pending.borrow_mut().take() {
+                    id.remove();
+                }
+                let window = window.clone();
+                let done = pending.clone();
+                let id = glib::timeout_add_local_once(std::time::Duration::from_millis(300), move || {
+                    done.borrow_mut().take();
+                    if let Some(window) = window.upgrade() {
+                        window.load_scripts();
+                    }
+                });
+                pending.replace(Some(id));
+            });
+            monitors.push(monitor);
+        }
+        self.imp().scripts_monitors.replace(monitors);
+    }
+
+    /// Show the scripts (or plugins) folder in the sidebar, making it (and an
+    /// example script) the first time.
+    fn open_scripts_folder(&self, plugins: bool) {
+        let folder = if plugins { crate::scripts::plugins_folder() } else { crate::scripts::scripts_folder() };
+        if let Err(e) = std::fs::create_dir_all(&folder) {
+            self.show_message("Scripts", &format!("{} could not be made: {}", folder.display(), e));
+            return;
+        }
+        if !plugins {
+            let example = folder.join("sort-lines-example.sh");
+            let empty = std::fs::read_dir(&folder).map(|mut d| d.next().is_none()).unwrap_or(false);
+            if empty {
+                use std::os::unix::fs::PermissionsExt;
+                if std::fs::write(&example, crate::scripts::EXAMPLE).is_ok() {
+                    let _ = std::fs::set_permissions(&example, std::fs::Permissions::from_mode(0o755));
+                }
+            }
+            if example.is_file() {
+                self.open_file(&example);
+            }
+        }
+        self.set_sidebar_path(&folder);
+        self.watch_scripts();
+        self.load_scripts();
+    }
+
+    /// The details of the current document, for a script.
+    fn script_context(&self, editor: &EditorView) -> crate::scripts::run::Context {
+        let (line, column) = editor.cursor_position();
+        let buffer = editor.text_buffer();
+        let selection = buffer
+            .as_ref()
+            .and_then(|b| b.selection_bounds().map(|(a, z)| b.text(&a, &z, false).to_string()))
+            .unwrap_or_default();
+        let word = buffer
+            .as_ref()
+            .map(|b| {
+                let at = b.iter_at_mark(&b.get_insert());
+                let (mut start, mut end) = (at, at);
+                if !start.starts_word() {
+                    start.backward_word_start();
+                }
+                if !end.ends_word() {
+                    end.forward_word_end();
+                }
+                if start.offset() < end.offset() && at.offset() >= start.offset() && at.offset() <= end.offset() {
+                    b.text(&start, &end, false).to_string()
+                } else {
+                    String::new()
+                }
+            })
+            .unwrap_or_default();
+        crate::scripts::run::Context {
+            file: editor.file_path(),
+            language: editor.language_id(),
+            line,
+            column,
+            word,
+            selection,
+            project: self.project().map(|p| p.root()).or_else(|| self.imp().sidebar.borrow().as_ref().and_then(|s| s.current_directory())),
+        }
+    }
+
+    /// Run the script or plugin command `id` on the current document.
+    pub(crate) fn run_script(&self, id: &str) {
+        let Some(command) = self.imp().commands.borrow().iter().find(|c| c.id() == id).cloned() else {
+            self.notice(&format!("There is no script \u{201c}{}\u{201d} now", id));
+            return;
+        };
+        let Some(editor) = self.current_editor() else { return };
+        if !command.applies_to(editor.language_id().as_deref()) {
+            self.notice(&format!("{} is for {} documents", command.name, command.languages.join(", ")));
+            return;
+        }
+        let name = command.name.clone();
+        let input = command.input;
+        let output = command.output;
+        self.run_on_document(&editor, &name, input, output, false, move |context, text| {
+            let command = command.clone();
+            Box::pin(async move { crate::scripts::run::run(&command, &context, text).await })
+        });
+    }
+
+    /// After `editor` is saved as `path`: the scripts that run on saving.
+    fn run_save_scripts(&self, editor: &EditorView, path: &Path) {
+        // Not for the scripts themselves, nor for copies of remote files
+        // being sent.
+        if path.starts_with(crate::scripts::scripts_folder()) || path.starts_with(crate::scripts::plugins_folder()) {
+            return;
+        }
+        let commands: Vec<crate::scripts::Command> = self
+            .imp()
+            .commands
+            .borrow()
+            .iter()
+            .filter(|c| c.on_save && c.applies_to(editor.language_id().as_deref()))
+            .cloned()
+            .collect();
+        for command in commands {
+            // On saving, a script does not change the document (that would
+            // need saving again): what it prints goes to the status bar or
+            // the Output tab.
+            let output = match command.output {
+                crate::scripts::Output::Panel | crate::scripts::Output::Clipboard | crate::scripts::Output::Nothing => command.output,
+                _ => crate::scripts::Output::Notice,
+            };
+            let name = command.name.clone();
+            let input = if command.input == crate::scripts::Input::None { command.input } else { crate::scripts::Input::Document };
+            self.run_on_document(editor, &name, input, output, true, move |context, text| {
+                let command = command.clone();
+                Box::pin(async move { crate::scripts::run::run(&command, &context, text).await })
+            });
+        }
+    }
+
+    /// Run something on `editor`'s text (`input` of it) and put what it
+    /// prints where `output` says. Quietly (in the status bar and the
+    /// Output tab, not in a dialog) if `quiet`.
+    fn run_on_document(
+        &self,
+        editor: &EditorView,
+        name: &str,
+        input: crate::scripts::Input,
+        output: crate::scripts::Output,
+        quiet: bool,
+        runner: impl FnOnce(
+                crate::scripts::run::Context,
+                Option<String>,
+            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<crate::scripts::run::Finished, String>>>>
+            + 'static,
+    ) {
+        use crate::scripts::{Input, Output};
+        let Some(buffer) = editor.text_buffer() else { return };
+        let context = self.script_context(editor);
+        // The text it works on, held by marks so typing meanwhile does no harm.
+        let (start, end) = match (input, buffer.selection_bounds()) {
+            (Input::Selection, Some((a, z))) => (a, z),
+            (Input::None, _) => {
+                let at = buffer.iter_at_mark(&buffer.get_insert());
+                (at, at)
+            }
+            _ => buffer.bounds(),
+        };
+        let text = (input != Input::None).then(|| buffer.text(&start, &end, false).to_string());
+        let whole = start.is_start() && end.is_end();
+        let start_mark = buffer.create_mark(None, &start, true);
+        let end_mark = buffer.create_mark(None, &end, false);
+        let window = self.downgrade();
+        let target = editor.downgrade();
+        let name = name.to_string();
+        self.notice(&format!("Running {}\u{2026}", name));
+        let ended_with_newline = text.as_deref().is_some_and(|t| t.ends_with('\n'));
+        glib::MainContext::default().spawn_local(async move {
+            let result = runner(context, text).await;
+            let (Some(window), Some(editor)) = (window.upgrade(), target.upgrade()) else { return };
+            let finish = |buffer: &gtk4::TextBuffer| {
+                buffer.delete_mark(&start_mark);
+                buffer.delete_mark(&end_mark);
+            };
+            let done = match result {
+                Ok(done) => done,
+                Err(e) => {
+                    finish(&buffer);
+                    let message = format!("{} could not be run: {}", name, e);
+                    if quiet { window.notice(&message) } else { window.show_message("Script", &message) }
+                    return;
+                }
+            };
+            if !done.succeeded() {
+                finish(&buffer);
+                let said = if done.errors.trim().is_empty() { done.output.clone() } else { done.errors.clone() };
+                let code = done.code.map(|c| format!("exit code {}", c)).unwrap_or_else(|| "stopped".into());
+                window.show_script_output(&name, &format!("{}\n{}", said.trim_end(), ""));
+                let first = said.lines().find(|l| !l.trim().is_empty()).unwrap_or("").to_string();
+                let message = format!("{} failed ({}){}", name, code, if first.is_empty() { String::new() } else { format!(": {}", first) });
+                if quiet { window.notice(&message) } else { window.show_message("Script", &message) }
+                return;
+            }
+            let mut printed = done.output;
+            // A filter's added final line break, where its input had none.
+            if !ended_with_newline && printed.ends_with('\n') && matches!(output, Output::Replace | Output::Insert) {
+                printed.pop();
+            }
+            match output {
+                Output::Replace | Output::Document | Output::Insert => {
+                    let (mut from, mut to) = match output {
+                        Output::Document => buffer.bounds(),
+                        Output::Insert => {
+                            let at = buffer.iter_at_mark(&buffer.get_insert());
+                            (at, at)
+                        }
+                        _ => (buffer.iter_at_mark(&start_mark), buffer.iter_at_mark(&end_mark)),
+                    };
+                    let line = editor.cursor_position().0;
+                    buffer.begin_user_action();
+                    buffer.delete(&mut from, &mut to);
+                    buffer.insert(&mut from, &printed);
+                    buffer.end_user_action();
+                    if output == Output::Document || (output == Output::Replace && whole) {
+                        // Where the cursor was, as near as can be.
+                        editor.goto_line(line);
+                    }
+                    window.notice(&format!("{} done", name));
+                }
+                Output::New => {
+                    window.new_file();
+                    if let Some(fresh) = window.current_editor() {
+                        fresh.set_text(&printed);
+                        if let Some(language) = editor.language_id() {
+                            fresh.set_language(&language);
+                        }
+                    }
+                }
+                Output::Notice => {
+                    let first = printed.lines().find(|l| !l.trim().is_empty()).unwrap_or("").to_string();
+                    window.notice(&if first.is_empty() { format!("{} done", name) } else { first });
+                }
+                Output::Panel => {
+                    window.show_script_output(&name, &printed);
+                }
+                Output::Clipboard => {
+                    window.clipboard().set_text(&printed);
+                    window.notice(&format!("{}: copied", name));
+                }
+                Output::Nothing => window.notice(&format!("{} done", name)),
+            }
+            finish(&buffer);
+        });
+    }
+
+    /// Show what a script printed, in the Output tab.
+    fn show_script_output(&self, name: &str, text: &str) {
+        let existing = self.imp().script_output.borrow().clone();
+        let (scrolled, view) = existing.unwrap_or_else(|| {
+            let view = gtk4::TextView::new();
+            view.set_editable(false);
+            view.set_monospace(true);
+            view.set_left_margin(6);
+            view.set_wrap_mode(gtk4::WrapMode::WordChar);
+            let scrolled = gtk4::ScrolledWindow::new();
+            scrolled.set_child(Some(&view));
+            scrolled.set_vexpand(true);
+            self.imp().script_output.replace(Some((scrolled.clone(), view.clone())));
+            (scrolled, view)
+        });
+        view.buffer().set_text(&format!("{}\n\n{}", name, text));
+        if let Some(terminal) = self.imp().terminal.borrow().as_ref() {
+            terminal.show_page(&scrolled, "Output");
+        }
+    }
+
+    /// The text in the Output tab, for tests.
+    #[cfg(test)]
+    pub(crate) fn script_output_text(&self) -> Option<String> {
+        let (_, view) = self.imp().script_output.borrow().clone()?;
+        let buffer = view.buffer();
+        Some(buffer.text(&buffer.start_iter(), &buffer.end_iter(), false).to_string())
+    }
+
+    /// Apply Filter: run a shell command on the selection (or the
+    /// document), and put what it prints in its place.
+    fn show_apply_filter(&self) {
+        let dialog = gtk4::Window::builder()
+            .title("Apply Filter")
+            .modal(true)
+            .transient_for(self)
+            .default_width(520)
+            .resizable(false)
+            .build();
+        let content = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
+        content.set_margin_all(16);
+        let entry = gtk4::Entry::new();
+        entry.set_placeholder_text(Some("sort -u, column -t, jq ., fmt -w 72, tr a-z A-Z\u{2026}"));
+        entry.set_activates_default(true);
+        content.append(&entry);
+        let hint = gtk4::Label::new(Some(
+            "A shell command, given the selection (or the whole document) on its input; what it prints takes its place.",
+        ));
+        hint.set_wrap(true);
+        hint.set_width_chars(56);
+        hint.set_max_width_chars(56);
+        hint.set_xalign(0.0);
+        hint.add_css_class("dim-label");
+        content.append(&hint);
+        let recent = recent_filters();
+        if !recent.is_empty() {
+            let list = gtk4::ListBox::new();
+            list.add_css_class("boxed-list");
+            for command in &recent {
+                let label = gtk4::Label::new(Some(command));
+                label.set_xalign(0.0);
+                label.set_margin_start(8);
+                label.set_margin_top(4);
+                label.set_margin_bottom(4);
+                label.add_css_class("monospace");
+                label.set_ellipsize(pango::EllipsizeMode::End);
+                list.append(&label);
+            }
+            let e = entry.clone();
+            list.connect_row_selected(move |_, row| {
+                if let Some(command) = row.and_then(|r| recent.get(r.index() as usize)) {
+                    e.set_text(command);
+                    e.set_position(-1);
+                }
+            });
+            content.append(&list);
+        }
+        let buttons = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        buttons.set_halign(gtk4::Align::End);
+        let cancel = gtk4::Button::with_label("Cancel");
+        let apply = gtk4::Button::with_label("Apply");
+        apply.add_css_class("suggested-action");
+        buttons.append(&cancel);
+        buttons.append(&apply);
+        content.append(&buttons);
+        dialog.set_child(Some(&content));
+        dialog.set_default_widget(Some(&apply));
+        let d = dialog.downgrade();
+        cancel.connect_clicked(move |_| {
+            if let Some(d) = d.upgrade() {
+                d.close();
+            }
+        });
+        let window = self.downgrade();
+        let d = dialog.downgrade();
+        apply.connect_clicked(move |_| {
+            let line = entry.text().trim().to_string();
+            if line.is_empty() {
+                return;
+            }
+            if let Some(d) = d.upgrade() {
+                d.close();
+            }
+            if let Some(window) = window.upgrade() {
+                window.apply_filter(&line);
+            }
+        });
+        dialog.present();
+    }
+
+    /// Run the shell command `line` on the selection (or the document) and
+    /// put what it prints in its place.
+    pub(crate) fn apply_filter(&self, line: &str) {
+        let Some(editor) = self.current_editor() else { return };
+        remember_filter(line);
+        let command = line.to_string();
+        self.run_on_document(
+            &editor,
+            line,
+            crate::scripts::Input::Selection,
+            crate::scripts::Output::Replace,
+            false,
+            move |context, text| Box::pin(async move { crate::scripts::run::run_shell(&command, &context, text).await }),
+        );
+    }
+
+    /// The command palette: every command of the menus (and the scripts),
+    /// found by typing a few letters of its name.
+    fn show_command_palette(&self) {
+        let mut entries: Vec<PaletteEntry> = Vec::new();
+        if let Some(menu) = self.imp().menu_model.borrow().clone() {
+            collect_menu(menu.upcast_ref(), "", &mut entries);
+        }
+        let app = self.application();
+        // Only what can be done now.
+        entries.retain(|e| {
+            let (group, name) = e.action.split_once('.').unwrap_or(("", &e.action));
+            match group {
+                "win" => self.lookup_action(name).is_some_and(|a| a.is_enabled()),
+                "app" => app.as_ref().and_then(|a| a.lookup_action(name)).is_some_and(|a| a.is_enabled()),
+                _ => false,
+            }
+        });
+        for entry in &mut entries {
+            let detailed = gio::Action::print_detailed_name(&entry.action, entry.target.as_ref()).to_string();
+            entry.shortcut = app
+                .as_ref()
+                .and_then(|a| a.accels_for_action(&detailed).first().cloned())
+                .and_then(|accel| gtk4::accelerator_parse(&accel))
+                .map(|(key, mods)| gtk4::accelerator_get_label(key, mods).to_string())
+                .unwrap_or_default();
+        }
+        let palette = CommandPalette::new(self, entries);
+        palette.present();
+    }
+
+    // -------------------------------------------------------- debugging --
+
+    fn debug_panel(&self) -> std::rc::Rc<crate::ui::debug_panel::DebugPanel> {
+        if let Some(panel) = self.imp().debug_panel.borrow().clone() {
+            return panel;
+        }
+        let panel = crate::ui::debug_panel::DebugPanel::new();
+        let window = self.downgrade();
+        panel.connect_frame_chosen(move |frame| {
+            if let (Some(window), Some(path)) = (window.upgrade(), frame.path.as_ref()) {
+                window.show_frame(path, frame.line);
+            }
+        });
+        self.imp().debug_panel.replace(Some(panel.clone()));
+        panel
+    }
+
+    fn show_debug_panel(&self) {
+        let panel = self.debug_panel();
+        if let Some(terminal) = self.imp().terminal.borrow().as_ref() {
+            terminal.show_page(&panel.widget, "Debug");
+        }
+    }
+
+    /// Every breakpoint: those kept for files not open, and the marks of
+    /// open documents (which have followed their edits).
+    pub(crate) fn all_breakpoints(&self) -> crate::debug::session::Breakpoints {
+        let mut all = self.imp().breakpoints.borrow().clone();
+        if let Some(tabs) = self.imp().tab_view.borrow().as_ref() {
+            for (path, editor) in tabs.open_files() {
+                let lines = editor.breakpoint_lines();
+                if lines.is_empty() {
+                    all.remove(&path);
+                } else {
+                    all.insert(path, lines);
+                }
+            }
+        }
+        all
+    }
+
+    /// A breakpoint was added or removed in `editor`.
+    fn breakpoints_changed(&self, editor: &EditorView) {
+        let Some(path) = editor.file_path() else {
+            self.notice("Save the document first: a breakpoint needs its file");
+            return;
+        };
+        let lines = editor.breakpoint_lines();
+        {
+            let mut kept = self.imp().breakpoints.borrow_mut();
+            if lines.is_empty() {
+                kept.remove(&path);
+            } else {
+                kept.insert(path.clone(), lines.clone());
+            }
+        }
+        if let Some(session) = self.live_session() {
+            glib::MainContext::default().spawn_local(async move {
+                let _ = session.set_breakpoints(&path, &lines).await;
+            });
+        }
+    }
+
+    fn clear_breakpoints(&self) {
+        let had = self.all_breakpoints();
+        self.imp().breakpoints.borrow_mut().clear();
+        if let Some(tabs) = self.imp().tab_view.borrow().as_ref() {
+            for (_, editor) in tabs.open_files() {
+                editor.set_breakpoint_lines(&[]);
+            }
+        }
+        if let Some(session) = self.live_session() {
+            glib::MainContext::default().spawn_local(async move {
+                for path in had.keys() {
+                    let _ = session.set_breakpoints(path, &[]).await;
+                }
+            });
+        }
+    }
+
+    /// Breakpoint and paused-here marks for `path`, just opened.
+    fn restore_debug_marks(&self, path: &Path) {
+        let Some(editor) = self.open_editor_for(path) else { return };
+        if let Some(lines) = self.imp().breakpoints.borrow().get(path) {
+            editor.set_breakpoint_lines(lines);
+        }
+    }
+
+    /// The session, if one is going.
+    fn live_session(&self) -> Option<std::rc::Rc<crate::debug::session::Session>> {
+        use crate::debug::session::Status;
+        self.imp().debug_session.borrow().clone().filter(|s| !matches!(s.status(), Status::Ended(_)))
+    }
+
+    /// Start debugging (building first if the settings say so), or continue
+    /// the paused program.
+    fn debug_start(&self) {
+        use crate::debug::session::Status;
+        if let Some(session) = self.live_session() {
+            match session.status() {
+                Status::Paused { .. } => self.debug_command("continue"),
+                _ => self.notice("The program is running: Pause stops it where it is"),
+            }
+            return;
+        }
+        let (root, document, commands) = self.build_context();
+        let launch = self.launch_settings(&root, document.as_deref(), &commands.run);
+        if launch.program.trim().is_empty() {
+            self.show_debug_settings(Some("Which program should be debugged?".into()));
+            return;
+        }
+        if launch.build_first && !commands.build.trim().is_empty() {
+            self.imp().debug_after_build.set(true);
+            self.notice("Building first; debugging starts if the build succeeds");
+            self.build_project();
+            return;
+        }
+        self.launch_debugger(root, launch);
+    }
+
+    /// The launch settings for the project at `root`: those saved, or a guess.
+    fn launch_settings(&self, root: &Path, document: Option<&Path>, run: &str) -> crate::debug::adapters::Launch {
+        use crate::debug::adapters::{guess_program, Launch, LaunchSettings};
+        LaunchSettings::load().get(root).unwrap_or_else(|| Launch {
+            program: guess_program(root, document, run),
+            build_first: true,
+            ..Default::default()
+        })
+    }
+
+    fn build_finished_for_debug(&self) {
+        if !self.imp().debug_after_build.replace(false) {
+            return;
+        }
+        let succeeded = self.imp().build_output.borrow().as_ref().is_some_and(|o| o.succeeded());
+        if !succeeded {
+            self.notice("The build did not succeed, so debugging did not start");
+            return;
+        }
+        let (root, document, commands) = self.build_context();
+        let launch = self.launch_settings(&root, document.as_deref(), &commands.run);
+        self.launch_debugger(root, launch);
+    }
+
+    /// Run `launch`'s program under its debugger.
+    pub(crate) fn launch_debugger(&self, root: PathBuf, launch: crate::debug::adapters::Launch) {
+        use crate::debug::{adapters, session::Session};
+        let program = launch.program_path(&root);
+        if !program.exists() {
+            self.show_debug_settings(Some(format!(
+                "There is no {} to debug (has it been built?). Which program should be debugged?",
+                program.display()
+            )));
+            return;
+        }
+        let adapter = match adapters::for_program(&program) {
+            Ok(adapter) => adapter,
+            Err(e) => {
+                self.show_message("Start Debugging", &e);
+                return;
+            }
+        };
+        if let Some(old) = self.imp().debug_session.take() {
+            glib::MainContext::default().spawn_local(async move { old.stop().await });
+        }
+        let panel = self.debug_panel();
+        panel.clear();
+        panel.set_session(None);
+        let name = program.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        panel.set_status(&format!("Starting {} with {}\u{2026}", name, adapter.name()));
+        self.show_debug_panel();
+        let breakpoints = self.all_breakpoints();
+        let window = self.downgrade();
+        glib::MainContext::default().spawn_local(async move {
+            let reports = window.clone();
+            let result = Session::start(adapter, &launch, &root, &breakpoints, move |session, report| {
+                if let Some(window) = reports.upgrade() {
+                    window.debug_report(session, report);
+                }
+            })
+            .await;
+            let Some(window) = window.upgrade() else { return };
+            match result {
+                Ok(session) => {
+                    if !matches!(session.status(), crate::debug::session::Status::Ended(_)) {
+                        window.imp().debug_session.replace(Some(session.clone()));
+                    }
+                    window.debug_panel().set_session(Some(session));
+                    window.update_debug_actions();
+                }
+                Err(e) => {
+                    window.debug_panel().set_status(&format!("Debugging did not start: {}", e));
+                    window.show_message("Start Debugging", &e);
+                }
+            }
+        });
+    }
+
+    /// What the session says, as it goes.
+    fn debug_report(&self, session: &std::rc::Rc<crate::debug::session::Session>, report: crate::debug::session::Report) {
+        use crate::debug::session::{Report, Status};
+        let panel = self.debug_panel();
+        match report {
+            Report::Output(_, text) => panel.append_output(text),
+            Report::Status(status) => {
+                self.clear_execution_marks();
+                match status {
+                    Status::Starting => {}
+                    Status::Running => {
+                        panel.show_frames(&[]);
+                        panel.set_status("Running\u{2026}");
+                    }
+                    Status::Paused { reason, text, .. } => {
+                        panel.set_session(Some(session.clone()));
+                        if self.imp().debug_session.borrow().is_none() {
+                            self.imp().debug_session.replace(Some(session.clone()));
+                        }
+                        let frames = session.frames();
+                        panel.show_frames(&frames);
+                        let why = match reason.as_str() {
+                            "breakpoint" | "function breakpoint" => "at a breakpoint".to_string(),
+                            "step" => "after a step".to_string(),
+                            "pause" => "".to_string(),
+                            "entry" => "at the start".to_string(),
+                            "exception" => format!("by an exception{}", text.as_ref().map(|t| format!(": {}", t)).unwrap_or_default()),
+                            "signal" => format!("by a signal{}", text.as_ref().map(|t| format!(" ({})", t)).unwrap_or_default()),
+                            other => format!("({})", other),
+                        };
+                        let top = frames.iter().find(|f| f.path.as_ref().is_some_and(|p| p.is_file()));
+                        let place = top
+                            .map(|f| {
+                                let file = f.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                                format!(" in {} ({}:{})", f.name, file, f.line)
+                            })
+                            .unwrap_or_default();
+                        panel.set_status(&format!("Paused {}{}", why, place).replace("Paused  ", "Paused "));
+                        if let Some(frame) = top {
+                            if let Some(path) = frame.path.clone() {
+                                self.show_frame(&path, frame.line);
+                            }
+                        }
+                        self.show_debug_panel();
+                    }
+                    Status::Ended(code) => {
+                        panel.show_frames(&[]);
+                        panel.set_status(&match code {
+                            Some(code) => format!("The program ended (exit code {}).", code),
+                            None => "Debugging ended.".to_string(),
+                        });
+                        self.imp().debug_session.replace(None);
+                    }
+                }
+                self.update_debug_actions();
+            }
+        }
+    }
+
+    /// Show line `line` of `path` as where the program is.
+    fn show_frame(&self, path: &Path, line: u32) {
+        self.clear_execution_marks();
+        self.open_at_line(path, line);
+        if let Some(editor) = self.open_editor_for(path) {
+            editor.show_execution_line(Some(line));
+        }
+    }
+
+    fn clear_execution_marks(&self) {
+        if let Some(tabs) = self.imp().tab_view.borrow().as_ref() {
+            for (_, editor) in tabs.open_files() {
+                editor.show_execution_line(None);
+            }
+        }
+    }
+
+    /// The Debug menu's commands, available as the program's state allows.
+    fn update_debug_actions(&self) {
+        use crate::debug::session::Status;
+        let status = self.live_session().map(|s| s.status());
+        let paused = matches!(status, Some(Status::Paused { .. }));
+        let running = matches!(status, Some(Status::Running));
+        for (name, enabled) in [
+            ("debug-pause", running),
+            ("debug-step-over", paused),
+            ("debug-step-in", paused),
+            ("debug-step-out", paused),
+            ("debug-stop", status.is_some()),
+        ] {
+            if let Some(action) = self.lookup_action(name).and_downcast::<gio::SimpleAction>() {
+                action.set_enabled(enabled);
+            }
+        }
+    }
+
+    /// Continue, step, pause or stop the program being debugged.
+    fn debug_command(&self, command: &'static str) {
+        let Some(session) = self.live_session() else { return };
+        let window = self.downgrade();
+        glib::MainContext::default().spawn_local(async move {
+            let result = match command {
+                "continue" => session.continue_().await,
+                "next" => session.step_over().await,
+                "in" => session.step_in().await,
+                "out" => session.step_out().await,
+                "pause" => session.pause().await,
+                _ => {
+                    session.stop().await;
+                    Ok(())
+                }
+            };
+            if let (Err(e), Some(window)) = (result, window.upgrade()) {
+                window.notice(&format!("The debugger refused: {}", e));
+            }
+        });
+    }
+
+    /// Debug Settings: what to run, with what arguments, where. `why` (when
+    /// debugging could not start without them) is shown, and saving then
+    /// starts debugging.
+    pub(crate) fn show_debug_settings(&self, why: Option<String>) -> gtk4::Window {
+        use crate::debug::adapters::LaunchSettings;
+        let (root, document, commands) = self.build_context();
+        let launch = self.launch_settings(&root, document.as_deref(), &commands.run);
+        let dialog = gtk4::Window::builder()
+            .title("Debug Settings")
+            .modal(true)
+            .transient_for(self)
+            .default_width(560)
+            .resizable(false)
+            .build();
+        let content = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
+        content.set_margin_all(16);
+        let heading = gtk4::Label::new(Some(why.as_deref().unwrap_or("How to run the program under the debugger")));
+        heading.set_wrap(true);
+        heading.set_xalign(0.0);
+        heading.add_css_class("heading");
+        content.append(&heading);
+        let grid = gtk4::Grid::new();
+        grid.set_row_spacing(8);
+        grid.set_column_spacing(12);
+        let label = |text: &str| {
+            let l = gtk4::Label::new(Some(text));
+            l.set_xalign(1.0);
+            l
+        };
+        let program = gtk4::Entry::new();
+        program.set_text(&launch.program);
+        program.set_hexpand(true);
+        program.set_placeholder_text(Some("target/debug/app, build/app, script.py, a Go package\u{2019}s folder"));
+        let choose = gtk4::Button::with_label("Choose\u{2026}");
+        let program_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        program_row.append(&program);
+        program_row.append(&choose);
+        grid.attach(&label("Program"), 0, 0, 1, 1);
+        grid.attach(&program_row, 1, 0, 1, 1);
+        let arguments = gtk4::Entry::new();
+        arguments.set_text(&launch.arguments);
+        grid.attach(&label("Arguments"), 0, 1, 1, 1);
+        grid.attach(&arguments, 1, 1, 1, 1);
+        let folder = gtk4::Entry::new();
+        folder.set_text(&launch.folder);
+        folder.set_placeholder_text(Some(&root.display().to_string()));
+        grid.attach(&label("Run in"), 0, 2, 1, 1);
+        grid.attach(&folder, 1, 2, 1, 1);
+        let build_first = gtk4::CheckButton::with_label("Build first (and debug only if the build succeeds)");
+        build_first.set_active(launch.build_first);
+        grid.attach(&build_first, 1, 3, 1, 1);
+        let stop_at_start = gtk4::CheckButton::with_label("Stop at the start of the program");
+        stop_at_start.set_active(launch.stop_at_start);
+        grid.attach(&stop_at_start, 1, 4, 1, 1);
+        content.append(&grid);
+        let hint = gtk4::Label::new(Some(&format!(
+            "Paths are from {}. Programs built for this computer are debugged with GDB (or LLDB), Python with debugpy, Go with Delve.",
+            root.display()
+        )));
+        hint.set_wrap(true);
+        hint.set_width_chars(60);
+        hint.set_max_width_chars(60);
+        hint.set_xalign(0.0);
+        hint.add_css_class("dim-label");
+        content.append(&hint);
+        let buttons = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        buttons.set_halign(gtk4::Align::End);
+        let cancel = gtk4::Button::with_label("Cancel");
+        let save = gtk4::Button::with_label(if why.is_some() { "Save and Debug" } else { "Save" });
+        save.add_css_class("suggested-action");
+        buttons.append(&cancel);
+        buttons.append(&save);
+        content.append(&buttons);
+        dialog.set_child(Some(&content));
+        dialog.set_default_widget(Some(&save));
+
+        let parent = dialog.downgrade();
+        let entry = program.clone();
+        let start = root.clone();
+        choose.connect_clicked(move |_| {
+            let Some(parent) = parent.upgrade() else { return };
+            let chooser = gtk4::FileDialog::builder().title("Program to Debug").modal(true).build();
+            chooser.set_initial_folder(Some(&gio::File::for_path(&start)));
+            let entry = entry.clone();
+            let base = start.clone();
+            chooser.open(Some(&parent), gio::Cancellable::NONE, move |result| {
+                if let Some(path) = result.ok().and_then(|f| f.path()) {
+                    let shown = path.strip_prefix(&base).map(|p| p.to_path_buf()).unwrap_or(path);
+                    entry.set_text(&shown.to_string_lossy());
+                }
+            });
+        });
+        let d = dialog.downgrade();
+        cancel.connect_clicked(move |_| {
+            if let Some(d) = d.upgrade() {
+                d.close();
+            }
+        });
+        let d = dialog.downgrade();
+        let window = self.downgrade();
+        let start_after = why.is_some();
+        save.connect_clicked(move |_| {
+            let chosen = crate::debug::adapters::Launch {
+                program: program.text().trim().to_string(),
+                arguments: arguments.text().to_string(),
+                folder: folder.text().trim().to_string(),
+                stop_at_start: stop_at_start.is_active(),
+                build_first: build_first.is_active(),
+            };
+            let mut settings = LaunchSettings::load();
+            settings.set(&root, chosen.clone());
+            if let Err(e) = settings.save() {
+                log::warn!("Failed to save debug settings: {}", e);
+            }
+            if let Some(d) = d.upgrade() {
+                d.close();
+            }
+            if let (true, Some(window)) = (start_after, window.upgrade()) {
+                if !chosen.program.is_empty() {
+                    window.debug_start();
+                }
+            }
+        });
+        dialog.present();
+        dialog
+    }
+
+    /// The debug panel, for tests.
+    #[cfg(test)]
+    pub(crate) fn debug_panel_for_test(&self) -> std::rc::Rc<crate::ui::debug_panel::DebugPanel> {
+        self.debug_panel()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn debug_status_for_test(&self) -> Option<crate::debug::session::Status> {
+        self.imp().debug_session.borrow().as_ref().map(|s| s.status())
+    }
+
+    /// Open Location: a file or folder on a server (sftp://, smb://, ftp://,
+    /// dav://...) or anywhere else GIO reaches.
+    fn show_open_location(&self) {
+        let dialog = gtk4::Window::builder()
+            .title("Open Location")
+            .modal(true)
+            .transient_for(self)
+            .default_width(520)
+            .resizable(false)
+            .build();
+        let content = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
+        content.set_margin_all(16);
+        let entry = gtk4::Entry::new();
+        entry.set_placeholder_text(Some("sftp://user@example.org/srv/www/index.html"));
+        entry.set_activates_default(true);
+        content.append(&entry);
+        let hint = gtk4::Label::new(Some(
+            "A file or folder: sftp://, ftp://, smb://, dav:// and other locations, or user@host:path. \
+             Documents are edited in a copy here, and saving sends them back.",
+        ));
+        hint.set_wrap(true);
+        hint.set_width_chars(56);
+        hint.set_max_width_chars(56);
+        hint.set_xalign(0.0);
+        hint.add_css_class("dim-label");
+        content.append(&hint);
+        let recent = crate::editor::remote::recent_locations();
+        if !recent.is_empty() {
+            let heading = gtk4::Label::new(Some("Recent locations"));
+            heading.set_xalign(0.0);
+            heading.add_css_class("heading");
+            content.append(&heading);
+            let list = gtk4::ListBox::new();
+            list.add_css_class("boxed-list");
+            for uri in &recent {
+                let label = gtk4::Label::new(Some(uri));
+                label.set_xalign(0.0);
+                label.set_margin_start(8);
+                label.set_margin_end(8);
+                label.set_margin_top(4);
+                label.set_margin_bottom(4);
+                label.set_ellipsize(pango::EllipsizeMode::Middle);
+                list.append(&label);
+            }
+            let e = entry.clone();
+            list.connect_row_selected(move |_, row| {
+                if let Some(index) = row.map(|r| r.index() as usize) {
+                    if let Some(uri) = recent.get(index) {
+                        e.set_text(uri);
+                        e.set_position(-1);
+                    }
+                }
+            });
+            let scrolled = gtk4::ScrolledWindow::new();
+            scrolled.set_child(Some(&list));
+            scrolled.set_max_content_height(200);
+            scrolled.set_propagate_natural_height(true);
+            content.append(&scrolled);
+        }
+        let buttons = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        buttons.set_halign(gtk4::Align::End);
+        let cancel = gtk4::Button::with_label("Cancel");
+        let open = gtk4::Button::with_label("Open");
+        open.add_css_class("suggested-action");
+        buttons.append(&cancel);
+        buttons.append(&open);
+        content.append(&buttons);
+        dialog.set_child(Some(&content));
+        dialog.set_default_widget(Some(&open));
+        let d = dialog.downgrade();
+        cancel.connect_clicked(move |_| {
+            if let Some(d) = d.upgrade() {
+                d.close();
+            }
+        });
+        let window = self.downgrade();
+        let d = dialog.downgrade();
+        open.connect_clicked(move |_| {
+            let typed = entry.text().to_string();
+            if typed.trim().is_empty() {
+                return;
+            }
+            if let Some(d) = d.upgrade() {
+                d.close();
+            }
+            if let Some(window) = window.upgrade() {
+                window.open_location(&crate::editor::remote::location(&typed));
+            }
+        });
+        dialog.present();
+    }
+
+    /// Open the file or folder at `uri`: connecting to its server first
+    /// (asking for a password if it needs one), copying a document to edit
+    /// it, and showing a folder in the sidebar (where GVfs offers it as a
+    /// folder here) or in a file chooser to pick documents from.
+    pub fn open_location(&self, uri: &str) {
+        use crate::editor::remote;
+        let file = gio::File::for_uri(uri);
+        if !remote::is_remote_uri(uri) {
+            if let Some(path) = file.path() {
+                self.open_file(&path);
+            }
+            return;
+        }
+        // Open already: go to it (fetching it again would put the server's
+        // copy over the changes being made).
+        if let Some(copy) = remote::cache_path(uri).filter(|c| remote::lookup(c).is_some()) {
+            if self.open_editor_for(&copy).is_some() {
+                self.focus_file(&copy);
+                return;
+            }
+        }
+        let window = self.downgrade();
+        let uri = uri.to_string();
+        let operation = gtk4::MountOperation::new(Some(self));
+        self.notice(&format!("Connecting to {}\u{2026}", remote::describe(&uri)));
+        glib::MainContext::default().spawn_local(async move {
+            let result = async {
+                remote::mount(&file, Some(operation.upcast_ref())).await?;
+                if remote::is_folder(&file).await? {
+                    return Ok(None);
+                }
+                remote::fetch(&file).await.map(Some)
+            }
+            .await;
+            let Some(window) = window.upgrade() else { return };
+            match result {
+                Ok(Some(copy)) => {
+                    remote::remember_location(&file.parent().map(|p| p.uri().to_string()).unwrap_or_else(|| uri.clone()));
+                    window.open_copy(&copy, &uri);
+                }
+                Ok(None) => {
+                    remote::remember_location(&uri);
+                    window.open_remote_folder(&file);
+                }
+                Err(e) => window.show_message("Open Location", &format!("{} could not be opened. {}", uri, remote::explain(&uri, &e))),
+            }
+        });
+    }
+
+    /// Open the copy at `copy` of the document at `uri`.
+    pub(crate) fn open_copy(&self, copy: &Path, uri: &str) {
+        let Some(tab_view) = self.imp().tab_view.borrow().clone() else { return };
+        tab_view.open_file(copy);
+        self.update_status_bar();
+        if let Some(editor) = self.open_editor_for(copy) {
+            tab_view.set_tooltip(&editor, uri);
+        }
+        self.add_to_recent_files(copy);
+        self.notice(&format!(
+            "Opened {}: saving sends it back to the server",
+            crate::editor::remote::describe(uri)
+        ));
+    }
+
+    /// A folder on a server: in the sidebar when GVfs shows it as a folder
+    /// here, and in a file chooser to pick documents from.
+    fn open_remote_folder(&self, folder: &gio::File) {
+        if let Some(local) = folder.path().filter(|p| p.is_dir()) {
+            self.set_sidebar_path(&local);
+        }
+        let dialog = gtk4::FileDialog::builder().title("Open File").modal(true).build();
+        dialog.set_initial_folder(Some(folder));
+        let window = self.downgrade();
+        dialog.open_multiple(Some(self), gio::Cancellable::NONE, move |result| {
+            let (Some(window), Ok(files)) = (window.upgrade(), result) else { return };
+            for i in 0..files.n_items() {
+                if let Some(file) = files.item(i).and_downcast::<gio::File>() {
+                    window.open_location(&file.uri());
+                }
+            }
+        });
+    }
+
+    /// The project open, if any.
+    pub fn project(&self) -> Option<Project> {
+        self.imp().project.borrow().clone()
+    }
+
+    /// The files open, for tests.
+    #[cfg(test)]
+    pub(crate) fn open_paths(&self) -> Vec<PathBuf> {
+        self.imp().tab_view.borrow().as_ref().map(|t| t.open_files().into_iter().map(|(p, _)| p).collect()).unwrap_or_default()
+    }
+
+    /// The folder in the sidebar, for tests.
+    #[cfg(test)]
+    pub(crate) fn sidebar_folder(&self) -> Option<PathBuf> {
+        self.imp().sidebar.borrow().as_ref().and_then(|s| s.current_directory())
+    }
+
+    /// The Open Recent Project menu's labels, for tests.
+    #[cfg(test)]
+    pub(crate) fn recent_project_labels(&self) -> Vec<String> {
+        let Some(menu) = self.imp().recent_projects_menu.borrow().clone() else { return Vec::new() };
+        (0..menu.n_items())
+            .filter_map(|i| menu.item_attribute_value(i, "label", None).and_then(|v| v.get::<String>()))
+            .collect()
+    }
+
+    /// The open project, if `document` is in it (or there is no document).
+    fn project_for(&self, document: Option<&Path>) -> Option<Project> {
+        self.project().filter(|p| document.is_none_or(|d| p.contains(d)))
+    }
+
+    /// The window's title and the Project menu, for the project open.
+    fn update_project_state(&self) {
+        let project = self.project();
+        for name in ["project-settings", "close-project"] {
+            if let Some(action) = self.lookup_action(name).and_downcast::<gio::SimpleAction>() {
+                action.set_enabled(project.is_some());
+            }
+        }
+        let title = match &project {
+            Some(project) => format!("{} \u{2014} indiEdit", project.name),
+            None => "indiEdit".to_string(),
+        };
+        self.set_title(Some(&title));
+    }
+
+    fn populate_recent_projects_menu(&self) {
+        let Some(menu) = self.imp().recent_projects_menu.borrow().clone() else { return };
+        menu.remove_all();
+        let home = dirs::home_dir();
+        for file in RecentProjects::load().projects.iter().filter(|f| f.is_file()) {
+            let name = Project::load(file)
+                .map(|p| p.name)
+                .unwrap_or_else(|_| file.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default());
+            let folder = file.parent().unwrap_or(file);
+            let shown = match home.as_ref().and_then(|h| folder.strip_prefix(h).ok()) {
+                Some(inside) => format!("~/{}", inside.display()),
+                None => folder.display().to_string(),
+            };
+            let item = gio::MenuItem::new(Some(&format!("{} \u{2014} {}", name, shown)), None);
+            item.set_action_and_target_value(
+                Some("win.open-recent-project"),
+                Some(&file.to_string_lossy().to_string().to_variant()),
+            );
+            menu.append_item(&item);
+        }
+        if menu.n_items() == 0 {
+            // An action that does not exist: shown greyed out.
+            menu.append(Some("No Recent Projects"), Some("win.no-recent-projects"));
+        }
+    }
+
+    /// Make `project` the open one, keeping the documents open now: a new
+    /// project, one just opened, or the same one with new settings.
+    fn adopt_project(&self, project: Project) {
+        if let Some(old) = self.imp().project.borrow().as_ref() {
+            project::unregister(&old.root());
+        }
+        project::register(&project);
+        let mut recent = RecentProjects::load();
+        recent.add(&project.file);
+        if let Err(e) = recent.save() {
+            log::warn!("Failed to save recent projects: {}", e);
+        }
+        let root = project.root();
+        let showing = self.imp().sidebar.borrow().as_ref().and_then(|s| s.current_directory());
+        if showing.as_deref() != Some(root.as_path()) {
+            self.set_sidebar_path(&root);
+        }
+        self.imp().project.replace(Some(project));
+        self.update_project_state();
+        self.populate_recent_projects_menu();
+    }
+
+    /// New Project: a project for the folder in the sidebar (or the
+    /// document's), keeping the documents open now.
+    pub(crate) fn show_new_project(&self) -> std::rc::Rc<crate::ui::project_dialog::ProjectDialog> {
+        let folder = project::normalize(&self.search_root());
+        let name = folder.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "Project".into());
+        let suggested = build::default_commands(&folder, self.current_file_path().as_deref());
+        let window = self.downgrade();
+        let dialog = crate::ui::project_dialog::show(self, Project::create(&folder, &name), true, suggested, move |project| {
+            let Some(window) = window.upgrade() else { return };
+            // What was open belongs to the project now; the old project (if
+            // one was open) keeps what it had.
+            if window.project().is_some() {
+                window.save_session();
+            }
+            let name = project.name.clone();
+            window.adopt_project(project);
+            window.save_session();
+            window.notice(&format!("Created the project \u{201c}{}\u{201d}", name));
+        });
+        dialog.window.present();
+        dialog
+    }
+
+    pub(crate) fn show_project_settings(&self) -> Option<std::rc::Rc<crate::ui::project_dialog::ProjectDialog>> {
+        let project = self.project()?;
+        let suggested = build::default_commands(&project.root(), self.current_file_path().as_deref());
+        let window = self.downgrade();
+        let dialog = crate::ui::project_dialog::show(self, project, false, suggested, move |project| {
+            if let Some(window) = window.upgrade() {
+                window.adopt_project(project);
+            }
+        });
+        dialog.window.present();
+        Some(dialog)
+    }
+
+    fn show_open_project(&self) {
+        let filter = gtk4::FileFilter::new();
+        filter.set_name(Some("indiEdit projects"));
+        filter.add_suffix(project::EXTENSION);
+        let filters = gio::ListStore::new::<gtk4::FileFilter>();
+        filters.append(&filter);
+        let dialog = gtk4::FileDialog::builder()
+            .title("Open Project")
+            .modal(true)
+            .filters(&filters)
+            .default_filter(&filter)
+            .build();
+        if let Some(dir) = self.start_folder() {
+            dialog.set_initial_folder(Some(&gio::File::for_path(&dir)));
+        }
+        let window = self.downgrade();
+        dialog.open(Some(self), gio::Cancellable::NONE, move |result| {
+            if let (Some(window), Ok(file)) = (window.upgrade(), result) {
+                if let Some(path) = file.path() {
+                    window.open_project_file(&path);
+                }
+            }
+        });
+    }
+
+    /// Open the project in `file`.
+    pub fn open_project_file(&self, file: &Path) {
+        if self.project().is_some_and(|p| same_file(&p.file, file)) {
+            self.notice("That project is open already");
+            return;
+        }
+        match Project::load(file) {
+            Ok(project) => self.switch_to(Some(project)),
+            Err(e) => {
+                if !file.exists() {
+                    let mut recent = RecentProjects::load();
+                    recent.remove(file);
+                    let _ = recent.save();
+                    self.populate_recent_projects_menu();
+                }
+                self.show_message("Open Project", &format!("{} could not be opened: {}", file.display(), e));
+            }
+        }
+    }
+
+    pub(crate) fn close_project(&self) {
+        if self.project().is_some() {
+            self.switch_to(None);
+        }
+    }
+
+    /// Put away the documents open now (asking about unsaved changes
+    /// first), and open `project`'s, or with none, those last open outside
+    /// projects.
+    fn switch_to(&self, project: Option<Project>) {
+        let Some(tab_view) = self.imp().tab_view.borrow().clone() else { return };
+        let window = self.downgrade();
+        let unsaved = tab_view.unsaved_editors();
+        let tabs = tab_view.clone();
+        tab_view.confirm_close(unsaved, move |go_on| {
+            let Some(window) = window.upgrade() else { return };
+            if !go_on {
+                return;
+            }
+            window.save_session();
+            for editor in tabs.editors() {
+                tabs.close_editor(&editor, true);
+            }
+            match project {
+                Some(project) => {
+                    let session = Session::load_from(&project.session_file());
+                    let name = project.name.clone();
+                    window.adopt_project(project);
+                    window.open_session(&session);
+                    window.notice(&format!("Opened the project \u{201c}{}\u{201d}", name));
+                }
+                None => {
+                    if let Some(old) = window.imp().project.take() {
+                        project::unregister(&old.root());
+                    }
+                    window.update_project_state();
+                    let session = Session::load();
+                    if let Some(folder) = session.current_directory.as_ref().filter(|d| d.is_dir()) {
+                        window.set_sidebar_path(folder);
+                    }
+                    window.open_session(&session);
+                    // Not to be reopened next time.
+                    window.save_session();
+                }
+            }
+        });
+    }
+
+    /// Go to File: open a file in the project (or the sidebar's folder) by
+    /// typing part of its name.
+    fn show_go_to_file(&self) {
+        let root = self.project().map(|p| p.root()).unwrap_or_else(|| project::normalize(&self.search_root()));
+        // Recent files first, the current one last (it is open already).
+        let current = self.current_file_path();
+        let mut first: Vec<PathBuf> =
+            RecentFiles::load().get_files().iter().filter(|f| Some(*f) != current.as_ref()).cloned().collect();
+        first.extend(current);
+        let window = self.downgrade();
+        let finder = crate::ui::go_to_file::GoToFile::new(self, &root, &first, move |path| {
+            if let Some(window) = window.upgrade() {
+                window.open_file(&path);
+            }
+        });
+        finder.present();
+    }
+
+    /// Have editing commands noted in a macro being recorded.
+    fn record_commands_in_macros(&self) {
+        use crate::editor::macros::{self, Step};
+        for name in self.list_actions() {
+            if !macros::records_action(&name) {
+                continue;
+            }
+            let Some(action) = self.lookup_action(&name).and_downcast::<gio::SimpleAction>() else { continue };
+            let name = name.to_string();
+            action.connect_activate(move |_, parameter| {
+                macros::record(Step::Action { action: name.clone(), parameter: parameter.map(|p| p.print(true).to_string()) });
+            });
+        }
+    }
+
+    /// Start or stop recording a macro.
+    pub(crate) fn set_macro_recording(&self, recording: bool) {
+        use crate::editor::macros;
+        if recording == macros::is_recording() {
+            return;
+        }
+        if recording {
+            macros::start_recording();
+        } else {
+            let steps = macros::stop_recording();
+            if steps.is_empty() {
+                self.notice("Nothing was recorded");
+            } else {
+                self.notice(&format!(
+                    "Recorded a macro of {} {}: Play Macro (Ctrl+Alt+K) plays it",
+                    steps.len(),
+                    if steps.len() == 1 { "step" } else { "steps" }
+                ));
+            }
+        }
+        if let Some(bar) = self.imp().status_bar.borrow().as_ref() {
+            bar.set_recording(recording);
+        }
+        if let Some(action) = self.lookup_action("record-macro").and_downcast::<gio::SimpleAction>() {
+            action.set_state(&recording.to_variant());
+        }
+        if let Some(editor) = self.current_editor() {
+            editor.focus_text();
+        }
+    }
+
+    /// Play `steps` in the current document, `repeat` times over, as one
+    /// change. Pasting is waited for, so this finishes in the background.
+    pub(crate) fn play_macro(&self, steps: Vec<crate::editor::macros::Step>, repeat: crate::editor::macros::Repeat) {
+        use crate::editor::macros;
+        if macros::is_recording() {
+            self.notice("Stop recording before playing a macro");
+            return;
+        }
+        if macros::is_playing() {
+            return;
+        }
+        if steps.is_empty() {
+            self.notice("No macro to play: record one with Edit \u{25b8} Macros \u{25b8} Record Macro (Ctrl+Alt+R)");
+            return;
+        }
+        let Some(editor) = self.current_editor() else { return };
+        let window = self.downgrade();
+        glib::MainContext::default().spawn_local(async move {
+            let run = |name: &str, parameter: Option<&glib::Variant>| -> bool {
+                let Some(window) = window.upgrade() else { return false };
+                if window.lookup_action(name).is_none() {
+                    return false;
+                }
+                gio::prelude::ActionGroupExt::activate_action(&window, name, parameter);
+                true
+            };
+            let result = macros::play_repeatedly(&editor, &steps, repeat, &run).await;
+            let Some(window) = window.upgrade() else { return };
+            match result {
+                Ok(times) if repeat != macros::Repeat::Times(1) => {
+                    window.notice(&format!("Played the macro {} {}", times, if times == 1 { "time" } else { "times" }))
+                }
+                Ok(_) => {}
+                Err(e) => window.show_message("Play Macro", &format!("The macro stopped: {}", e)),
+            }
+        });
+    }
+
+    fn show_play_repeatedly(&self) {
+        use crate::editor::macros::{self, Repeat};
+        let dialog = gtk4::Window::builder()
+            .title("Play Macro Repeatedly")
+            .modal(true)
+            .transient_for(self)
+            .resizable(false)
+            .build();
+        let content = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
+        content.set_margin_all(16);
+        let times_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        let times = gtk4::CheckButton::with_label("Play it");
+        times.set_active(true);
+        let count = gtk4::SpinButton::with_range(1.0, 100_000.0, 1.0);
+        count.set_value(10.0);
+        times_row.append(&times);
+        times_row.append(&count);
+        times_row.append(&gtk4::Label::new(Some("times")));
+        content.append(&times_row);
+        let to_end = gtk4::CheckButton::with_label("Play it until the end of the document");
+        to_end.set_group(Some(&times));
+        content.append(&to_end);
+        let saved = macros::library();
+        let choice = gtk4::DropDown::from_strings(
+            &std::iter::once("The macro recorded last")
+                .chain(saved.macros.iter().map(|m| m.name.as_str()))
+                .collect::<Vec<_>>(),
+        );
+        let which = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        which.append(&gtk4::Label::new(Some("Macro:")));
+        choice.set_hexpand(true);
+        which.append(&choice);
+        content.append(&which);
+        let buttons = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        buttons.set_halign(gtk4::Align::End);
+        let cancel = gtk4::Button::with_label("Cancel");
+        let play = gtk4::Button::with_label("Play");
+        play.add_css_class("suggested-action");
+        buttons.append(&cancel);
+        buttons.append(&play);
+        content.append(&buttons);
+        dialog.set_child(Some(&content));
+        dialog.set_default_widget(Some(&play));
+        let d = dialog.downgrade();
+        cancel.connect_clicked(move |_| {
+            if let Some(d) = d.upgrade() {
+                d.close();
+            }
+        });
+        let window = self.downgrade();
+        let d = dialog.downgrade();
+        play.connect_clicked(move |_| {
+            let Some(window) = window.upgrade() else { return };
+            let steps = match choice.selected() {
+                0 => macros::last(),
+                n => saved.macros.get(n as usize - 1).map(|m| m.steps.clone()).unwrap_or_default(),
+            };
+            let repeat = if to_end.is_active() { Repeat::ToEnd } else { Repeat::Times(count.value() as u32) };
+            if let Some(d) = d.upgrade() {
+                d.close();
+            }
+            window.play_macro(steps, repeat);
+        });
+        dialog.present();
+    }
+
+    /// Save the macro recorded last under a name.
+    fn show_save_macro(&self) {
+        use crate::editor::macros;
+        let steps = macros::last();
+        if steps.is_empty() {
+            self.notice("No macro to save: record one with Edit \u{25b8} Macros \u{25b8} Record Macro (Ctrl+Alt+R)");
+            return;
+        }
+        let dialog = gtk4::Window::builder()
+            .title("Save Macro")
+            .modal(true)
+            .transient_for(self)
+            .default_width(380)
+            .resizable(false)
+            .build();
+        let content = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
+        content.set_margin_all(16);
+        let name = gtk4::Entry::new();
+        name.set_placeholder_text(Some("Name"));
+        name.set_activates_default(true);
+        content.append(&name);
+        let buttons = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+        buttons.set_halign(gtk4::Align::End);
+        let cancel = gtk4::Button::with_label("Cancel");
+        let save = gtk4::Button::with_label("Save");
+        save.add_css_class("suggested-action");
+        buttons.append(&cancel);
+        buttons.append(&save);
+        content.append(&buttons);
+        dialog.set_child(Some(&content));
+        dialog.set_default_widget(Some(&save));
+        let d = dialog.downgrade();
+        cancel.connect_clicked(move |_| {
+            if let Some(d) = d.upgrade() {
+                d.close();
+            }
+        });
+        let window = self.downgrade();
+        let d = dialog.downgrade();
+        save.connect_clicked(move |_| {
+            let title = name.text().trim().to_string();
+            if title.is_empty() {
+                name.add_css_class("error");
+                return;
+            }
+            let Some(window) = window.upgrade() else { return };
+            if let Some(d) = d.upgrade() {
+                d.close();
+            }
+            window.save_macro(&title, steps.clone());
+        });
+        dialog.present();
+    }
+
+    pub(crate) fn save_macro(&self, name: &str, steps: Vec<crate::editor::macros::Step>) {
+        use crate::editor::macros;
+        let path = macros::library_path();
+        let mut library = match macros::Library::load(&path) {
+            Ok(library) => library,
+            Err(e) => {
+                self.show_message("Save Macro", &format!("The macros file cannot be read, so the macro was not saved: {}", e));
+                return;
+            }
+        };
+        library.put(name, steps);
+        match library.save(&path) {
+            Ok(()) => {
+                self.populate_saved_macros_menu();
+                self.notice(&format!("Saved the macro \u{201c}{}\u{201d}: Edit \u{25b8} Macros \u{25b8} Saved Macros plays it", name));
+            }
+            Err(e) => self.show_message("Save Macro", &format!("The macro was not saved: {}", e)),
+        }
+    }
+
+    /// Open the macros file (written first if there is none).
+    fn edit_macros(&self) {
+        use crate::editor::macros;
+        let path = macros::library_path();
+        if !path.exists() {
+            if let Err(e) = macros::Library::default().save(&path) {
+                self.show_message("Edit Macros", &format!("The macros file could not be written: {}", e));
+                return;
+            }
+        }
+        self.open_file(&path);
+    }
+
+    pub(crate) fn populate_saved_macros_menu(&self) {
+        let Some(menu) = self.imp().saved_macros_menu.borrow().clone() else { return };
+        menu.remove_all();
+        for saved in crate::editor::macros::library().macros {
+            let item = gio::MenuItem::new(Some(&saved.name), None);
+            item.set_action_and_target_value(Some("win.play-saved-macro"), Some(&saved.name.to_variant()));
+            menu.append_item(&item);
+        }
+        if menu.n_items() == 0 {
+            // An action that does not exist: shown greyed out.
+            menu.append(Some("No Saved Macros"), Some("win.no-saved-macros"));
+        }
+    }
+
+    /// List the saved macros again whenever their file changes.
+    fn watch_macros_file(&self) {
+        let file = gio::File::for_path(crate::editor::macros::library_path());
+        let Ok(monitor) = file.monitor_file(gio::FileMonitorFlags::NONE, gio::Cancellable::NONE) else { return };
+        let window = self.downgrade();
+        monitor.connect_changed(move |_, _, _, _| {
+            if let Some(window) = window.upgrade() {
+                window.populate_saved_macros_menu();
+            }
+        });
+        self.imp().macros_monitor.replace(Some(monitor));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn status_bar_for_test(&self) -> StatusBar {
+        self.imp().status_bar.borrow().clone().unwrap()
+    }
+
+    /// The saved macros as the menu lists them, for tests.
+    #[cfg(test)]
+    pub(crate) fn saved_macro_labels(&self) -> Vec<String> {
+        let Some(menu) = self.imp().saved_macros_menu.borrow().clone() else { return Vec::new() };
+        (0..menu.n_items())
+            .filter_map(|i| menu.item_attribute_value(i, "label", None).and_then(|v| v.get::<String>()))
+            .collect()
+    }
+
+    /// Insert Snippet: choose one of the current language's snippets.
+    fn show_insert_snippet(&self) {
+        let Some(editor) = self.current_editor() else { return };
+        let picker = crate::ui::snippet_picker::SnippetPicker::new(self, &editor);
+        picker.present();
+    }
+
+    /// Make a snippet of the selected text (or the whole document).
+    fn show_new_snippet(&self) {
+        let Some(editor) = self.current_editor() else { return };
+        let Some(buffer) = editor.text_buffer() else { return };
+        let (start, end) = buffer.selection_bounds().unwrap_or_else(|| buffer.bounds());
+        let text = buffer.text(&start, &end, false).to_string();
+        if text.trim().is_empty() {
+            self.notice("Select the text to make a snippet of first");
+            return;
+        }
+        let language = editor.language_id().map(|id| (id, editor.language_name()));
+        let window = self.downgrade();
+        let dialog = crate::ui::snippet_picker::new_snippet_dialog(self, &text, language, move |result| {
+            let Some(window) = window.upgrade() else { return };
+            match result {
+                Ok(snippet) if snippet.trigger.is_empty() => {
+                    window.notice(&format!("Added the snippet \u{201c}{}\u{201d}", snippet.name))
+                }
+                Ok(snippet) => window.notice(&format!(
+                    "Added the snippet \u{201c}{}\u{201d}: type {} then Tab to insert it",
+                    snippet.name, snippet.trigger
+                )),
+                Err(e) => window.show_message("New Snippet", &format!("The snippet was not saved: {}", e)),
+            }
+        });
+        dialog.present();
+    }
+
+    /// Open the snippets file, writing it from the built-in snippets the
+    /// first time. Saving it puts the changes to use.
+    fn edit_snippets(&self) {
+        match crate::editor::snippet_view::ensure_file() {
+            Ok(path) => self.open_file(&path),
+            Err(e) => self.show_message("Edit Snippets", &format!("The snippets file could not be written: {}", e)),
+        }
+    }
+
     /// Go to Symbol: the current document's outline, from its language
     /// server if one follows it.
     fn show_symbols_dialog(&self) {
@@ -3006,6 +5188,9 @@ impl MainWindow {
         // and let Vim have its Ctrl keys while it is on.
         if let Some(action) = self.lookup_action("vim-mode").and_downcast::<gio::SimpleAction>() {
             action.set_state(&settings.vim_mode.to_variant());
+        }
+        if let Some(action) = self.lookup_action("spell-language").and_downcast::<gio::SimpleAction>() {
+            action.set_state(&settings.spell_language.to_variant());
         }
         if let Some(app) = self.application().and_downcast::<IndiEditApp>() {
             app.set_vim_keys(settings.vim_mode);
@@ -3477,6 +5662,184 @@ impl MainWindow {
         search.present();
     }
 
+    /// Refresh the Problems tab soon (servers report in bursts).
+    fn schedule_problems_refresh(&self) {
+        if let Some(timer) = self.imp().problems_refresh.take() {
+            timer.remove();
+        }
+        let window = self.downgrade();
+        let timer = glib::timeout_add_local_once(std::time::Duration::from_millis(200), move || {
+            if let Some(window) = window.upgrade() {
+                window.imp().problems_refresh.replace(None);
+                window.refresh_problems();
+            }
+        });
+        self.imp().problems_refresh.replace(Some(timer));
+    }
+
+    fn refresh_problems(&self) {
+        let panel = self.imp().problems.borrow().clone();
+        if let Some(panel) = panel {
+            panel.show(lsp::manager().problems(), Some(&self.search_root()));
+        }
+    }
+
+    /// Show the Problems tab.
+    fn show_problems(&self) {
+        self.refresh_problems();
+        let panel = self.imp().problems.borrow().clone();
+        let terminal = self.imp().terminal.borrow().clone();
+        if let (Some(panel), Some(terminal)) = (panel, terminal) {
+            terminal.show_page(&panel.widget, "Problems");
+        }
+    }
+
+    /// F8 and Shift+F8: through the build's errors when the Build tab is in
+    /// front (or the language servers report nothing), otherwise through the
+    /// language servers' problems.
+    fn step_problem(&self, forward: bool) {
+        let panel = self.imp().problems.borrow().clone();
+        let terminal = self.imp().terminal.borrow().clone();
+        let output = self.imp().build_output.borrow().clone();
+        let (Some(panel), Some(terminal)) = (panel, terminal) else { return };
+        self.refresh_problems();
+        let build_in_front = output.as_ref().is_some_and(|o| terminal.is_showing(&o.widget));
+        let problems_in_front = terminal.is_showing(&panel.widget);
+        if !problems_in_front && (build_in_front || panel.is_empty()) {
+            self.step_build_problem(forward);
+            return;
+        }
+        terminal.show_page(&panel.widget, "Problems");
+        let here = self.current_file_path().zip(self.current_editor().map(|e| e.cursor_position())).map(
+            |(path, (line, column))| (path, (line - 1).max(0) as u32, (column - 1).max(0) as u32),
+        );
+        panel.step(forward, here);
+    }
+
+    /// Open the file a problem is in, at the problem.
+    fn open_problem(&self, problem: &lsp::manager::Problem) {
+        match problem.position {
+            None => self.jump_to(&problem.path, problem.line + 1, problem.column + 1),
+            // Reported for a file not open: its column is the server's.
+            Some((position, encoding)) => {
+                self.jump_to(&problem.path, problem.line + 1, 1);
+                let editor = self.current_editor().filter(|_| {
+                    self.current_file_path().is_some_and(|p| same_file(&p, &problem.path))
+                });
+                if let Some(iter) = editor.as_ref().and_then(|e| e.iter_at_lsp(position, encoding)) {
+                    let editor = editor.unwrap();
+                    editor.goto_position(iter.line() + 1, Some(iter.line_offset() as u32 + 1));
+                }
+            }
+        }
+    }
+
+    /// Update the sidebar's Git status and the branch shown, soon.
+    fn schedule_git_status(&self) {
+        if let Some(timer) = self.imp().git_refresh.take() {
+            timer.remove();
+        }
+        let window = self.downgrade();
+        let timer = glib::timeout_add_local_once(std::time::Duration::from_millis(300), move || {
+            if let Some(window) = window.upgrade() {
+                window.imp().git_refresh.replace(None);
+                window.refresh_git_status();
+            }
+        });
+        self.imp().git_refresh.replace(Some(timer));
+    }
+
+    fn refresh_git_status(&self) {
+        use crate::editor::git;
+        let folder = self.imp().sidebar.borrow().as_ref().and_then(|s| s.current_directory());
+        let file = self.current_file_path();
+        let window = self.downgrade();
+        glib::MainContext::default().spawn_local(async move {
+            let found = gio::spawn_blocking(move || {
+                let status = folder.as_deref().and_then(git::repo_root).and_then(|repo| git::status(&repo));
+                let branch = file
+                    .or(folder)
+                    .as_deref()
+                    .and_then(git::repo_root)
+                    .and_then(|repo| git::branch(&repo).map(|branch| (branch, repo)));
+                (status, branch)
+            })
+            .await;
+            let (Some(window), Ok((status, branch))) = (window.upgrade(), found) else { return };
+            let sidebar = window.imp().sidebar.borrow().clone();
+            if let Some(sidebar) = sidebar {
+                sidebar.set_git_status(status);
+            }
+            let status_bar = window.imp().status_bar.borrow().clone();
+            if let Some(status_bar) = status_bar {
+                status_bar.update_branch(branch.as_ref().map(|(b, _)| b.as_str()), branch.as_ref().map(|(_, r)| r.as_path()));
+            }
+        });
+    }
+
+    /// Open a diff of the document against its last commit.
+    fn git_compare(&self) {
+        let Some(editor) = self.current_editor() else { return };
+        let name = editor
+            .file_path()
+            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
+            .unwrap_or_else(|| "document".to_string());
+        let Some(committed) = editor.git_committed_text() else {
+            self.notice(&format!("\u{201c}{}\u{201d} is not in the last commit of a Git checkout", name));
+            return;
+        };
+        let diff = crate::editor::diff::unified_diff(&committed, &editor.text(), &format!("{} (last commit)", name), &name, 3);
+        if diff.is_empty() {
+            self.notice("No changes since the last commit");
+            return;
+        }
+        self.show_text_tab(&diff, "diff");
+    }
+
+    /// Open `text` in a new tab, with `language`'s highlighting, as nothing
+    /// to save.
+    fn show_text_tab(&self, text: &str, language: &str) {
+        let tab_view = self.imp().tab_view.borrow().clone();
+        if let Some(tab_view) = tab_view {
+            tab_view.add_new_file();
+            if let Some(editor) = tab_view.current_editor() {
+                editor.set_text(text);
+                editor.set_language(language);
+                if let Some(buffer) = editor.text_buffer() {
+                    buffer.place_cursor(&buffer.start_iter());
+                    buffer.set_modified(false);
+                }
+            }
+        }
+    }
+
+    /// Show a commit (as from the blame column): its message and changes.
+    fn show_commit(&self, root: PathBuf, commit: String) {
+        let window = self.downgrade();
+        glib::MainContext::default().spawn_local(async move {
+            let shown = gio::spawn_blocking(move || crate::editor::git::show_commit(&root, &commit)).await;
+            let Some(window) = window.upgrade() else { return };
+            match shown {
+                Ok(Some(text)) => window.show_text_tab(&text, "diff"),
+                _ => window.notice("Could not show that commit"),
+            }
+        });
+    }
+
+    fn git_step(&self, forward: bool) {
+        let Some(editor) = self.current_editor() else { return };
+        if !editor.git_step(forward) {
+            self.notice("No changes since the last commit");
+        }
+    }
+
+    fn git_revert(&self) {
+        let Some(editor) = self.current_editor() else { return };
+        if !editor.git_revert_at_cursor() {
+            self.notice("The cursor is not on a change since the last commit");
+        }
+    }
+
     fn show_signature_hints(&self) {
         let Some(editor) = self.current_editor() else { return };
         match lsp::manager().capabilities(&editor) {
@@ -3565,6 +5928,33 @@ mod imp {
         pub references: RefCell<Option<std::rc::Rc<crate::ui::references::ReferencesPanel>>>,
         /// Where the cursor was before each jump to a definition or reference.
         pub jumps: RefCell<Vec<(PathBuf, i32)>>,
+        /// The Problems tab, and the pending refresh of it.
+        pub problems: RefCell<Option<std::rc::Rc<crate::ui::problems::ProblemsPanel>>>,
+        pub problems_refresh: RefCell<Option<glib::SourceId>>,
+        /// The pending refresh of the files' Git status and branch.
+        pub git_refresh: RefCell<Option<glib::SourceId>>,
+        /// The project open, if any.
+        pub project: RefCell<Option<crate::config::Project>>,
+        pub recent_projects_menu: RefCell<Option<gio::Menu>>,
+        pub saved_macros_menu: RefCell<Option<gio::Menu>>,
+        /// The menu bar's menus (for the command palette).
+        pub menu_model: RefCell<Option<gio::Menu>>,
+        pub scripts_menu: RefCell<Option<gio::Menu>>,
+        /// The scripts and plugin commands, as last read.
+        pub commands: RefCell<Vec<crate::scripts::Command>>,
+        /// The shortcuts given to them (to take back when they change).
+        pub command_accels: RefCell<Vec<String>>,
+        pub scripts_monitors: RefCell<Vec<gio::FileMonitor>>,
+        pub script_output: RefCell<Option<(gtk4::ScrolledWindow, gtk4::TextView)>>,
+        pub debug_panel: RefCell<Option<std::rc::Rc<crate::ui::debug_panel::DebugPanel>>>,
+        pub debug_session: RefCell<Option<std::rc::Rc<crate::debug::session::Session>>>,
+        /// Breakpoints in files that are not open (open ones keep theirs as
+        /// marks, which follow edits).
+        pub breakpoints: RefCell<crate::debug::session::Breakpoints>,
+        /// Whether debugging waits for the build in progress to succeed.
+        pub debug_after_build: std::cell::Cell<bool>,
+        /// Watches the macros file, to list its macros when it changes.
+        pub macros_monitor: RefCell<Option<gio::FileMonitor>>,
     }
 
     #[glib::object_subclass]
@@ -3579,3 +5969,164 @@ mod imp {
     impl WindowImpl for MainWindow {}
     impl ApplicationWindowImpl for MainWindow {}
 }
+
+// ------------------------------------------------------ command palette --
+
+/// A command the palette offers: where it is in the menus, and its action.
+#[derive(Clone, Debug)]
+pub(crate) struct PaletteEntry {
+    pub label: String,
+    pub action: String,
+    pub target: Option<glib::Variant>,
+    pub shortcut: String,
+}
+
+/// Every item of `menu`, with the menus it is in (`Edit ▸ Toggle Comment`).
+fn collect_menu(menu: &gio::MenuModel, path: &str, out: &mut Vec<PaletteEntry>) {
+    for index in 0..menu.n_items() {
+        let label = menu.item_attribute_value(index, "label", None).and_then(|v| v.get::<String>());
+        let here = match &label {
+            Some(label) => {
+                // "Sort Lines..." (asking first) apart from "Sort Lines".
+                let label = label.replace("...", "\u{2026}");
+                if path.is_empty() { label.to_string() } else { format!("{} \u{25b8} {}", path, label) }
+            }
+            None => path.to_string(),
+        };
+        if let Some(action) = menu.item_attribute_value(index, "action", None).and_then(|v| v.get::<String>()) {
+            let target = menu.item_attribute_value(index, "target", None);
+            out.push(PaletteEntry { label: here.clone(), action, target, shortcut: String::new() });
+        }
+        for link in ["submenu", "section"] {
+            if let Some(inner) = menu.item_link(index, link) {
+                collect_menu(&inner, &here, out);
+            }
+        }
+    }
+}
+
+struct CommandPalette {
+    picker: std::rc::Rc<crate::ui::picker::Picker>,
+    window: glib::WeakRef<MainWindow>,
+    entries: Vec<PaletteEntry>,
+    shown: RefCell<Vec<usize>>,
+}
+
+impl CommandPalette {
+    fn new(window: &MainWindow, entries: Vec<PaletteEntry>) -> std::rc::Rc<Self> {
+        let picker = crate::ui::picker::Picker::new(window, "Command Palette", "Command");
+        let palette = std::rc::Rc::new(CommandPalette {
+            picker: picker.clone(),
+            window: window.downgrade(),
+            entries,
+            shown: RefCell::new(Vec::new()),
+        });
+        let weak = std::rc::Rc::downgrade(&palette);
+        picker.connect_query(move |text| {
+            if let Some(palette) = weak.upgrade() {
+                palette.filter(text);
+            }
+        });
+        let weak = std::rc::Rc::downgrade(&palette);
+        picker.connect_choose(move |index| {
+            if let Some(palette) = weak.upgrade() {
+                palette.choose(index);
+            }
+        });
+        picker.keep_alive(palette.clone());
+        palette.filter("");
+        palette
+    }
+
+    fn present(&self) {
+        self.picker.present();
+    }
+
+    fn filter(&self, query: &str) {
+        let shown: Vec<usize> = if query.trim().is_empty() {
+            (0..self.entries.len()).collect()
+        } else {
+            let labels: Vec<String> = self.entries.iter().map(|e| e.label.clone()).collect();
+            crate::ui::go_to_file::rank(query, &labels, 200)
+        };
+        let rows = shown
+            .iter()
+            .map(|i| {
+                let entry = &self.entries[*i];
+                let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+                row.set_margin_start(6);
+                row.set_margin_end(6);
+                row.set_margin_top(4);
+                row.set_margin_bottom(4);
+                let (menus, name) = entry.label.rsplit_once(" \u{25b8} ").unwrap_or(("", &entry.label));
+                let title = gtk4::Label::new(None);
+                title.set_markup(&format!("<b>{}</b>", glib::markup_escape_text(name)));
+                title.set_xalign(0.0);
+                row.append(&title);
+                let place = gtk4::Label::new(Some(menus));
+                place.add_css_class("dim-label");
+                place.set_xalign(0.0);
+                place.set_hexpand(true);
+                place.set_ellipsize(pango::EllipsizeMode::End);
+                row.append(&place);
+                let keys = gtk4::Label::new(Some(&entry.shortcut));
+                keys.add_css_class("dim-label");
+                row.append(&keys);
+                row.upcast()
+            })
+            .collect();
+        self.picker.set_status(&format!("{} commands", shown.len()));
+        self.shown.replace(shown);
+        self.picker.set_rows(rows, Some(0));
+    }
+
+    fn choose(&self, index: usize) {
+        let Some(entry) = self.shown.borrow().get(index).map(|i| self.entries[*i].clone()) else { return };
+        self.picker.close();
+        let Some(window) = self.window.upgrade() else { return };
+        let (group, name) = entry.action.split_once('.').unwrap_or(("", &entry.action));
+        match group {
+            "win" => gio::prelude::ActionGroupExt::activate_action(&window, name, entry.target.as_ref()),
+            "app" => {
+                if let Some(app) = window.application() {
+                    gio::prelude::ActionGroupExt::activate_action(&app, name, entry.target.as_ref());
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The palette's entries for `window`, for tests.
+#[cfg(test)]
+pub(crate) fn palette_entries(window: &MainWindow) -> Vec<PaletteEntry> {
+    let mut entries = Vec::new();
+    if let Some(menu) = window.imp().menu_model.borrow().clone() {
+        collect_menu(menu.upcast_ref(), "", &mut entries);
+    }
+    entries
+}
+
+fn filters_file() -> PathBuf {
+    Settings::config_dir().join("recent_filters.json")
+}
+
+/// The filter commands used lately, newest first.
+fn recent_filters() -> Vec<String> {
+    std::fs::read_to_string(filters_file()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+fn remember_filter(line: &str) {
+    let mut recent = recent_filters();
+    recent.retain(|l| l != line);
+    recent.insert(0, line.to_string());
+    recent.truncate(10);
+    let file = filters_file();
+    if let Some(parent) = file.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(text) = serde_json::to_string_pretty(&recent) {
+        let _ = std::fs::write(file, text);
+    }
+}
+

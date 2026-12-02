@@ -362,6 +362,27 @@ impl PreferencesDialog {
         Self::add_check(
             &content,
             settings,
+            "Expand snippets with Tab, and offer them in completion",
+            s.snippets,
+            |s, on| s.snippets = on,
+        );
+        Self::add_check(
+            &content,
+            settings,
+            "Check spelling as you type (in code, comments and strings only)",
+            s.spell_check,
+            |s, on| s.spell_check = on,
+        );
+        Self::add_check(
+            &content,
+            settings,
+            "Mark lines changed since the last Git commit",
+            s.git_changes,
+            |s, on| s.git_changes = on,
+        );
+        Self::add_check(
+            &content,
+            settings,
             "Vim key bindings (vi mode)",
             s.vim_mode,
             |s, on| s.vim_mode = on,

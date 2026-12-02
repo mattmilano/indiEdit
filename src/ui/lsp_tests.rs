@@ -892,3 +892,73 @@ pub(super) fn check_outline() {
     outline.window().destroy();
     parent.destroy();
 }
+
+/// The Problems list: every file's problems, following edits, and stepping
+/// through them from the cursor.
+pub(super) fn check_problems_panel() {
+    use crate::ui::problems::ProblemsPanel;
+
+    let Some(project) = FakeProject::new() else { return };
+    project.tree.write("proj/b.c", "x bad\n");
+    let editor = project.open("a.c", "bad\nmeh\n");
+    wait_until_ready(&editor);
+    wait(|| editor.lsp_problem_counts() == (1, 1), "a.c's problems were not shown");
+    let doc = manager().document(&editor).unwrap();
+    doc.client.notify("fake/publish", json!({ "uri": uri(&project.file("b.c")) }));
+    round_trip(&doc);
+    let ok = pump_until(|| manager().problems().len() == 3, 3000);
+    assert!(ok, "{:#?}", manager().problems().iter().map(|p| (p.path.clone(), p.line, p.message.clone())).collect::<Vec<_>>());
+
+    // Edits move the problems in open documents with the text.
+    let buffer = editor.text_buffer().unwrap();
+    buffer.insert(&mut buffer.start_iter(), "new\n");
+    let problems = manager().problems();
+    let summary: Vec<(String, u32, u32, bool)> = problems
+        .iter()
+        .map(|p| (p.path.file_name().unwrap().to_string_lossy().to_string(), p.line, p.column, p.position.is_some()))
+        .collect();
+    assert_eq!(
+        summary,
+        [("a.c".into(), 1, 0, false), ("a.c".into(), 2, 0, false), ("b.c".into(), 0, 2, true)],
+        "by file and line; b.c's place is the server's, to convert when opened"
+    );
+
+    let root = project.file("");
+    let panel = ProblemsPanel::new();
+    let opened: Rc<RefCell<Vec<(String, u32)>>> = Rc::default();
+    let log = opened.clone();
+    panel.connect_open(move |p| log.borrow_mut().push((p.path.file_name().unwrap().to_string_lossy().to_string(), p.line)));
+    panel.show(problems.clone(), Some(&root));
+    assert_eq!(
+        panel.rows(Some(&root)),
+        [
+            "a.c:2:1 error: bad is an error (fake)",
+            "a.c:3:1 warning: meh is a warning (fake)",
+            "b.c:1:3 error: bad is an error (fake)",
+        ]
+    );
+    assert_eq!(panel.summary_text(), "2 errors, 1 warning in 2 files");
+
+    // From the cursor (on a.c's first problem line), the next is the warning;
+    // then b.c; then round to the start. Back goes the other way.
+    panel.step(true, Some((project.file("a.c"), 1, 0)));
+    panel.step(true, None);
+    panel.step(true, None);
+    panel.step(false, None);
+    assert_eq!(*opened.borrow(), [("a.c".into(), 2), ("b.c".into(), 0), ("a.c".into(), 1), ("b.c".into(), 0)]);
+    // Before anything is chosen, back from the cursor is the one before it.
+    let fresh = ProblemsPanel::new();
+    let log = opened.clone();
+    fresh.connect_open(move |p| log.borrow_mut().push((p.path.file_name().unwrap().to_string_lossy().to_string(), p.line)));
+    fresh.show(problems.clone(), Some(&root));
+    fresh.step(false, Some((project.file("a.c"), 2, 5)));
+    assert_eq!(opened.borrow().last().unwrap(), &("a.c".to_string(), 2));
+
+    // A refresh keeps the chosen problem chosen.
+    assert_eq!(panel.selected_index(), Some(2));
+    panel.show(problems, Some(&root));
+    assert_eq!(panel.selected_index(), Some(2));
+    panel.show(Vec::new(), None);
+    assert_eq!(panel.summary_text(), "No problems found by the language servers");
+    assert!(panel.is_empty());
+}

@@ -1,8 +1,44 @@
 use glib::subclass::prelude::ObjectSubclassIsExt;
 use gtk4::prelude::*;
 use gtk4::{gio, glib};
+use crate::editor::git::{FileStatus, Status};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+/// Name labels shown in the tree, with the letter beside each and its file,
+/// so their Git status can be shown again when it changes.
+type Shown = Rc<RefCell<Vec<(glib::WeakRef<gtk4::Label>, glib::WeakRef<gtk4::Label>, PathBuf)>>>;
+
+/// Colour a file's name, and set the letter beside it, by its Git status.
+fn show_status(name: &gtk4::Label, letter: &gtk4::Label, status: Option<FileStatus>) {
+    for class in ["git-ignored", "git-added", "git-modified", "git-conflicted"] {
+        name.remove_css_class(class);
+        letter.remove_css_class(class);
+    }
+    letter.set_text(status.map_or("", |s| s.letter()));
+    if let Some(status) = status {
+        name.add_css_class(status.css_class());
+        letter.add_css_class(status.css_class());
+    }
+}
+
+/// The colours of Git states, once per display.
+fn install_git_css() {
+    thread_local! {
+        static INSTALLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    if INSTALLED.with(|i| i.replace(true)) {
+        return;
+    }
+    let Some(display) = gtk4::gdk::Display::default() else { return };
+    let provider = gtk4::CssProvider::new();
+    provider.load_from_string(
+        ".git-modified { color: #c17d11; } .git-added { color: #26a269; } \
+         .git-conflicted { color: #c01c28; } .git-ignored { opacity: 0.5; }",
+    );
+    gtk4::style_context_add_provider_for_display(&display, &provider, gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION);
+}
 
 glib::wrapper! {
     pub struct Sidebar(ObjectSubclass<imp::Sidebar>)
@@ -121,6 +157,7 @@ impl Sidebar {
         let selection = gtk4::SingleSelection::new(Some(tree_model.clone()));
 
         let factory = gtk4::SignalListItemFactory::new();
+        install_git_css();
         factory.connect_setup(|_, obj| {
             let Some(item) = obj.downcast_ref::<gtk4::ListItem>() else { return };
 
@@ -128,14 +165,24 @@ impl Sidebar {
             let icon = gtk4::Image::new();
             let label = gtk4::Label::new(None);
             label.set_xalign(0.0);
+            label.set_hexpand(true);
+            label.set_ellipsize(pango::EllipsizeMode::End);
+            // The file's Git status, as a letter.
+            let letter = gtk4::Label::new(None);
+            letter.set_margin_end(6);
+            letter.add_css_class("caption");
             row_box.append(&icon);
             row_box.append(&label);
+            row_box.append(&letter);
 
             let expander = gtk4::TreeExpander::new();
             expander.set_child(Some(&row_box));
             item.set_child(Some(&expander));
         });
-        factory.connect_bind(|_, obj| {
+        let shown: Shown = Rc::default();
+        let git_status: Rc<RefCell<Option<Status>>> = Rc::default();
+        let (bound, status) = (shown.clone(), git_status.clone());
+        factory.connect_bind(move |_, obj| {
             let Some(item) = obj.downcast_ref::<gtk4::ListItem>() else { return };
             let Some(expander) = item.child().and_downcast::<gtk4::TreeExpander>() else { return };
             let Some(row) = item.item().and_downcast::<gtk4::TreeListRow>() else { return };
@@ -146,6 +193,7 @@ impl Sidebar {
             let Some(row_box) = expander.child() else { return };
             let Some(icon) = row_box.first_child().and_downcast::<gtk4::Image>() else { return };
             let Some(label) = icon.next_sibling().and_downcast::<gtk4::Label>() else { return };
+            let Some(letter) = label.next_sibling().and_downcast::<gtk4::Label>() else { return };
 
             let path = node.path();
             icon.set_icon_name(Some(if node.is_dir() {
@@ -154,13 +202,24 @@ impl Sidebar {
                 file_icon(&path)
             }));
             label.set_text(&node.name());
+            show_status(&label, &letter, status.borrow().as_ref().and_then(|s| s.of(&path)));
+            let mut bound = bound.borrow_mut();
+            bound.retain(|(l, _, _)| l.upgrade().is_some_and(|l| l != label));
+            bound.push((label.downgrade(), letter.downgrade(), path));
         });
-        factory.connect_unbind(|_, obj| {
+        let bound = shown.clone();
+        factory.connect_unbind(move |_, obj| {
             let Some(item) = obj.downcast_ref::<gtk4::ListItem>() else { return };
             if let Some(expander) = item.child().and_downcast::<gtk4::TreeExpander>() {
+                let label = expander.child().and_then(|b| b.first_child()).and_then(|i| i.next_sibling());
+                if let Some(label) = label {
+                    bound.borrow_mut().retain(|(l, _, _)| l.upgrade().is_some_and(|l| l.upcast_ref::<gtk4::Widget>() != &label));
+                }
                 expander.set_list_row(None);
             }
         });
+        self.imp().shown.replace(shown);
+        self.imp().git_status.replace(git_status);
 
         let list_view = gtk4::ListView::new(Some(selection), Some(factory));
 
@@ -229,6 +288,9 @@ impl Sidebar {
 
     pub fn set_root_path(&self, path: &Path) {
         self.imp().root_path.replace(Some(path.to_path_buf()));
+        if let Some(callback) = self.imp().root_changed_callback.borrow().as_ref() {
+            callback(path.to_path_buf());
+        }
 
         if let Some(root_store) = self.imp().root_store.borrow().as_ref() {
             root_store.remove_all();
@@ -253,8 +315,40 @@ impl Sidebar {
         }
     }
 
+    /// Show the files' Git status (or none, outside a checkout).
+    pub fn set_git_status(&self, status: Option<Status>) {
+        let shared = self.imp().git_status.borrow().clone();
+        shared.replace(status);
+        let status = shared.borrow();
+        let shown = self.imp().shown.borrow().clone();
+        shown.borrow_mut().retain(|(name, letter, path)| match (name.upgrade(), letter.upgrade()) {
+            (Some(name), Some(letter)) => {
+                show_status(&name, &letter, status.as_ref().and_then(|s| s.of(path)));
+                true
+            }
+            _ => false,
+        });
+    }
+
+    /// The Git letter shown beside `path`, and whether its name is coloured,
+    /// for tests.
+    #[cfg(test)]
+    pub(crate) fn shown_status(&self, path: &Path) -> Option<(String, bool)> {
+        let shown = self.imp().shown.borrow().clone();
+        let shown = shown.borrow();
+        shown.iter().find(|(_, _, p)| p == path).and_then(|(name, letter, _)| {
+            let (name, letter) = (name.upgrade()?, letter.upgrade()?);
+            Some((letter.text().to_string(), name.css_classes().iter().any(|c| c.starts_with("git-"))))
+        })
+    }
+
     pub fn current_directory(&self) -> Option<PathBuf> {
         self.imp().root_path.borrow().clone()
+    }
+
+    /// Be told when another folder is shown (or the same one refreshed).
+    pub fn connect_root_changed<F: Fn(PathBuf) + 'static>(&self, callback: F) {
+        self.imp().root_changed_callback.replace(Some(Box::new(callback)));
     }
 
     pub fn connect_file_activated<F: Fn(PathBuf) + 'static>(&self, callback: F) {
@@ -362,6 +456,10 @@ mod imp {
         pub folder_btn: RefCell<Option<gtk4::Button>>,
         pub refresh_btn: RefCell<Option<gtk4::Button>>,
         pub file_activated_callback: RefCell<Option<Box<dyn Fn(PathBuf)>>>,
+        pub root_changed_callback: RefCell<Option<Box<dyn Fn(PathBuf)>>>,
+        /// Rows on screen, and the Git status they show.
+        pub shown: RefCell<Shown>,
+        pub git_status: RefCell<Rc<RefCell<Option<Status>>>>,
     }
 
     #[glib::object_subclass]

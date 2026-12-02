@@ -35,6 +35,14 @@ impl StatusBar {
         selection_label.add_css_class("dim-label");
         self.append(&selection_label);
 
+        // While a macro is being recorded.
+        let recording_label = gtk4::Label::new(Some("\u{25cf} Recording macro"));
+        recording_label.add_css_class("error");
+        recording_label.set_tooltip_text(Some("Edit \u{25b8} Macros \u{25b8} Record Macro (Ctrl+Alt+R) stops"));
+        recording_label.set_visible(false);
+        self.append(&recording_label);
+        self.imp().recording_label.replace(Some(recording_label));
+
         // Brief messages, such as "No definition found".
         let notice_label = gtk4::Label::new(None);
         notice_label.set_ellipsize(pango::EllipsizeMode::End);
@@ -53,8 +61,24 @@ impl StatusBar {
         server_label.add_css_class("dim-label");
         server_label.set_ellipsize(pango::EllipsizeMode::End);
         server_label.set_max_width_chars(48);
+        // Clicking it shows every problem.
+        let click = gtk4::GestureClick::new();
+        click.connect_released(|gesture, _, _, _| {
+            if let Some(widget) = gesture.widget() {
+                let _ = widget.activate_action("win.show-problems", None);
+            }
+        });
+        server_label.add_controller(click);
+        server_label.set_cursor_from_name(Some("pointer"));
         self.append(&server_label);
         self.imp().server_label.replace(Some(server_label));
+
+        // The Git branch of the document's checkout, when it is in one.
+        let branch_label = gtk4::Label::new(None);
+        branch_label.add_css_class("dim-label");
+        branch_label.set_visible(false);
+        self.append(&branch_label);
+        self.imp().branch_label.replace(Some(branch_label));
 
         let language_label = gtk4::Label::new(Some("Plain Text"));
         language_label.add_css_class("dim-label");
@@ -107,6 +131,16 @@ impl StatusBar {
         }
     }
 
+    /// With several carets, say how many (in place of the selection).
+    pub fn update_cursors(&self, count: usize) {
+        if count < 2 {
+            return;
+        }
+        if let Some(label) = self.imp().selection_label.borrow().as_ref() {
+            label.set_text(&format!("{} cursors", count));
+        }
+    }
+
     pub fn update_language(&self, language: &str) {
         if let Some(label) = self.imp().language_label.borrow().as_ref() {
             label.set_text(language);
@@ -139,12 +173,33 @@ impl StatusBar {
     pub fn update_server(&self, text: Option<&str>) {
         if let Some(label) = self.imp().server_label.borrow().as_ref() {
             label.set_text(text.unwrap_or(""));
-            label.set_tooltip_text(text);
+            label.set_tooltip_text(text.map(|t| format!("{}\nClick to see every problem (Ctrl+Shift+M)", t)).as_deref());
             label.set_visible(text.is_some());
         }
     }
 
+    /// Show the Git branch, or nothing outside a checkout.
+    pub fn update_branch(&self, branch: Option<&str>, root: Option<&std::path::Path>) {
+        if let Some(label) = self.imp().branch_label.borrow().as_ref() {
+            label.set_text(&branch.map(|b| format!("Git: {}", b)).unwrap_or_default());
+            label.set_tooltip_text(root.map(|r| format!("Git checkout: {}", r.display())).as_deref());
+            label.set_visible(branch.is_some());
+        }
+    }
+
     /// Show `text` for a few seconds.
+    /// Show (or stop showing) that a macro is being recorded.
+    pub fn set_recording(&self, recording: bool) {
+        if let Some(label) = self.imp().recording_label.borrow().as_ref() {
+            label.set_visible(recording);
+        }
+    }
+
+    #[cfg(test)]
+    pub fn shows_recording(&self) -> bool {
+        self.imp().recording_label.borrow().as_ref().is_some_and(|l| l.is_visible())
+    }
+
     pub fn show_notice(&self, text: &str) {
         let Some(label) = self.imp().notice_label.borrow().clone() else { return };
         label.set_text(text);
@@ -171,6 +226,7 @@ impl StatusBar {
 
         let (sel_lines, sel_chars) = editor.selection_info();
         self.update_selection(sel_lines, sel_chars);
+        self.update_cursors(editor.cursor_count());
 
         self.update_language(&editor.language_name());
 
@@ -221,7 +277,9 @@ mod imp {
         pub indent_label: RefCell<Option<gtk4::Label>>,
         pub server_label: RefCell<Option<gtk4::Label>>,
         pub notice_label: RefCell<Option<gtk4::Label>>,
+        pub branch_label: RefCell<Option<gtk4::Label>>,
         pub notice_timer: RefCell<Option<glib::SourceId>>,
+        pub recording_label: RefCell<Option<gtk4::Label>>,
     }
 
     #[glib::object_subclass]

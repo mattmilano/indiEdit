@@ -11,7 +11,6 @@ use super::protocol::{self, CompletionItem, Encoding};
 use crate::editor::EditorView;
 use gtk4::prelude::*;
 use serde_json::json;
-use sourceview5::prelude::*;
 use glib::subclass::prelude::*;
 use sourceview5::subclass::prelude::*;
 use std::cell::{Cell, RefCell};
@@ -170,7 +169,7 @@ pub async fn ask(editor: &EditorView, begin: i32, end: i32) -> Result<(gio::List
 /// Put `proposal` into the text in place of the word being typed, which runs
 /// from `begin` to `end` (the cursor).
 pub fn insert(editor: &EditorView, proposal: &Proposal, begin: &gtk4::TextIter, end: &gtk4::TextIter) {
-    let (Some(buffer), Some(view)) = (editor.text_buffer(), editor.source_view()) else { return };
+    let Some(buffer) = editor.text_buffer() else { return };
     let cursor = end.offset();
     let (start, stop) = match proposal.edit {
         Some((start, stop)) => {
@@ -188,20 +187,10 @@ pub fn insert(editor: &EditorView, proposal: &Proposal, begin: &gtk4::TextIter, 
     let mut to = buffer.iter_at_offset(stop);
     buffer.delete(&mut from, &mut to);
     let mut at = buffer.iter_at_offset(start);
-    // "$0", the final cursor position, is implied at the end when absent;
-    // GtkSourceView needs it spelled out to leave the snippet cleanly.
-    let snippet_text = if item.insert_text.contains("$0") || item.insert_text.contains("${0") {
-        item.insert_text.clone()
-    } else {
-        format!("{}$0", item.insert_text)
-    };
-    let snippet = item.is_snippet.then(|| sourceview5::Snippet::new_parsed(&snippet_text).ok()).flatten();
-    match snippet {
+    match item.is_snippet && item.insert_text.contains('$') {
         // Tab then moves between the snippet's placeholders.
-        Some(snippet) if item.insert_text.contains('$') => {
-            view.push_snippet(&snippet, Some(&mut at));
-        }
-        _ => {
+        true => crate::editor::snippet_view::push(editor, &item.insert_text, "", &mut at),
+        false => {
             let (text, cursor_at) = if item.is_snippet {
                 protocol::snippet_to_plain(&item.insert_text)
             } else {

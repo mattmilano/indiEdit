@@ -11,6 +11,12 @@
             <property name="title" translatable="yes">File</property>
             <child>
               <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">Command palette</property>
+                <property name="accelerator">&lt;Control&gt;&lt;Shift&gt;p</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">New file</property>
                 <property name="accelerator">&lt;Control&gt;n</property>
               </object>
@@ -19,6 +25,12 @@
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Open file</property>
                 <property name="accelerator">&lt;Control&gt;o</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">Open location</property>
+                <property name="accelerator">&lt;Control&gt;l</property>
               </object>
             </child>
             <child>
@@ -118,6 +130,60 @@
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">Check spelling</property>
+                <property name="accelerator">&lt;Shift&gt;F7</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">Insert snippet</property>
+                <property name="accelerator">&lt;Control&gt;&lt;Shift&gt;j</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">Add a cursor below</property>
+                <property name="accelerator">&lt;Shift&gt;&lt;Alt&gt;Down</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">Add a cursor above</property>
+                <property name="accelerator">&lt;Shift&gt;&lt;Alt&gt;Up</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">Add a cursor at the next occurrence</property>
+                <property name="accelerator">&lt;Alt&gt;j</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">Select all occurrences</property>
+                <property name="accelerator">&lt;Shift&gt;&lt;Alt&gt;j</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">Split the selection into lines</property>
+                <property name="accelerator">&lt;Shift&gt;&lt;Alt&gt;i</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">Record macro (again to stop)</property>
+                <property name="accelerator">&lt;Control&gt;&lt;Alt&gt;r</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">Play macro</property>
+                <property name="accelerator">&lt;Control&gt;&lt;Alt&gt;k</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Indent lines</property>
                 <property name="accelerator">&lt;Control&gt;bracketright</property>
               </object>
@@ -165,6 +231,12 @@
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">Go to file</property>
+                <property name="accelerator">&lt;Control&gt;e</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Go to symbol</property>
                 <property name="accelerator">&lt;Control&gt;&lt;Shift&gt;o</property>
               </object>
@@ -200,14 +272,55 @@
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
-                <property name="title" translatable="yes">Next error</property>
+                <property name="title" translatable="yes">Next problem (build or language server)</property>
                 <property name="accelerator">F8</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
-                <property name="title" translatable="yes">Previous error</property>
+                <property name="title" translatable="yes">Previous problem</property>
                 <property name="accelerator">&lt;Shift&gt;F8</property>
+              </object>
+            </child>
+          </object>
+        </child>
+        <child>
+          <object class="GtkShortcutsGroup">
+            <property name="title" translatable="yes">Debug</property>
+            <child>
+              <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">Start debugging, or continue</property>
+                <property name="accelerator">F6</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">Stop debugging</property>
+                <property name="accelerator">&lt;Shift&gt;F6</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">Step over</property>
+                <property name="accelerator">F10</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">Step into</property>
+                <property name="accelerator">F11</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">Step out</property>
+                <property name="accelerator">&lt;Shift&gt;F11</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">Toggle breakpoint</property>
+                <property name="accelerator">&lt;Control&gt;F9</property>
               </object>
             </child>
           </object>
@@ -228,6 +341,11 @@
               </object>
             </child>
             <child>
+              <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">Problems</property>
+                <property name="accelerator">&lt;Control&gt;&lt;Shift&gt;m</property>
+              </object>
+            </child>            <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Quick fix</property>
                 <property name="accelerator">&lt;Control&gt;period</property>

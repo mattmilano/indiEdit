@@ -77,6 +77,19 @@ impl IndiEditApp {
         self.set_accels_for_action("win.show-completions", &["<Control>space"]);
         self.set_accels_for_action("win.signature-help", &["<Control><Shift>space"]);
         self.set_accels_for_action("win.quick-fix", &["<Control>period"]);
+        self.set_accels_for_action("win.show-problems", &["<Control><Shift>m"]);
+        self.set_accels_for_action("win.spell-check", &["<Shift>F7"]);
+        self.set_accels_for_action("win.insert-snippet", &["<Control><Shift>j"]);
+        self.set_accels_for_action("win.go-to-file", &["<Control>e"]);
+        self.set_accels_for_action("win.open-location", &["<Control>l"]);
+        self.set_accels_for_action("win.add-cursor-above", &["<Shift><Alt>Up"]);
+        self.set_accels_for_action("win.add-cursor-below", &["<Shift><Alt>Down"]);
+        self.set_accels_for_action("win.add-next-occurrence", &["<Alt>j"]);
+        self.set_accels_for_action("win.select-all-occurrences", &["<Shift><Alt>j"]);
+        self.set_accels_for_action("win.split-selection-into-lines", &["<Shift><Alt>i"]);
+        self.set_accels_for_action("win.record-macro", &["<Control><Alt>r"]);
+        self.set_accels_for_action("win.play-macro", &["<Control><Alt>k"]);
+        self.set_accels_for_action("win.command-palette", &["<Control><Shift>p"]);
         self.set_accels_for_action("win.workspace-symbols", &["<Control>t"]);
         self.set_accels_for_action("win.go-to-definition", &["F12"]);
         self.set_accels_for_action("win.find-references", &["<Shift>F12"]);
@@ -136,6 +149,12 @@ impl IndiEditApp {
         // Build and run, as in VS Code.
         self.set_accels_for_action("win.build", &["<Control><Shift>b"]);
         self.set_accels_for_action("win.run", &["F5"]);
+        self.set_accels_for_action("win.debug-start", &["F6"]);
+        self.set_accels_for_action("win.debug-stop", &["<Shift>F6"]);
+        self.set_accels_for_action("win.debug-step-over", &["F10"]);
+        self.set_accels_for_action("win.debug-step-in", &["F11"]);
+        self.set_accels_for_action("win.debug-step-out", &["<Shift>F11"]);
+        self.set_accels_for_action("win.toggle-breakpoint", &["<Control>F9"]);
         self.set_accels_for_action("win.stop", &["<Shift>F5"]);
         self.set_accels_for_action("win.next-error", &["F8"]);
         self.set_accels_for_action("win.previous-error", &["<Shift>F8"]);
@@ -337,8 +356,10 @@ mod imp {
 
             if let Some(window) = window {
                 for file in files {
-                    if let Some(path) = file.path() {
-                        window.open_file(&path);
+                    match file.path() {
+                        Some(path) => window.open_file(&path),
+                        // sftp://, smb://... reached through GVfs.
+                        None => window.open_location(&file.uri()),
                     }
                 }
             }

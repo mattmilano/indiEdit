@@ -68,6 +68,10 @@ fn build_mark_category(severity: Severity) -> &'static str {
 
 /// The GtkSourceView mark category for bookmarks.
 const BOOKMARK: &str = "bookmark";
+/// The mark category for debugger breakpoints.
+const BREAKPOINT: &str = "breakpoint";
+/// The mark category for where a paused program is.
+const EXECUTION: &str = "execution";
 
 /// Something the user can do from the editor's notification banner.
 pub type BannerAction = (String, Box<dyn Fn(&EditorView)>);
@@ -94,7 +98,9 @@ impl EditorView {
         scrolled.set_hexpand(true);
         scrolled.set_policy(gtk4::PolicyType::Automatic, gtk4::PolicyType::Automatic);
 
-        let source_view = sourceview5::View::new();
+        // GtkSourceView's view, drawing the carets multiple cursors add.
+        let caret_view = super::caret_view::CaretView::new();
+        let source_view: sourceview5::View = caret_view.clone().upcast();
 
         source_view.set_show_line_numbers(settings.show_line_numbers);
         source_view.set_highlight_current_line(settings.highlight_current_line);
@@ -147,8 +153,8 @@ impl EditorView {
             );
         }
 
-        // Enable implicit unfold on cursor movement for code folding
-        source_view.set_enable_snippets(true);
+        // Off except while a snippet is being filled in (see snippet_view).
+        source_view.set_enable_snippets(false);
 
         scrolled.set_child(Some(&source_view));
 
@@ -181,6 +187,17 @@ impl EditorView {
         self.setup_lsp_marks(&source_view);
         self.setup_definition_click(&source_view);
         self.setup_context_menu(&source_view);
+        // Ahead of the snippets' Tab handling, which would hide the key.
+        self.setup_macro_recording(&source_view);
+        self.setup_cursors(&source_view);
+        super::snippet_view::setup(self, &source_view, self.imp().snippets_on.clone());
+        self.imp().snippets_on.set(settings.snippets);
+        // After the right-click menu exists: spellings are added to it.
+        self.imp().spelling.replace(Some(super::spell_view::SpellView::new(
+            &source_view,
+            settings.spell_check,
+            &settings.spell_language,
+        )));
 
         install_completion_css();
 
@@ -195,6 +212,9 @@ impl EditorView {
         completion.add_provider(&crate::lsp::completion::LspCompletionProvider::new(self));
         source_view.hover().add_provider(&crate::lsp::hover::LspHoverProvider::new(self));
         self.imp().signature_hints.replace(Some(crate::lsp::signature::SignatureHints::new(self, &source_view)));
+        let git = super::git_view::GitGutter::new(self, &source_view);
+        git.set_enabled(settings.git_changes);
+        self.imp().git.replace(Some(git));
 
         self.imp().style_prefs.set(StylePrefs::from(settings));
         self.apply_style();
@@ -276,6 +296,15 @@ impl EditorView {
         self.imp().vim.borrow().is_some()
     }
 
+    /// Whether typing inserts text: Vim key bindings are off, or in Insert
+    /// mode.
+    pub fn vim_inserting(&self) -> bool {
+        match self.imp().vim.borrow().as_ref() {
+            None => true,
+            Some(vim) => vim.im.command_bar_text().contains("INSERT"),
+        }
+    }
+
     /// Carry out the Vim commands that concern files and windows (`:w`,
     /// `:q`, `:e`, ...). The handler returns whether it handled the command.
     pub fn connect_vim_command<F: Fn(&EditorView, crate::editor::vim::VimCommand) -> bool + 'static>(
@@ -283,6 +312,86 @@ impl EditorView {
         handler: F,
     ) {
         self.imp().vim_handler.replace(Some(Box::new(handler)));
+    }
+
+    /// Check this document's spelling, or stop.
+    pub fn set_spell_check(&self, on: bool) {
+        if let Some(spelling) = self.imp().spelling.borrow().clone() {
+            spelling.set_enabled(on);
+        }
+    }
+
+    pub fn spell_check(&self) -> bool {
+        self.imp().spelling.borrow().as_ref().is_some_and(|s| s.enabled())
+    }
+
+    /// Check spelling in `language` ("" for the user's own).
+    pub fn set_spell_language(&self, language: &str) {
+        if let Some(spelling) = self.imp().spelling.borrow().clone() {
+            spelling.set_language(language);
+        }
+    }
+
+    /// The spell checking, for tests.
+    #[cfg(test)]
+    pub(crate) fn spell_view(&self) -> Option<std::rc::Rc<super::spell_view::SpellView>> {
+        self.imp().spelling.borrow().clone()
+    }
+
+    fn git(&self) -> Option<std::rc::Rc<super::git_view::GitGutter>> {
+        self.imp().git.borrow().clone()
+    }
+
+    /// Compare with the last commit again (after a save, a commit, a switch
+    /// of branch...).
+    pub fn git_refresh(&self) {
+        if let Some(git) = self.git() {
+            git.refresh();
+        }
+    }
+
+    /// The changes since the last commit.
+    pub fn git_changes(&self) -> Vec<super::git::Hunk> {
+        self.git().map(|g| g.hunks()).unwrap_or_default()
+    }
+
+    /// The text as it was last committed, if the file is in the last commit.
+    pub fn git_committed_text(&self) -> Option<String> {
+        self.git().and_then(|g| g.committed_text())
+    }
+
+    /// Go to the next change since the last commit (or the one before).
+    pub fn git_step(&self, forward: bool) -> bool {
+        self.git().is_some_and(|g| g.step(forward))
+    }
+
+    /// Put the change at the cursor back as it was committed.
+    pub fn git_revert_at_cursor(&self) -> bool {
+        self.git().is_some_and(|g| g.revert_at_cursor())
+    }
+
+    pub fn set_git_blame(&self, visible: bool) {
+        if let Some(git) = self.git() {
+            git.set_blame(visible);
+        }
+    }
+
+    pub fn git_blame_visible(&self) -> bool {
+        self.git().is_some_and(|g| g.blame_visible())
+    }
+
+    /// Call `f` with the checkout folder and commit when a blame line is
+    /// clicked.
+    pub fn connect_show_commit(&self, f: impl Fn(std::path::PathBuf, String) + 'static) {
+        if let Some(git) = self.git() {
+            git.connect_show_commit(f);
+        }
+    }
+
+    /// The Git view, for tests.
+    #[cfg(test)]
+    pub(crate) fn git_view(&self) -> Option<std::rc::Rc<super::git_view::GitGutter>> {
+        self.git()
     }
 
     /// Show the parameters of the call the cursor is in, if the language
@@ -448,14 +557,106 @@ impl EditorView {
         source_view.set_mark_attributes(BOOKMARK, &attributes, 10);
         source_view.set_show_line_marks(true);
 
+        // Breakpoints: a red dot; and where a paused program is, an arrow.
+        let attributes = sourceview5::MarkAttributes::new();
+        attributes.set_pixbuf(&breakpoint_dot());
+        attributes.set_background(&gtk4::gdk::RGBA::new(0.85, 0.2, 0.2, 0.16));
+        source_view.set_mark_attributes(BREAKPOINT, &attributes, 20);
+        let attributes = sourceview5::MarkAttributes::new();
+        attributes.set_icon_name("go-next-symbolic");
+        attributes.set_background(&gtk4::gdk::RGBA::new(0.95, 0.78, 0.2, 0.32));
+        source_view.set_mark_attributes(EXECUTION, &attributes, 30);
+
+        // A click adds or removes a bookmark; with Shift, a breakpoint.
         let editor = self.downgrade();
-        source_view.connect_line_mark_activated(move |_, iter, button, _, presses| {
+        source_view.connect_line_mark_activated(move |_, iter, button, state, presses| {
             if button == 1 && presses == 1 {
                 if let Some(editor) = editor.upgrade() {
-                    editor.toggle_bookmark_at(iter.line());
+                    if state.contains(gtk4::gdk::ModifierType::SHIFT_MASK) {
+                        editor.toggle_breakpoint_at(iter.line());
+                    } else {
+                        editor.toggle_bookmark_at(iter.line());
+                    }
                 }
             }
         });
+    }
+
+    /// Add or remove a breakpoint on the cursor's line.
+    pub fn toggle_breakpoint(&self) {
+        let line = self.cursor_position().0 - 1;
+        self.toggle_breakpoint_at(line);
+    }
+
+    /// Add or remove a breakpoint on `line` (0-based), and tell whoever
+    /// follows them.
+    pub fn toggle_breakpoint_at(&self, line: i32) {
+        let Some(buffer) = self.source_buffer() else { return };
+        let Some(start) = buffer.iter_at_line(line) else { return };
+        let mut end = start;
+        if !end.ends_line() {
+            end.forward_to_line_end();
+        }
+        let here = buffer.source_marks_at_line(line, Some(BREAKPOINT));
+        if here.is_empty() {
+            let mark = sourceview5::Mark::builder().category(BREAKPOINT).left_gravity(false).build();
+            buffer.add_mark(&mark, &start);
+        } else {
+            for mark in here {
+                buffer.delete_mark(&mark);
+            }
+        }
+        if let Some(callback) = self.imp().breakpoints_callback.borrow().as_ref() {
+            callback(self);
+        }
+    }
+
+    /// The lines (1-based) with breakpoints, in order.
+    pub fn breakpoint_lines(&self) -> Vec<u32> {
+        let Some(buffer) = self.source_buffer() else { return Vec::new() };
+        (0..buffer.line_count())
+            .filter(|line| !buffer.source_marks_at_line(*line, Some(BREAKPOINT)).is_empty())
+            .map(|line| line as u32 + 1)
+            .collect()
+    }
+
+    /// Put breakpoints on `lines` (1-based), and nowhere else.
+    pub fn set_breakpoint_lines(&self, lines: &[u32]) {
+        let Some(buffer) = self.source_buffer() else { return };
+        buffer.remove_source_marks(&buffer.start_iter(), &buffer.end_iter(), Some(BREAKPOINT));
+        for line in lines {
+            if let Some(start) = buffer.iter_at_line(*line as i32 - 1) {
+                let mark = sourceview5::Mark::builder().category(BREAKPOINT).left_gravity(false).build();
+                buffer.add_mark(&mark, &start);
+            }
+        }
+    }
+
+    /// Be told when a breakpoint is added or removed here.
+    pub fn connect_breakpoints_changed<F: Fn(&EditorView) + 'static>(&self, callback: F) {
+        self.imp().breakpoints_callback.replace(Some(Box::new(callback)));
+    }
+
+    /// Mark `line` (1-based) as where the paused program is, or no line.
+    pub fn show_execution_line(&self, line: Option<u32>) {
+        let Some(buffer) = self.source_buffer() else { return };
+        buffer.remove_source_marks(&buffer.start_iter(), &buffer.end_iter(), Some(EXECUTION));
+        let Some(line) = line else { return };
+        if let Some(start) = buffer.iter_at_line(line as i32 - 1) {
+            buffer.create_source_mark(None, EXECUTION, &start);
+        }
+    }
+
+    /// The line marked as where the paused program is, if any (1-based).
+    pub fn execution_line(&self) -> Option<u32> {
+        let buffer = self.source_buffer()?;
+        (0..buffer.line_count())
+            .find(|line| !buffer.source_marks_at_line(*line, Some(EXECUTION)).is_empty())
+            .map(|line| line as u32 + 1)
+    }
+
+    fn source_buffer(&self) -> Option<sourceview5::Buffer> {
+        self.text_buffer().and_then(|b| b.downcast::<sourceview5::Buffer>().ok())
     }
 
     /// The file this document is saved as, if any.
@@ -632,6 +833,21 @@ impl EditorView {
             .collect();
         found.sort_by_key(|d| d.severity);
         found
+    }
+
+    /// The language server's problems with where each now starts (line and
+    /// character column, from 0), following edits made since.
+    pub fn lsp_problem_list(&self) -> Vec<(u32, u32, Diagnostic)> {
+        let Some(buffer) = self.text_buffer() else { return Vec::new() };
+        self.imp()
+            .lsp_marks
+            .borrow()
+            .iter()
+            .map(|(start, _, d)| {
+                let at = buffer.iter_at_mark(start);
+                (at.line().max(0) as u32, at.line_offset().max(0) as u32, d.clone())
+            })
+            .collect()
     }
 
     /// How many errors and warnings the language server reports.
@@ -928,59 +1144,208 @@ impl EditorView {
     }
 
     fn setup_auto_close_brackets(&self, source_view: &sourceview5::View) {
-        let view = self.clone();
+        // Weak: the view the controller is on belongs to this editor.
+        let view = self.downgrade();
         let key_controller = gtk4::EventControllerKey::new();
+        // Ahead of the text view's own key handling, which takes every key
+        // that types (through its input method) and lets none go on.
+        key_controller.set_propagation_phase(gtk4::PropagationPhase::Capture);
 
-        key_controller.connect_key_pressed(move |_, key, _keycode, _state| {
-            if !view.imp().auto_close_brackets.get() {
+        key_controller.connect_key_pressed(move |_, key, _keycode, state| {
+            let Some(view) = view.upgrade() else { return glib::Propagation::Proceed };
+            let command = state.intersects(
+                gtk4::gdk::ModifierType::CONTROL_MASK
+                    | gtk4::gdk::ModifierType::ALT_MASK
+                    | gtk4::gdk::ModifierType::SUPER_MASK,
+            );
+            // In Vim's Normal mode, brackets are motions.
+            if command || !view.vim_inserting() {
                 return glib::Propagation::Proceed;
             }
-
             if let Some(ch) = key.to_unicode() {
-                let close_char = match ch {
-                    '(' => Some(')'),
-                    '[' => Some(']'),
-                    '{' => Some('}'),
-                    '"' => Some('"'),
-                    '\'' => Some('\''),
-                    '`' => Some('`'),
-                    _ => None,
-                };
-
-                if let Some(closing) = close_char {
-                    // Check if we should skip over closing bracket
-                    if ch == ')' || ch == ']' || ch == '}' || ch == '"' || ch == '\'' || ch == '`' {
-                        if view.should_skip_closing_bracket(ch) {
-                            view.skip_closing_bracket();
-                            return glib::Propagation::Stop;
-                        }
-                    }
-
-                    // For quotes, only auto-close if not already in a quote
-                    if ch == '"' || ch == '\'' || ch == '`' {
-                        if view.is_inside_string(ch) {
-                            return glib::Propagation::Proceed;
-                        }
-                    }
-
-                    // Insert opening and closing bracket
-                    view.insert_bracket_pair(ch, closing);
+                // A macro plays it back by typing it, not by inserting what
+                // it inserted.
+                let typing = view.imp().macro_typing.replace(false);
+                if view.type_bracket(ch) {
+                    super::macros::record(super::macros::Step::Type { typed: ch.to_string() });
                     return glib::Propagation::Stop;
                 }
-
-                // Handle closing bracket skip-over
-                if ch == ')' || ch == ']' || ch == '}' {
-                    if view.should_skip_closing_bracket(ch) {
-                        view.skip_closing_bracket();
-                        return glib::Propagation::Stop;
-                    }
-                }
+                view.imp().macro_typing.set(typing);
             }
-
             glib::Propagation::Proceed
         });
 
         source_view.add_controller(key_controller);
+    }
+
+    /// Type `ch` as the brackets setting has it: an opening bracket or quote
+    /// gets its closing one too, and a closing one already at the cursor is
+    /// stepped over. Returns whether it did either (otherwise `ch` is typed
+    /// as usual).
+    pub fn type_bracket(&self, ch: char) -> bool {
+        if !self.imp().auto_close_brackets.get() {
+            return false;
+        }
+        let closing = match ch {
+            '(' => Some(')'),
+            '[' => Some(']'),
+            '{' => Some('}'),
+            '"' => Some('"'),
+            '\'' => Some('\''),
+            '`' => Some('`'),
+            _ => None,
+        };
+        let quote = matches!(ch, '"' | '\'' | '`');
+        if let Some(closing) = closing {
+            if quote && self.should_skip_closing_bracket(ch) {
+                self.skip_closing_bracket();
+                return true;
+            }
+            // A quote closes another, rather than opening a pair, inside
+            // a string.
+            if quote && self.is_inside_string(ch) {
+                return false;
+            }
+            self.insert_bracket_pair(ch, closing);
+            return true;
+        }
+        if matches!(ch, ')' | ']' | '}') && self.should_skip_closing_bracket(ch) {
+            self.skip_closing_bracket();
+            return true;
+        }
+        false
+    }
+
+    /// Record what is done here in a macro, while one is being recorded:
+    /// editing keys by name, typing as the text it puts in (through an
+    /// input method too). Completion does not pop up meanwhile, so the
+    /// macro plays back the same.
+    fn setup_macro_recording(&self, source_view: &sourceview5::View) {
+        use super::macros;
+        let keys = gtk4::EventControllerKey::new();
+        // On the editor, in the capture phase: ahead of everything the text
+        // view does with keys.
+        keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        let target = self.downgrade();
+        keys.connect_key_pressed(move |_, key, _, state| {
+            let Some(editor) = target.upgrade() else { return glib::Propagation::Proceed };
+            let recording = macros::is_recording();
+            editor.block_completion_for_macro(recording);
+            let in_text = editor.source_view().is_some_and(|v| v.is_focus());
+            let typing = recording && in_text && macros::key_pressed(key, state) == macros::Pressed::Typing;
+            editor.imp().macro_typing.set(typing);
+            glib::Propagation::Proceed
+        });
+        self.add_controller(keys);
+
+        let target = self.downgrade();
+        source_view.buffer().connect_insert_text(move |_, _, text| {
+            let Some(editor) = target.upgrade() else { return };
+            if editor.imp().macro_typing.get() {
+                macros::record(macros::Step::Type { typed: text.to_string() });
+            }
+        });
+        // Text put in other than by typing (a click to paste, a menu
+        // command) is not typing.
+        let target = self.downgrade();
+        let focus = gtk4::EventControllerFocus::new();
+        focus.connect_leave(move |_| {
+            if let Some(editor) = target.upgrade() {
+                editor.imp().macro_typing.set(false);
+            }
+        });
+        source_view.add_controller(focus);
+        let target = self.downgrade();
+        let click = gtk4::GestureClick::new();
+        click.set_button(0);
+        click.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        click.connect_pressed(move |_, _, _, _| {
+            if let Some(editor) = target.upgrade() {
+                editor.imp().macro_typing.set(false);
+            }
+        });
+        source_view.add_controller(click);
+    }
+
+    /// Keys for every caret while there are several; the mouse adds them.
+    fn setup_cursors(&self, source_view: &sourceview5::View) {
+        let keys = gtk4::EventControllerKey::new();
+        keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        let target = self.downgrade();
+        keys.connect_key_pressed(move |_, key, _, state| {
+            let Some(editor) = target.upgrade() else { return glib::Propagation::Proceed };
+            if editor.vim_mode() {
+                return glib::Propagation::Proceed;
+            }
+            if super::cursors::key_pressed(&editor, key, state) {
+                glib::Propagation::Stop
+            } else {
+                glib::Propagation::Proceed
+            }
+        });
+        self.add_controller(keys);
+        if let Some(view) = source_view.downcast_ref::<super::caret_view::CaretView>() {
+            super::cursors::setup_mouse(self, view);
+        }
+    }
+
+    /// Keep completion from popping up while there are several carets.
+    pub(crate) fn block_completion_for_cursors(&self, block: bool) {
+        if self.imp().cursors_block_completion.get() == block {
+            return;
+        }
+        let Some(view) = self.source_view() else { return };
+        let completion = sourceview5::prelude::ViewExt::completion(&view);
+        if block {
+            completion.block_interactive();
+        } else {
+            completion.unblock_interactive();
+        }
+        self.imp().cursors_block_completion.set(block);
+    }
+
+    /// Whether typing an opening bracket or quote adds its closing one.
+    pub fn closes_brackets(&self) -> bool {
+        self.imp().auto_close_brackets.get()
+    }
+
+    /// Tell whoever follows the cursor that it (or the carets) changed.
+    pub(crate) fn notify_cursor_moved(&self) {
+        let (line, column) = self.cursor_position();
+        if let Some(callback) = self.imp().cursor_callback.borrow().as_ref() {
+            callback(line, column);
+        }
+    }
+
+    /// Be told brief news to show (such as "No more places to add").
+    pub fn connect_notice<F: Fn(&str) + 'static>(&self, callback: F) {
+        self.imp().notice_callback.replace(Some(Box::new(callback)));
+    }
+
+    pub(crate) fn notice_for_cursors(&self, text: &str) {
+        if let Some(callback) = self.imp().notice_callback.borrow().as_ref() {
+            callback(text);
+        }
+    }
+
+    /// How many carets the document has.
+    pub fn cursor_count(&self) -> usize {
+        super::cursors::count(self)
+    }
+
+    /// Keep completion from popping up while a macro is recorded.
+    fn block_completion_for_macro(&self, block: bool) {
+        if self.imp().macro_blocks_completion.get() == block {
+            return;
+        }
+        let Some(view) = self.source_view() else { return };
+        let completion = sourceview5::prelude::ViewExt::completion(&view);
+        if block {
+            completion.block_interactive();
+        } else {
+            completion.unblock_interactive();
+        }
+        self.imp().macro_blocks_completion.set(block);
     }
 
     fn insert_bracket_pair(&self, open: char, close: char) {
@@ -1047,16 +1412,22 @@ impl EditorView {
         if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
             // GTK tracks whether the text differs from what was last loaded or
             // saved; follow its flag rather than re-deriving it on every edit.
-            let view = self.clone();
+            // Weak references: the buffer belongs to this editor, and a strong
+            // one would keep a closed tab's editor, and its text, alive.
+            let view = self.downgrade();
             source_view.buffer().connect_modified_changed(move |_| {
-                view.on_modified_changed();
+                if let Some(view) = view.upgrade() {
+                    view.on_modified_changed();
+                }
             });
 
-            let view = self.clone();
+            let view = self.downgrade();
             source_view.buffer().connect_notify_local(
                 Some("cursor-position"),
                 move |_, _| {
-                    view.on_cursor_moved();
+                    if let Some(view) = view.upgrade() {
+                        view.on_cursor_moved();
+                    }
                 },
             );
 
@@ -1256,6 +1627,7 @@ impl EditorView {
             None => self.hide_banner(),
         }
         self.notify_format_changed();
+        self.git_refresh();
     }
 
     /// Save to `path` in the document's format. The file is replaced in one
@@ -1297,6 +1669,21 @@ impl EditorView {
         let servers = crate::lsp::manager();
         servers.attach(self);
         servers.saved(self);
+        self.git_refresh();
+        // A macros file that cannot be read is reported.
+        if super::macros::library_path() == path {
+            match super::macros::Library::load(path) {
+                Ok(_) => self.hide_banner(),
+                Err(e) => self.show_banner(&format!("These macros cannot be read: {}", e), vec![dismiss_action()]),
+            }
+        }
+        // Saving the snippets file puts the changes to use.
+        if super::snippet_view::library_path() == path {
+            match super::snippet_view::reload() {
+                Ok(_) => self.hide_banner(),
+                Err(e) => self.show_banner(&format!("These snippets were not put to use: {}", e), vec![dismiss_action()]),
+            }
+        }
         Ok(())
     }
 
@@ -1681,6 +2068,14 @@ impl EditorView {
     }
 
     pub fn update_settings(&self, settings: &Settings) {
+        if let Some(git) = self.git() {
+            git.set_enabled(settings.git_changes);
+        }
+        self.imp().snippets_on.set(settings.snippets);
+        if let Some(spelling) = self.imp().spelling.borrow().clone() {
+            spelling.set_language(&settings.spell_language);
+            spelling.set_enabled(settings.spell_check);
+        }
         if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
             // Word wrap
             if settings.word_wrap {
@@ -2028,6 +2423,8 @@ impl EditorView {
     }
 
     pub fn undo(&self) {
+        // Back to one caret: the others would be left where the text was.
+        super::cursors::clear(self);
         if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
             if let Some(buffer) = source_view.buffer().downcast_ref::<sourceview5::Buffer>() {
                 if buffer.can_undo() {
@@ -2038,6 +2435,8 @@ impl EditorView {
     }
 
     pub fn redo(&self) {
+        // Back to one caret: the others would be left where the text was.
+        super::cursors::clear(self);
         if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
             if let Some(buffer) = source_view.buffer().downcast_ref::<sourceview5::Buffer>() {
                 if buffer.can_redo() {
@@ -2048,6 +2447,10 @@ impl EditorView {
     }
 
     pub fn cut(&self) {
+        if super::cursors::active(self) {
+            super::cursors::cut(self);
+            return;
+        }
         if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
             let buffer = source_view.buffer();
             let clipboard = source_view.clipboard();
@@ -2056,6 +2459,10 @@ impl EditorView {
     }
 
     pub fn copy(&self) {
+        if super::cursors::active(self) {
+            super::cursors::copy(self);
+            return;
+        }
         if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
             let buffer = source_view.buffer();
             let clipboard = source_view.clipboard();
@@ -2064,6 +2471,10 @@ impl EditorView {
     }
 
     pub fn paste(&self) {
+        if super::cursors::active(self) {
+            super::cursors::paste(self);
+            return;
+        }
         if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
             let buffer = source_view.buffer();
             let clipboard = source_view.clipboard();
@@ -2072,6 +2483,7 @@ impl EditorView {
     }
 
     pub fn select_all(&self) {
+        super::cursors::clear(self);
         if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
             let buffer = source_view.buffer();
             buffer.select_range(&buffer.start_iter(), &buffer.end_iter());
@@ -2119,6 +2531,16 @@ impl EditorView {
             }
             buffer.end_user_action();
         }
+    }
+
+    /// What starts a line comment in the document's language, such as "//".
+    pub fn line_comment(&self) -> String {
+        let buffer = self.text_buffer().and_then(|b| b.downcast::<sourceview5::Buffer>().ok());
+        buffer
+            .and_then(|b| b.language())
+            .and_then(|l| l.metadata("line-comment-start"))
+            .map(|c| c.to_string())
+            .unwrap_or_else(|| Self::get_comment_prefix(&self.imp().language_name.borrow().to_lowercase()).trim().to_string())
     }
 
     fn get_comment_prefix(language: &str) -> &'static str {
@@ -2554,6 +2976,33 @@ fn dismiss_action() -> BannerAction {
     ("OK".to_string(), Box::new(|editor: &EditorView| editor.hide_banner()))
 }
 
+/// A red dot for breakpoints in the gutter (a symbolic icon would be
+/// drawn in the text's colour).
+fn breakpoint_dot() -> gtk4::gdk_pixbuf::Pixbuf {
+    const SIZE: usize = 32;
+    let mut pixels = vec![0u8; SIZE * SIZE * 4];
+    let centre = (SIZE as f64 - 1.0) / 2.0;
+    let radius = SIZE as f64 * 0.38;
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let distance = ((x as f64 - centre).powi(2) + (y as f64 - centre).powi(2)).sqrt();
+            // Smooth edged.
+            let coverage = (radius + 0.5 - distance).clamp(0.0, 1.0);
+            let at = (y * SIZE + x) * 4;
+            pixels[at..at + 4].copy_from_slice(&[0xd9, 0x30, 0x30, (coverage * 255.0) as u8]);
+        }
+    }
+    gtk4::gdk_pixbuf::Pixbuf::from_bytes(
+        &glib::Bytes::from_owned(pixels),
+        gtk4::gdk_pixbuf::Colorspace::Rgb,
+        true,
+        8,
+        SIZE as i32,
+        SIZE as i32,
+        (SIZE * 4) as i32,
+    )
+}
+
 /// Give the editor banner its tint, once per display.
 fn install_banner_style() {
     thread_local! {
@@ -2672,6 +3121,10 @@ mod imp {
         pub search_context: RefCell<Option<sourceview5::SearchContext>>,
         pub modified_callback: RefCell<Option<Box<dyn Fn(bool)>>>,
         pub cursor_callback: RefCell<Option<Box<dyn Fn(i32, i32)>>>,
+        pub notice_callback: RefCell<Option<Box<dyn Fn(&str)>>>,
+        pub breakpoints_callback: RefCell<Option<Box<dyn Fn(&super::EditorView)>>>,
+        /// Whether completion is held back for several carets.
+        pub cursors_block_completion: Cell<bool>,
         pub minimap: RefCell<Option<sourceview5::Map>>,
         pub auto_close_brackets: Cell<bool>,
         /// Whether the shared word-completion provider is attached.
@@ -2700,6 +3153,19 @@ mod imp {
         pub vim_bar: RefCell<Option<(gtk4::Box, gtk4::Label, gtk4::Label)>>,
         pub vim_handler: RefCell<Option<VimHandler>>,
         pub definition_handler: RefCell<Option<Box<dyn Fn(&super::EditorView)>>>,
+        /// Whether snippets expand with Tab and show in completion.
+        pub snippets_on: std::rc::Rc<Cell<bool>>,
+        /// Snippets inserted, until they are finished.
+        pub active_snippets: RefCell<Vec<sourceview5::Snippet>>,
+        /// While a macro is recorded: whether the key last pressed types, so
+        /// what it puts in the text is recorded as typing.
+        pub macro_typing: Cell<bool>,
+        /// Whether completion is held back for a macro being recorded.
+        pub macro_blocks_completion: Cell<bool>,
+        /// Spell checking.
+        pub spelling: RefCell<Option<std::rc::Rc<super::super::spell_view::SpellView>>>,
+        /// Changes since the last commit, and blame.
+        pub git: RefCell<Option<std::rc::Rc<super::super::git_view::GitGutter>>>,
         /// Parameter hints while a call is typed.
         pub signature_hints: RefCell<Option<std::rc::Rc<crate::lsp::signature::SignatureHints>>>,
     }
@@ -2725,6 +3191,9 @@ mod imp {
                 search_context: RefCell::new(None),
                 modified_callback: RefCell::new(None),
                 cursor_callback: RefCell::new(None),
+                notice_callback: RefCell::new(None),
+                breakpoints_callback: RefCell::new(None),
+                cursors_block_completion: Cell::new(false),
                 minimap: RefCell::new(None),
                 auto_close_brackets: Cell::new(true),
                 word_completion: Cell::new(false),
@@ -2743,6 +3212,12 @@ mod imp {
                 vim_handler: RefCell::new(None),
                 definition_handler: RefCell::new(None),
                 signature_hints: RefCell::new(None),
+                git: RefCell::new(None),
+                spelling: RefCell::new(None),
+                snippets_on: std::rc::Rc::new(Cell::new(true)),
+                active_snippets: RefCell::new(Vec::new()),
+                macro_typing: Cell::new(false),
+                macro_blocks_completion: Cell::new(false),
             }
         }
     }

@@ -1,0 +1,180 @@
+//! Running a script or plugin command: in the document's folder, with the
+//! document's details in its environment and its input on standard input,
+//! on a thread of its own so the editor stays responsive.
+
+use super::Command;
+use std::io::{Read, Write};
+use std::path::PathBuf;
+use std::process::Stdio;
+use std::time::{Duration, Instant};
+
+/// The document a command is run for.
+#[derive(Clone, Debug, Default)]
+pub struct Context {
+    pub file: Option<PathBuf>,
+    pub language: Option<String>,
+    /// 1-based.
+    pub line: i32,
+    pub column: i32,
+    pub word: String,
+    pub selection: String,
+    /// The project's folder (or the sidebar's).
+    pub project: Option<PathBuf>,
+}
+
+/// How a command finished.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Finished {
+    pub code: Option<i32>,
+    pub output: String,
+    pub errors: String,
+}
+
+impl Finished {
+    pub fn succeeded(&self) -> bool {
+        self.code == Some(0)
+    }
+}
+
+/// The longest a command may take.
+pub const TIME_LIMIT: Duration = Duration::from_secs(120);
+
+/// The environment a command is given: `INDIEDIT_` variables for the
+/// document.
+pub fn environment(context: &Context) -> Vec<(String, String)> {
+    let file = context.file.as_ref().map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
+    let name = context.file.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let dir = context.file.as_ref().and_then(|p| p.parent()).map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
+    // Very long selections go on standard input only.
+    let selection = if context.selection.len() <= 64 * 1024 { context.selection.clone() } else { String::new() };
+    vec![
+        ("INDIEDIT_FILE".into(), file),
+        ("INDIEDIT_FILE_NAME".into(), name),
+        ("INDIEDIT_FILE_DIR".into(), dir),
+        ("INDIEDIT_LANGUAGE".into(), context.language.clone().unwrap_or_default()),
+        ("INDIEDIT_LINE".into(), context.line.to_string()),
+        ("INDIEDIT_COLUMN".into(), context.column.to_string()),
+        ("INDIEDIT_WORD".into(), context.word.clone()),
+        ("INDIEDIT_SELECTION".into(), selection),
+        ("INDIEDIT_PROJECT".into(), context.project.as_ref().map(|p| p.to_string_lossy().to_string()).unwrap_or_default()),
+    ]
+}
+
+/// Where a command runs: the document's folder, else the project's, else
+/// the home folder.
+fn folder(context: &Context) -> PathBuf {
+    context
+        .file
+        .as_ref()
+        .and_then(|p| p.parent())
+        .filter(|p| p.is_dir())
+        .map(PathBuf::from)
+        .or_else(|| context.project.clone().filter(|p| p.is_dir()))
+        .or_else(dirs::home_dir)
+        .unwrap_or_else(|| PathBuf::from("/"))
+}
+
+/// Run `program` (a program and its arguments) for `context`, with `input`
+/// on its standard input, waiting at most `limit`. Blocks: call it on a
+/// thread of its own.
+pub fn run_blocking(program: &[String], context: &Context, input: Option<&str>, limit: Duration) -> Result<Finished, String> {
+    use std::os::unix::process::CommandExt;
+    let (first, rest) = program.split_first().ok_or("nothing to run")?;
+    let mut child = std::process::Command::new(first)
+        .args(rest)
+        .current_dir(folder(context))
+        .envs(environment(context))
+        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        // Its own process group, so running too long stops all of it.
+        .process_group(0)
+        .spawn()
+        .map_err(|e| format!("{} could not be run: {}", first, e))?;
+    if let (Some(text), Some(mut stdin)) = (input, child.stdin.take()) {
+        let text = text.to_string();
+        // A thread of its own: a command may print before reading it all.
+        std::thread::spawn(move || {
+            let _ = stdin.write_all(text.as_bytes());
+        });
+    }
+    let read = |mut pipe: Box<dyn Read + Send>| {
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let _ = pipe.read_to_end(&mut bytes);
+            String::from_utf8_lossy(&bytes).to_string()
+        })
+    };
+    let output = read(Box::new(child.stdout.take().expect("piped stdout")));
+    let errors = read(Box::new(child.stderr.take().expect("piped stderr")));
+    let started = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if started.elapsed() > limit => {
+                unsafe {
+                    libc::killpg(child.id() as i32, libc::SIGKILL);
+                }
+                let _ = child.wait();
+                return Err(format!("it took longer than {} seconds, so it was stopped", limit.as_secs()));
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+            Err(e) => return Err(e.to_string()),
+        }
+    };
+    Ok(Finished {
+        code: status.code(),
+        output: output.join().unwrap_or_default(),
+        errors: errors.join().unwrap_or_default(),
+    })
+}
+
+/// Run `command` for `context` in the background.
+pub async fn run(command: &Command, context: &Context, input: Option<String>) -> Result<Finished, String> {
+    let program = command.run.clone();
+    let context = context.clone();
+    gio::spawn_blocking(move || run_blocking(&program, &context, input.as_deref(), TIME_LIMIT))
+        .await
+        .unwrap_or_else(|_| Err("the command failed".into()))
+}
+
+/// Run a shell command line (Apply Filter) for `context`.
+pub async fn run_shell(line: &str, context: &Context, input: Option<String>) -> Result<Finished, String> {
+    let program = vec!["sh".to_string(), "-c".to_string(), line.to_string()];
+    let context = context.clone();
+    gio::spawn_blocking(move || run_blocking(&program, &context, input.as_deref(), TIME_LIMIT))
+        .await
+        .unwrap_or_else(|_| Err("the command failed".into()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn running() {
+        let context = Context {
+            file: Some(PathBuf::from("/tmp/notes.txt")),
+            language: Some("markdown".into()),
+            line: 3,
+            column: 5,
+            word: "hello".into(),
+            selection: "b\na\n".into(),
+            project: None,
+        };
+        let sh = |line: &str| vec!["sh".to_string(), "-c".to_string(), line.to_string()];
+        let done = run_blocking(&sh("sort"), &context, Some("b\na\n"), TIME_LIMIT).unwrap();
+        assert_eq!(done, Finished { code: Some(0), output: "a\nb\n".into(), errors: String::new() });
+        let done = run_blocking(&sh("echo $INDIEDIT_FILE_NAME $INDIEDIT_LINE:$INDIEDIT_COLUMN $INDIEDIT_WORD $INDIEDIT_LANGUAGE; pwd"), &context, None, TIME_LIMIT).unwrap();
+        assert_eq!(done.output, "notes.txt 3:5 hello markdown\n/tmp\n");
+        let failed = run_blocking(&sh("echo oops >&2; exit 3"), &context, None, TIME_LIMIT).unwrap();
+        assert_eq!((failed.code, failed.errors.as_str(), failed.succeeded()), (Some(3), "oops\n", false));
+        // A command that reads nothing but prints a lot does not stall.
+        let big = "x".repeat(1_000_000);
+        let done = run_blocking(&sh("head -c 10; cat > /dev/null"), &context, Some(&big), TIME_LIMIT).unwrap();
+        assert_eq!(done.output.len(), 10);
+        let slow = run_blocking(&sh("sleep 5"), &context, None, Duration::from_millis(200));
+        assert!(slow.unwrap_err().contains("longer than"));
+        assert!(run_blocking(&["/no/such/program".to_string()], &context, None, TIME_LIMIT).is_err());
+    }
+}

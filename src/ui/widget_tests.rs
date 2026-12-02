@@ -85,6 +85,13 @@ fn widgets() {
     // Real language servers stay out of these tests.
     crate::lsp::manager().use_servers_in(Vec::new());
 
+    check_closed_editors_are_freed();
+    check_git();
+    check_spelling();
+    check_snippets();
+    super::macro_tests::check_macro_playback();
+    super::cursor_tests::check_cursors();
+    super::debug_tests::check_debug_session();
     check_sidebar();
     check_results_table();
     check_goto_line_on_fresh_editor();
@@ -108,6 +115,364 @@ fn widgets() {
     super::lsp_tests::check_signature_hints();
     super::lsp_tests::check_workspace_symbols();
     super::lsp_tests::check_outline();
+    super::lsp_tests::check_problems_panel();
+    // Last: it moves the configuration folder.
+    super::project_tests::check_projects();
+    super::macro_tests::check_macro_window();
+    super::remote_tests::check_remote_documents();
+    super::debug_tests::check_debugging_in_window();
+    super::script_tests::check_scripts();
+}
+
+/// Snippets: a trigger and Tab, places to type, the selection kept, the
+/// Insert Snippet list, new snippets, and the snippets file put to use when
+/// saved.
+fn check_snippets() {
+    use crate::editor::snippet_view;
+    use crate::ui::snippet_picker::SnippetPicker;
+    let tree = TempTree::new(&[]);
+    let file = tree.path().join("snippets.toml");
+    snippet_view::use_library_path(file.clone());
+    let window = gtk4::Window::new();
+    window.set_default_size(700, 400);
+    let editor = EditorView::new(&Settings::default());
+    window.set_child(Some(&editor));
+    window.present();
+    let buffer = editor.text_buffer().unwrap();
+    let selected = || {
+        buffer.selection_bounds().map(|(a, b)| buffer.text(&a, &b, false).to_string()).unwrap_or_default()
+    };
+    let type_at_end = |text: &str| {
+        buffer.insert(&mut buffer.end_iter(), text);
+        buffer.place_cursor(&buffer.end_iter());
+    };
+
+    // A trigger, then Tab: the snippet, indented like its line, with its first
+    // place to type selected.
+    editor.set_text("int main() {\n");
+    editor.set_language("c");
+    type_at_end("    for");
+    assert!(snippet_view::tab(&editor));
+    assert_eq!(editor.text(), "int main() {\n    for (int i = 0; i < n; i++) {\n        \n    }");
+    assert_eq!(selected(), "int i = 0");
+    assert!(snippet_view::in_snippet(&editor));
+    // While one is being filled in, Tab goes to its next place instead.
+    buffer.delete_selection(true, true);
+    buffer.insert_at_cursor("if");
+    assert!(!snippet_view::tab(&editor));
+    // Finished once the cursor leaves it.
+    buffer.place_cursor(&buffer.start_iter());
+    assert!(!snippet_view::in_snippet(&editor));
+    // Not a trigger, or not this language's: Tab is left alone.
+    editor.set_text("");
+    type_at_end("forx");
+    assert!(!snippet_view::tab(&editor));
+    type_at_end(" def");
+    assert!(!snippet_view::tab(&editor), "a Python trigger in C");
+    // Every language's own.
+    editor.set_text("");
+    type_at_end("lorem");
+    assert!(snippet_view::tab(&editor));
+    assert!(editor.text().starts_with("Lorem ipsum"));
+
+    // A place repeated elsewhere follows what is typed; a dollar sign that
+    // is text stays.
+    editor.set_text("");
+    let mut at = buffer.end_iter();
+    snippet_view::push(&editor, "<${1:div} class=\"\\$5\">$0</$1>", "", &mut at);
+    assert_eq!(editor.text(), "<div class=\"$5\"></div>");
+    assert_eq!(selected(), "div");
+    buffer.delete_selection(true, true);
+    buffer.insert_at_cursor("span");
+    assert!(pump_until(|| editor.text() == "<span class=\"$5\"></span>", 2000), "{:?}", editor.text());
+    buffer.place_cursor(&buffer.start_iter());
+
+    // Completion offers the triggers that start with the word typed.
+    let triggers = |language, word| -> Vec<String> {
+        snippet_view::matching(Some(language), word).into_iter().map(|s| s.trigger).collect()
+    };
+    assert_eq!(triggers("rust", "te"), ["test", "tests"]);
+    assert!(triggers("python", "d").contains(&"def".to_string()));
+    assert!(triggers("c", "d").contains(&"date".to_string()));
+    assert!(!triggers("c", "d").contains(&"def".to_string()));
+
+    // The selection goes where the snippet says.
+    editor.set_text("see the page");
+    editor.set_language("html");
+    let (mut start, end) = (buffer.start_iter(), buffer.end_iter());
+    start.forward_chars(4);
+    buffer.select_range(&start, &end);
+    let picker = SnippetPicker::new(&window, &editor);
+    picker.set_query("a");
+    assert_eq!(picker.rows().first().map(String::as_str), Some("Link (a)"));
+    picker.set_query("zzz");
+    assert!(picker.rows().is_empty());
+    picker.set_query("link");
+    picker.choose(0);
+    assert_eq!(editor.text(), "see <a href=\"https://\">the page</a>");
+    assert_eq!(selected(), "https://");
+    assert!(!picker.window().is_visible(), "the list closes once one is chosen");
+
+    // A new snippet from text, taken literally (no places to type in "$x").
+    snippet_view::add(snippet_view::from_text("Greeting", "hi", Some("sh"), "echo \"${USER:-you} costs $5\"\n"))
+        .unwrap();
+    assert!(std::fs::read_to_string(&file).unwrap().contains("Greeting"));
+    let sh = EditorView::new(&Settings::default());
+    sh.set_text("");
+    sh.set_language("sh");
+    let sh_buffer = sh.text_buffer().unwrap();
+    sh_buffer.insert_at_cursor("hi");
+    assert!(snippet_view::tab(&sh));
+    assert_eq!(sh.text(), "echo \"${USER:-you} costs $5\"\n");
+
+    // The snippets file: edited and saved, put to use; broken, reported, and
+    // the snippets in use stay.
+    let snippets_file = EditorView::new(&Settings::default());
+    snippets_file.load_file(&file).unwrap();
+    snippets_file.set_text(
+        "[[snippet]]\nname = \"Signature\"\ntrigger = \"sig\"\nbody = \"-- \\n${1:Matt}\"\n",
+    );
+    snippets_file.save_file(&file).unwrap();
+    assert_eq!(snippets_file.banner_text(), None);
+    assert_eq!(snippet_view::library().snippets.len(), 1);
+    editor.set_text("");
+    type_at_end("sig");
+    assert!(snippet_view::tab(&editor));
+    assert_eq!(editor.text(), "-- \nMatt");
+    snippets_file.set_text("[[snippet]\nname = ");
+    snippets_file.save_file(&file).unwrap();
+    assert!(snippets_file.banner_text().unwrap_or_default().contains("not put to use"));
+    assert_eq!(snippet_view::library().snippets.len(), 1);
+
+    // Turned off: Tab is just Tab.
+    let mut settings = Settings::default();
+    settings.snippets = false;
+    editor.update_settings(&settings);
+    editor.set_text("");
+    type_at_end("sig");
+    assert!(!snippet_view::tab(&editor));
+    // So is it in Vim's Normal mode.
+    editor.update_settings(&Settings::default());
+    editor.set_vim_mode(true);
+    assert!(!snippet_view::tab(&editor));
+    editor.set_vim_mode(false);
+    assert!(snippet_view::tab(&editor));
+    window.destroy();
+}
+
+/// Spell checking: prose everywhere, code only in comments and strings,
+/// never code spans; spellings to choose from, and words to add or ignore.
+fn check_spelling() {
+    use crate::editor::spell_view;
+    if spell_view::installed().iter().all(|d| !d.language.starts_with("en")) {
+        eprintln!("skipping the spelling checks: no English Hunspell dictionary installed");
+        return;
+    }
+    let tree = TempTree::new(&[]);
+    spell_view::use_personal_path(tree.path().join("dictionary.txt"));
+    let mut settings = Settings::default();
+    settings.spell_language = "en_US".into();
+    let window = gtk4::Window::new();
+    window.set_default_size(700, 400);
+    let column = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+    window.set_child(Some(&column));
+    let open = |text: &str, language: Option<&str>| {
+        let editor = EditorView::new(&settings);
+        editor.set_vexpand(true);
+        column.append(&editor);
+        editor.set_text(text);
+        if let Some(language) = language {
+            editor.set_language(language);
+        }
+        let buffer = editor.text_buffer().unwrap();
+        buffer.place_cursor(&buffer.end_iter());
+        editor
+    };
+    let words = |editor: &EditorView| editor.spell_view().unwrap().misspelled();
+    let prose = open("This sentense has a mistake.\nAnother lne here, see https://exmaple.org.\n", None);
+    let code = open("// a commnet here\nint badnamee = 0; /* anothr */ char *s = \"strng\";\n", Some("c"));
+    let markdown = open("Some wrods with `codde` inline.\n\n```\nblokc of code\n```\n", Some("markdown"));
+    window.present();
+    assert!(pump_until(|| words(&prose) == ["sentense", "lne"], 5000), "prose: {:?}", words(&prose));
+    assert!(pump_until(|| words(&code) == ["commnet", "anothr", "strng"], 5000), "code: {:?}", words(&code));
+    assert!(pump_until(|| words(&markdown) == ["wrods"], 5000), "markdown: {:?}", words(&markdown));
+
+    // Right-click a misspelling: spellings to choose from.
+    let spelling = prose.spell_view().unwrap();
+    assert_eq!(spelling.right_click(7).as_deref(), Some("sentense"));
+    assert!(spelling.suggestions("sentense").contains(&"sentence".to_string()));
+    spelling.choose("replace", Some("sentence"));
+    assert!(prose.text().starts_with("This sentence has"));
+    assert!(pump_until(|| words(&prose) == ["lne"], 3000));
+    assert_eq!(spelling.right_click(2), None, "not on a misspelling");
+
+    // Ignore a word, everywhere, until indiEdit quits.
+    let lne = prose.text().find("lne").unwrap() as i32 + 1;
+    assert_eq!(spelling.right_click(lne).as_deref(), Some("lne"));
+    spelling.choose("ignore", None);
+    assert!(words(&prose).is_empty());
+    assert!(!std::fs::read_to_string(tree.path().join("dictionary.txt")).unwrap_or_default().contains("lne"));
+    // Add one to the dictionary file.
+    let code_spelling = code.spell_view().unwrap();
+    assert_eq!(code_spelling.right_click(6).as_deref(), Some("commnet"));
+    code_spelling.choose("add", None);
+    assert!(std::fs::read_to_string(tree.path().join("dictionary.txt")).unwrap().contains("commnet"));
+    assert_eq!(words(&code), ["anothr", "strng"]);
+
+    // The word being typed is left alone until the cursor moves on.
+    let buffer = prose.text_buffer().unwrap();
+    buffer.insert(&mut buffer.end_iter(), "typng");
+    pump(700);
+    assert!(!words(&prose).contains(&"typng".to_string()));
+    buffer.place_cursor(&buffer.start_iter());
+    assert!(pump_until(|| words(&prose).contains(&"typng".to_string()), 3000));
+
+    // Turned off, nothing is underlined.
+    prose.set_spell_check(false);
+    assert!(words(&prose).is_empty());
+    assert!(!prose.spell_check());
+    window.destroy();
+}
+
+/// Git: change bars that follow typing, going between changes, putting one
+/// back, blame, and the sidebar's file status.
+fn check_git() {
+    use crate::editor::git;
+    if std::process::Command::new("git").arg("--version").output().is_err() {
+        eprintln!("skipping the Git checks: git is not installed");
+        return;
+    }
+    let tree = TempTree::new(&[]);
+    let root = tree.path().to_path_buf();
+    let run = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .current_dir(&root)
+            .args(["-c", "user.name=Tester", "-c", "user.email=t@example.com"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {:?}: {}", args, String::from_utf8_lossy(&out.stderr));
+    };
+    run(&["init", "-q", "-b", "main"]);
+    tree.write("a.txt", "1\n2\n3\n4\n5\n6\n7\n8\n");
+    tree.write("b.txt", "b\n");
+    run(&["add", "."]);
+    run(&["commit", "-q", "-m", "First"]);
+    tree.write("b.txt", "b changed\n");
+    tree.write("c.txt", "new\n");
+
+    let window = gtk4::Window::new();
+    let editor = EditorView::new(&Settings::default());
+    window.set_child(Some(&editor));
+    window.present();
+    editor.load_file(&root.join("a.txt")).unwrap();
+    let git_view = editor.git_view().unwrap();
+    assert!(pump_until(|| git_view.bars_visible(), 5000), "the change bars did not appear");
+    assert_eq!(git_view.bar_marks(), "         ", "nothing changed yet");
+    assert_eq!(editor.git_committed_text().as_deref(), Some("1\n2\n3\n4\n5\n6\n7\n8\n"));
+
+    // A changed line, a removed one, and an added one, as typed.
+    let buffer = editor.text_buffer().unwrap();
+    let replace_line = |line: i32, text: &str| {
+        let mut start = buffer.iter_at_line(line).unwrap();
+        let mut end = buffer.iter_at_line(line + 1).unwrap();
+        buffer.delete(&mut start, &mut end);
+        buffer.insert(&mut buffer.iter_at_line(line).unwrap(), text);
+    };
+    replace_line(1, "two\n");
+    replace_line(4, "");
+    buffer.insert(&mut buffer.end_iter(), "9\n");
+    assert!(pump_until(|| git_view.bar_marks() == " ~  -  + ", 3000), "bars: {:?}", git_view.bar_marks());
+    assert_eq!(editor.git_changes().len(), 3);
+
+    // Next and previous change go round.
+    let line = || editor.cursor_position().0 - 1;
+    buffer.place_cursor(&buffer.start_iter());
+    let mut visited = Vec::new();
+    for _ in 0..4 {
+        assert!(editor.git_step(true));
+        visited.push(line());
+    }
+    assert_eq!(visited, [1, 4, 7, 1]);
+    assert!(editor.git_step(false));
+    assert_eq!(line(), 7, "back from the first goes round to the last");
+
+    // Putting the removed line back, in one undoable step.
+    buffer.place_cursor(&buffer.iter_at_line(4).unwrap());
+    assert!(editor.git_revert_at_cursor());
+    assert_eq!(editor.text(), "1\ntwo\n3\n4\n5\n6\n7\n8\n9\n");
+    assert_eq!(git_view.bar_marks(), " ~      + ");
+    buffer.undo();
+    assert_eq!(editor.text(), "1\ntwo\n3\n4\n6\n7\n8\n9\n");
+    buffer.place_cursor(&buffer.iter_at_line(0).unwrap());
+    assert!(!editor.git_revert_at_cursor(), "not on a change");
+
+    // Blame, of the text as it is now.
+    editor.set_git_blame(true);
+    assert!(pump_until(|| git_view.blame_lines().len() == 8, 5000), "no blame");
+    let blame = git_view.blame_lines();
+    assert_eq!((blame[0].author.as_str(), blame[0].summary.as_str()), ("Tester", "First"));
+    assert!(blame[0].committed() && !blame[1].committed() && !blame[7].committed());
+    editor.set_git_blame(false);
+    assert!(git_view.blame_lines().is_empty());
+
+    // Turned off in Preferences, the bars go.
+    let mut settings = Settings::default();
+    settings.git_changes = false;
+    editor.update_settings(&settings);
+    assert!(pump_until(|| !git_view.bars_visible(), 3000));
+    settings.git_changes = true;
+    editor.update_settings(&settings);
+    assert!(pump_until(|| git_view.bars_visible(), 3000));
+
+    // A file outside any checkout has no bars.
+    let outside = TempTree::new(&[]);
+    outside.write("x.txt", "x\n");
+    if git::repo_root(outside.path()).is_none() {
+        let other = EditorView::new(&Settings::default());
+        other.load_file(&outside.path().join("x.txt")).unwrap();
+        pump(300);
+        assert!(other.git_committed_text().is_none());
+        assert!(!other.git_view().unwrap().bars_visible());
+    }
+
+    // The sidebar marks changed and new files.
+    let sidebar = Sidebar::new();
+    window.set_child(Some(&sidebar));
+    sidebar.set_root_path(&root);
+    pump(300);
+    sidebar.set_git_status(git::status(&root));
+    assert_eq!(sidebar.shown_status(&root.join("b.txt")), Some(("M".into(), true)));
+    assert_eq!(sidebar.shown_status(&root.join("c.txt")), Some(("U".into(), true)));
+    assert_eq!(sidebar.shown_status(&root.join("a.txt")), Some(("".into(), false)), "unchanged on disk");
+    sidebar.set_git_status(None);
+    assert_eq!(sidebar.shown_status(&root.join("b.txt")), Some(("".into(), false)));
+    window.destroy();
+}
+
+/// An editor is freed once nothing holds it, as when its tab closes, so a
+/// closed document's text does not stay in memory.
+fn check_closed_editors_are_freed() {
+    let tree = TempTree::new(&[]);
+    tree.write("a.txt", "alpha\n");
+    let editor = EditorView::new(&Settings::default());
+    editor.load_file(&tree.path().join("a.txt")).unwrap();
+    let weak = editor.downgrade();
+    drop(editor);
+    pump(50);
+    assert!(weak.upgrade().is_none(), "an editor no one holds is not freed");
+
+    let tabs = TabView::new(&Settings::default());
+    let window = gtk4::Window::new();
+    window.set_child(Some(&tabs));
+    window.present();
+    tabs.open_file(&tree.path().join("a.txt"));
+    let weak = tabs.current_editor().unwrap().downgrade();
+    pump(100);
+    tabs.close_editor(&weak.upgrade().unwrap(), true);
+    pump(100);
+    assert!(weak.upgrade().is_none(), "a closed tab's editor is not freed");
+    window.destroy();
 }
 
 /// Replace All changes closed files on disk (keeping their line endings),
@@ -1108,3 +1473,6 @@ fn check_find_in_files_dialog() {
     pump(100);
     assert!(!ui.is_searching(), "closing the window should abandon the search");
 }
+
+
+

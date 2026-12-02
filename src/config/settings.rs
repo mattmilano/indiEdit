@@ -46,6 +46,15 @@ pub struct Settings {
     pub use_editorconfig: bool,
     /// Use language servers for completion, problems, and navigation.
     pub language_servers: bool,
+    /// Mark lines changed since the last Git commit in the gutter.
+    pub git_changes: bool,
+    /// Expand snippet triggers with Tab, and offer snippets in completion.
+    pub snippets: bool,
+    /// Underline misspelled words as you type.
+    pub spell_check: bool,
+    /// The dictionary to check with, such as "en_GB"; empty for the one of
+    /// the user's language.
+    pub spell_language: String,
 }
 
 impl Default for Settings {
@@ -82,12 +91,30 @@ impl Default for Settings {
             detect_indentation: true,
             use_editorconfig: true,
             language_servers: true,
+            git_changes: true,
+            snippets: true,
+            spell_check: true,
+            spell_language: String::new(),
         }
     }
 }
 
+/// A configuration folder for tests, so they never touch the real one.
+#[cfg(test)]
+static TEST_CONFIG_DIR: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+/// Keep the configuration in `dir` from now on (for tests).
+#[cfg(test)]
+pub fn use_config_dir(dir: PathBuf) {
+    TEST_CONFIG_DIR.lock().unwrap_or_else(|e| e.into_inner()).replace(dir);
+}
+
 impl Settings {
     pub fn config_dir() -> PathBuf {
+        #[cfg(test)]
+        if let Some(dir) = TEST_CONFIG_DIR.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            return dir;
+        }
         let base = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
         base.join("indiedit")
     }

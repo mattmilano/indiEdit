@@ -197,6 +197,11 @@ impl TabView {
 
     /// Every open document with changes that have not been saved, in the order
     /// the documents were opened.
+    /// Every document open, saved or not, with a file or not.
+    pub fn editors(&self) -> Vec<EditorView> {
+        self.imp().editors.borrow().clone()
+    }
+
     pub fn unsaved_editors(&self) -> Vec<EditorView> {
         self.imp()
             .editors
@@ -228,7 +233,25 @@ impl TabView {
                 .unwrap_or_else(|| path.display().to_string());
             self.set_tab_title(&page, &title, &path.display().to_string());
         }
+        // A copy of a remote document goes back to its server.
+        crate::editor::remote::saved(editor, path);
+        if let Some(callback) = self.imp().saved.borrow().as_ref() {
+            callback(editor, path);
+        }
         Ok(())
+    }
+
+    /// Be told when a document has been saved.
+    pub fn connect_saved<F: Fn(&EditorView, &Path) + 'static>(&self, callback: F) {
+        self.imp().saved.replace(Some(Box::new(callback)));
+    }
+
+    /// Show `tooltip` on `editor`'s tab (where a remote document is from).
+    pub fn set_tooltip(&self, editor: &EditorView, tooltip: &str) {
+        let page = editor.clone().upcast::<gtk4::Widget>();
+        if let Some(label) = self.tab_label(&page) {
+            label.set_tooltip_text(Some(tooltip));
+        }
     }
 
     /// Be told which document a tab switch brings forward. Called during the
@@ -772,7 +795,7 @@ impl TabView {
     }
 
     fn update_active_editor(&self, editor: &EditorView) {
-        self.imp().active_editor.replace(Some(editor.clone()));
+        self.imp().active_editor.set(Some(editor));
     }
 
     pub fn show_goto_line_dialog(&self, parent: &impl IsA<gtk4::Window>) {
@@ -872,10 +895,12 @@ mod imp {
         pub secondary_notebook: RefCell<Option<gtk4::Notebook>>,
         pub file_paths: RefCell<HashMap<gtk4::Widget, PathBuf>>,
         pub editors: RefCell<Vec<EditorView>>,
-        pub active_editor: RefCell<Option<EditorView>>,
+        /// Weak, so a closed tab's editor is freed.
+        pub active_editor: glib::WeakRef<EditorView>,
         pub untitled_counter: RefCell<u32>,
         pub default_folder: RefCell<Option<Box<dyn Fn() -> Option<PathBuf>>>>,
         pub current_changed: RefCell<Option<Box<dyn Fn(&EditorView)>>>,
+        pub saved: RefCell<Option<Box<dyn Fn(&EditorView, &Path)>>>,
     }
 
     impl Default for TabView {
@@ -887,10 +912,11 @@ mod imp {
                 secondary_notebook: RefCell::new(None),
                 file_paths: RefCell::new(HashMap::new()),
                 editors: RefCell::new(Vec::new()),
-                active_editor: RefCell::new(None),
+                active_editor: glib::WeakRef::new(),
                 untitled_counter: RefCell::new(0),
                 default_folder: RefCell::new(None),
                 current_changed: RefCell::new(None),
+                saved: RefCell::new(None),
             }
         }
     }

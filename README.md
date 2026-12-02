@@ -46,6 +46,19 @@ break added on saving; see below.)
 - **Unsaved Work**: closing a tab or window, or quitting, offers to save every
   document with unsaved changes first. Saves replace the file in a single step,
   so a failure part way through leaves the previous version intact.
+- **Remote Files**: File ▸ Open Location (Ctrl+L) opens a file on a server:
+  `sftp://user@example.org/srv/www/index.html` (or simply
+  `user@example.org:/srv/www/index.html`), and `ftp://`, `smb://`, `dav://`
+  and the other locations GNOME's GVfs reaches, asking for a password when
+  the server needs one. A folder opens in a file chooser to pick documents
+  from (and in the sidebar too, where GVfs offers it as a folder). The
+  document is edited in a copy on this computer, and saving sends it back;
+  if it changed on the server meanwhile, nothing is overwritten unasked:
+  replace the server's version, or take it instead of yours. If sending
+  fails, the document stays marked as unsaved with a way to try again.
+  Remote files also come from the Open dialog's other locations, the
+  command line (`indiedit sftp://host/path`), Open Recent and the last
+  session. Language servers and Git stay out of remote documents.
 
 ### Editing
 
@@ -63,6 +76,47 @@ break added on saving; see below.)
   when it is saved, as one undoable step; line endings and encoding apply to
   new files, while existing files keep their own. These settings take
   precedence over detected indentation.
+- **Snippets** (BBEdit's clippings): type a snippet's trigger and press Tab
+  to insert it (`for`, `if`, `main`, `fn`, `def`, `html5`, `lorem`, `date`
+  and some 40 others are built in), or pick one from Edit ▸ Snippets ▸
+  Insert Snippet (Ctrl+Shift+J), or from the completion list as you type a
+  trigger. Tab and Shift+Tab move between the places to type in a snippet;
+  a place used twice repeats what you type. Snippets keep the document's
+  indentation, and one inserted over a selection can wrap it (`$SELECTION`).
+  Edit ▸ Snippets ▸ New Snippet from Selection makes the selected text a
+  snippet, for one language or all; Edit Snippets opens `snippets.toml` in
+  the configuration folder, the built-in snippets included, and saving it
+  puts changes to use at once. Snippets use the TextMate and language server
+  syntax (`$1`, `${1:text}`, `${1|one,two|}`, `$0`) with variables for the
+  selection, file name, date, your name, and the language's comment start;
+  the file explains them. Preferences ▸ Editor turns Tab expansion and
+  completion of snippets off.
+- **Multiple Cursors**: Shift+Alt+Down and Shift+Alt+Up add a cursor on the
+  line below or above; Ctrl+Shift+click adds one anywhere (or takes it
+  away); Alt+J adds a cursor selecting the next place the selected word
+  appears (the first press selects the word at the cursor), and
+  Shift+Alt+J selects every place at once; Shift+Alt+I puts a cursor at the
+  end of each selected line. Typing, Backspace and Delete, Return (indenting
+  like each line), Tab, the arrows, Home and End (with Shift to select, Ctrl
+  to go by word) then work at every cursor together, as one change that
+  Undo takes back. Copy gives a line per cursor, and pasting as many lines
+  as there are cursors gives one to each. Escape, or a click, goes back to
+  one cursor. The status bar shows how many there are.
+- **Column Selection**: drag with the middle mouse button to select a
+  rectangle: a cursor on each line, selecting across (a plain middle click
+  still pastes). Typing then replaces the column.
+- **Macros**: Edit ▸ Macros ▸ Record Macro (Ctrl+Alt+R) records what you
+  type and do in a document, until you press it again; the status bar shows
+  when it is recording. Play Macro (Ctrl+Alt+K) plays it back at the
+  cursor, and Play Macro Repeatedly plays it a number of times or down to
+  the end of the document, as one change that Undo takes back. A macro
+  records typing (closing brackets as typing does), editing and movement
+  keys (Return, Tab, Backspace, Delete, arrows, Home, End, Page Up and Down,
+  with Shift to select and Ctrl to go by word), and the editing commands of
+  the Edit, Text and Markup menus, pasting included. Save Macro names it and
+  keeps it, to play from Saved Macros; Edit Macros opens `macros.toml`, a
+  plain list of steps that can be written by hand. Completion stays out of
+  the way while recording, so a macro plays back as it was recorded.
 - **Bookmarks**: Ctrl+F2 bookmarks the current line (or click the gutter), F2
   and Shift+F2 move to the next and previous bookmark. Bookmarks follow their
   lines as you edit.
@@ -121,6 +175,12 @@ up to date as you type. One server serves every open file of a project.
 - **Problems** the server finds are underlined as you type (red for errors,
   orange for warnings) and marked in the gutter; the status bar counts them
   and shows what the server is doing (such as indexing).
+- **Problems panel** (Ctrl+Shift+M, or click the count in the status bar)
+  lists every problem the servers report, in every file, open or not (such
+  as those `cargo check` finds when you save). F8 and Shift+F8 go to the
+  next and previous one, opening its file; while the Build tab is in front,
+  or the servers report nothing, they go through the build's errors
+  instead.
 - **Completion** offers the server's suggestions as you type or after `.`
   and similar characters, ahead of word completion, with icons, types, and
   documentation. Functions are inserted as snippets: Tab moves between their
@@ -196,6 +256,28 @@ Languages are named as indiEdit names them (`rust`, `c`, `cpp`, `python3`,
 `go`, `js`, `typescript`, and so on). Code ▸ Restart Language Server applies
 the change. Language servers can be turned off altogether in Preferences.
 
+### Projects
+
+- **Projects**: Project ▸ New Project makes a project of a folder: its name,
+  files and folders to leave out (`target`, `node_modules`, `*.min.js`,
+  `docs/api`), and its build and run commands, kept in a
+  `.indiedit-project` file in the folder that can be committed and shared.
+  Opening the project (Project ▸ Open Project, Open Recent Project, or simply
+  opening the file) shows its folder in the sidebar, puts the title in the
+  window, and brings back the documents that were open in it, cursors and
+  all; the documents open before are put away (after asking about unsaved
+  changes) and come back on Close Project. A project open at quitting opens
+  again next time.
+- Within a project, Find in Files and Go to File leave out what it leaves
+  out, and Build and Run use its commands, for its documents (Build ▸
+  Configure Build Commands sets them for the project). Project ▸ Project
+  Settings changes any of it.
+- **Go to File** (Ctrl+E): open a file in the project, or the sidebar's
+  folder, by typing a few letters of its name or path (`mwin` for
+  `main_window.rs`, `ui/tabs` for `src/ui/tabs.rs`). Recent files come first
+  before anything is typed. In a Git checkout it lists what Git knows of,
+  leaving out what Git ignores.
+
 ### Search and Compare
 
 - **Live Highlighting**: every match highlights as you type, with a match count
@@ -237,6 +319,119 @@ the change. Language servers can be turned off altogether in Preferences.
   is the current file, `%d` its folder, `%e` the file without its extension,
   `%n` its name, and `%p` the project folder.
 
+### Debugging
+
+- **Debug** ▸ Start Debugging (F6) builds the project, and if the build
+  succeeds runs the program under its debugger: GDB for programs built from
+  C, C++, Rust and the like (GDB 14 or later, which speaks the Debug Adapter
+  Protocol itself; lldb-dap is used if GDB is too old), debugpy for Python,
+  and Delve for Go.
+- **Breakpoints**: Shift+click in the gutter, or Ctrl+F9 on the line (a
+  plain click there is still a bookmark). They follow their lines as you
+  edit, can be added and removed while the program runs, and are kept for
+  files that are closed.
+- When the program stops, at a breakpoint or a step, its line is marked and
+  shown, and the Debug tab of the bottom panel shows where it is: the call
+  stack (choose a call to go to it and see its variables), the variables,
+  opened out as deep as you like, and the program's output, with a line to
+  evaluate expressions (or give the debugger commands, such as GDB's
+  `print`). Continue (F6), Step Over (F10), Step Into (F11), Step Out
+  (Shift+F11), Pause, and Stop (Shift+F6) are in the menu and the tab.
+- **Debug Settings** say what to run: the program (guessed from the project:
+  Cargo's debug build, the program the Run command starts, the Python file,
+  the Go package), its arguments, the folder it runs in, whether to build
+  first, and whether to stop at the start. They are kept for each project.
+
+### Spelling
+
+Misspelled words are underlined as you type: everywhere in prose (plain
+text, Markdown, LaTeX...), but in code only in comments and strings, and
+never in code spans, web addresses, file names, or names like
+`snake_case`, `camelCase`, and `ALLCAPS`. The word you are typing is left
+alone until you move on. Right-click one for spellings to choose from, to
+add it to your dictionary (kept in `~/.config/indiedit/dictionary.txt`), or
+to ignore it until indiEdit quits.
+
+Document ▸ Check Spelling (Shift+F7) turns it off for a document, and
+Preferences for all of them. Document ▸ Spelling Language chooses the
+dictionary; by default it is your own language's. indiEdit uses the Hunspell
+dictionaries LibreOffice and Firefox use: if none is installed, install one
+for your language, such as `hunspell-en-us` or `hunspell-en-gb`.
+
+### Git
+
+In a Git checkout (indiEdit runs the `git` program):
+
+- **Change bars** in the gutter mark lines added (green) or changed (blue)
+  since the last commit, and a red notch where lines were removed. They
+  follow your typing. Git ▸ Next Change and Previous Change go through them;
+  Revert Change puts the change at the cursor back as it was committed, as
+  one step that Undo reverses. They can be turned off in Preferences.
+- **Compare with Last Commit** opens the document's changes as a diff.
+- **Show Blame** adds a column saying who last changed each line, in which
+  commit, and when (lines you have changed say "Not committed yet"). Hover
+  over it for the commit's message; click it to see the whole commit.
+- **The sidebar** colours changed files, and marks them M (modified),
+  A (added), U (untracked), or ! (conflicted); ignored files are dimmed, and
+  folders holding changes are coloured too.
+- **The status bar** shows the current branch.
+
+All of this updates when you save, and when you come back to indiEdit from
+another program (after committing or switching branch in a terminal, say).
+
+### Scripts, Plugins and the Command Palette
+
+- **Command Palette** (Ctrl+Shift+P): every command in the menus, the
+  scripts and plugins included, found by typing a few letters of its name
+  (`tog com` for Toggle Comment), with its shortcut shown.
+- **Apply Filter** (Tools menu): run any shell command on the selection (or
+  the whole document), and put what it prints in its place: `sort -u`,
+  `column -t`, `jq .`, `fmt -w 72`. Recent commands are offered again, and
+  Undo takes the change back.
+- **Scripts**: any executable file in the `scripts` folder of the
+  configuration folder (`~/.config/indiedit/scripts`; Tools ▸ Open Scripts
+  Folder makes it, with an example) is a command in Tools ▸ Scripts and the
+  palette, written in any language. It is given the selection (or the
+  document) on its input, and what it prints goes where it says. Comments
+  near its top say so:
+
+  ```sh
+  #!/bin/sh
+  # indiedit-name: Sort Lines
+  # indiedit-input: selection     (selection, document, or none)
+  # indiedit-output: replace      (replace, document, insert, new, notice,
+  #                                panel, clipboard, or nothing)
+  # indiedit-shortcut: <Control><Alt>o
+  # indiedit-languages: python, sh
+  # indiedit-on: save             (run after the document is saved)
+  sort
+  ```
+
+  Scripts run in the document's folder, with `INDIEDIT_FILE`,
+  `INDIEDIT_FILE_NAME`, `INDIEDIT_FILE_DIR`, `INDIEDIT_LANGUAGE`,
+  `INDIEDIT_LINE`, `INDIEDIT_COLUMN`, `INDIEDIT_WORD`, `INDIEDIT_SELECTION`
+  and `INDIEDIT_PROJECT` in their environment, in the background, so the
+  editor stays responsive. A script that fails changes nothing; what it
+  said is shown in the Output tab. Scripts run on saving (linters, uploads,
+  notifications) report in the status bar or the Output tab rather than
+  change the document.
+- **Plugins**: a folder in `~/.config/indiedit/plugins` with a
+  `plugin.toml` naming its commands, so a set of them can be shared, or
+  cloned with Git, as one:
+
+  ```toml
+  name = "JSON"
+  [[command]]
+  name = "Format JSON"
+  run = "python3 -m json.tool --indent 2"
+  output = "replace"
+  languages = ["json"]
+  shortcut = "<Control><Alt>j"
+  ```
+
+  Programs named by a path are run from the plugin's folder. Scripts and
+  plugins are read again as soon as their folders change.
+
 ### Web Authoring
 
 - **Live Preview**: a side pane that renders Markdown and HTML as you type
@@ -273,6 +468,12 @@ sudo dnf install gtk4-devel gtksourceview5-devel vte291-gtk4-devel meson cargo \
 sudo apt install libgtk-4-dev libgtksourceview-5-dev libvte-2.91-gtk4-dev meson cargo \
   gettext desktop-file-utils
 ```
+
+For spell checking, a Hunspell dictionary for your language (most desktops
+have one already): `sudo apt install hunspell-en-us`.
+
+For remote files, GVfs with its backends (part of GNOME, Cinnamon and most
+desktops already): `sudo apt install gvfs-backends`.
 
 ### Arch Linux
 
@@ -317,6 +518,13 @@ Or after installation:
 indiedit
 ```
 
+Files named on the command line open in tabs; a folder opens in the sidebar,
+and a `.indiedit-project` file opens that project:
+
+```bash
+indiedit notes.txt ~/code/app ~/code/site/site.indiedit-project
+```
+
 ## Testing
 
 ```bash
@@ -325,7 +533,9 @@ cargo test --bin indiedit
 
 The text transformations, symbol scanner, folding, diff engine, markup
 renderer, file encoding and line-ending handling, on-disk change detection,
-indentation detection, EditorConfig handling, Vim command parsing, build
+indentation detection, EditorConfig handling, Vim command parsing, Git
+(line changes, blame and status parsing), spelling (which words are
+checked, dictionaries), build
 commands and error parsing, Replace in Files, and the language server
 protocol (messages, positions, and results) are implemented as UI-free
 modules under `src/editor/` and `src/lsp/` so they can be tested without a display. The suite also checks that every shortcut advertised in the
@@ -370,10 +580,12 @@ flatpak-builder --user --install build-dir flatpak/com.indomitusgroup.indiedit.j
 |----------|--------|
 | Ctrl+N | New file |
 | Ctrl+O | Open file |
+| Ctrl+L | Open location (a remote file) |
 | Ctrl+S | Save |
 | Ctrl+Shift+S | Save as |
 | Ctrl+W | Close tab |
 | Ctrl+Q | Quit |
+| Ctrl+Shift+P | Command palette |
 
 ### Editing
 | Shortcut | Action |
@@ -389,6 +601,16 @@ flatpak-builder --user --install build-dir flatpak/com.indomitusgroup.indiedit.j
 | Alt+Up | Move line up |
 | Alt+Down | Move line down |
 | Ctrl+/ | Toggle comment |
+| Shift+F7 | Check spelling (on or off) |
+| Ctrl+Shift+J | Insert snippet |
+| Shift+Alt+Down / Up | Add a cursor below / above |
+| Alt+J | Add a cursor at the next occurrence |
+| Shift+Alt+J | Select all occurrences |
+| Shift+Alt+I | Split the selection into lines (a cursor on each) |
+| Escape | Back to one cursor |
+| Ctrl+Alt+R | Record macro (again to stop) |
+| Ctrl+Alt+K | Play macro |
+| Tab / Shift+Tab | After a snippet's trigger: insert it; in a snippet: next / previous place |
 | Tab / Shift+Tab | Indent / unindent selected lines |
 | Ctrl+] | Indent lines |
 | Ctrl+[ | Unindent lines |
@@ -401,6 +623,7 @@ flatpak-builder --user --install build-dir flatpak/com.indomitusgroup.indiedit.j
 | Ctrl+Shift+F | Find in files |
 | Ctrl+Shift+H | Replace in files |
 | Ctrl+G | Go to line |
+| Ctrl+E | Go to file |
 | Ctrl+Shift+O | Go to symbol in this file |
 | Ctrl+Shift+D | Find differences |
 
@@ -412,8 +635,19 @@ In the find field, Up and Down recall previous searches.
 | Ctrl+Shift+B | Build |
 | F5 | Run |
 | Shift+F5 | Stop |
-| F8 | Next error |
-| Shift+F8 | Previous error |
+| F8 | Next problem (the build's, or the language servers') |
+| Shift+F8 | Previous problem |
+
+### Debug
+| Shortcut | Action |
+|----------|--------|
+| F6 | Start debugging, or continue |
+| Shift+F6 | Stop debugging |
+| F10 | Step over |
+| F11 | Step into |
+| Shift+F11 | Step out |
+| Ctrl+F9 | Toggle breakpoint |
+| Shift+click in the gutter | Toggle breakpoint |
 
 ### Code
 | Shortcut | Action |
@@ -421,6 +655,7 @@ In the find field, Up and Down recall previous searches.
 | Ctrl+Space | Show completions |
 | Ctrl+Shift+Space | Show signature hints |
 | Ctrl+. | Quick fix |
+| Ctrl+Shift+M | Problems |
 | Ctrl+T | Go to symbol in project |
 | F12 or Ctrl+click | Go to definition |
 | Shift+F12 | Find references |

@@ -18,6 +18,9 @@ pub struct Session {
     pub files: Vec<SessionFile>,
     pub current_directory: Option<PathBuf>,
     pub split_state: Option<SplitState>,
+    /// The project file of the project open at the end, if one was.
+    #[serde(default)]
+    pub project: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -45,32 +48,31 @@ impl Session {
     }
 
     pub fn load() -> Self {
-        let path = Self::session_file();
-        if path.exists() {
-            match fs::read_to_string(&path) {
-                Ok(content) => {
-                    match serde_json::from_str(&content) {
-                        Ok(session) => return session,
-                        Err(e) => {
-                            log::warn!("Failed to parse session file: {}", e);
-                        }
-                    }
-                }
-                Err(e) => {
-                    log::warn!("Failed to read session file: {}", e);
-                }
-            }
+        Self::load_from(&Self::session_file())
+    }
+
+    pub fn load_from(path: &std::path::Path) -> Self {
+        match fs::read_to_string(path) {
+            Ok(content) => match serde_json::from_str(&content) {
+                Ok(session) => return session,
+                Err(e) => log::warn!("Failed to parse session file {:?}: {}", path, e),
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => log::warn!("Failed to read session file {:?}: {}", path, e),
         }
         Self::default()
     }
 
     pub fn save(&self) -> Result<(), Box<dyn std::error::Error>> {
-        let path = Self::session_file();
+        self.save_to(&Self::session_file())
+    }
+
+    pub fn save_to(&self, path: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
         let content = serde_json::to_string_pretty(self)?;
-        fs::write(&path, content)?;
+        fs::write(path, content)?;
         Ok(())
     }
 
@@ -91,7 +93,6 @@ impl Session {
         self.files.retain(|f| &f.path != path);
     }
 
-    #[allow(dead_code)] // part of the Session API, not currently called
     pub fn update_file(&mut self, path: &PathBuf, cursor_line: i32, cursor_column: i32, scroll_position: f64) {
         if let Some(file) = self.files.iter_mut().find(|f| &f.path == path) {
             file.cursor_line = cursor_line;

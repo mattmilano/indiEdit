@@ -106,6 +106,8 @@ struct State {
     current: Option<usize>,
     running: Option<Running>,
     started: Option<Instant>,
+    /// Whether the last build finished and succeeded.
+    succeeded: bool,
 }
 
 /// The output of the latest build, with its errors as links.
@@ -224,6 +226,11 @@ impl BuildOutput {
     /// Be told when a build ends.
     pub fn connect_finished<F: Fn() + 'static>(&self, f: F) {
         self.on_finished.replace(Some(Box::new(f)));
+    }
+
+    /// Whether the last build finished and succeeded.
+    pub fn succeeded(&self) -> bool {
+        self.state.borrow().succeeded
     }
 
     pub fn is_running(&self) -> bool {
@@ -358,6 +365,7 @@ impl BuildOutput {
         let (stopped, seconds) = {
             let mut state = self.state.borrow_mut();
             let stopped = state.running.take().map(|r| r.stopping).unwrap_or(false);
+            state.succeeded = !stopped && code == Some(0);
             (stopped, state.started.map(|s| s.elapsed().as_secs_f64()).unwrap_or(0.0))
         };
         self.stop_button.set_sensitive(false);
