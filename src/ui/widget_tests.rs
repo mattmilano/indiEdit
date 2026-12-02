@@ -133,6 +133,69 @@ fn widgets() {
     check_choosing_language();
     check_custom_shortcuts();
     check_bracket_preferences();
+    check_window_place();
+    check_preview_colors();
+}
+
+/// Where the window was is kept on closing and given back on opening (on
+/// X11, as these tests run).
+fn check_window_place() {
+    use crate::ui::window_place;
+    Settings { session_restore: false, ..Settings::default() }.save().unwrap();
+    let app = crate::app::IndiEditApp::new("com.indomitusgroup.indiedit.placetest");
+    app.set_flags(gtk4::gio::ApplicationFlags::NON_UNIQUE);
+    app.register(gtk4::gio::Cancellable::NONE).unwrap();
+    let window = super::main_window::MainWindow::new(&app, &Settings::load());
+    window.present();
+    pump(200);
+    window_place::move_to(window.upcast_ref(), 120, 80);
+    pump(200);
+    assert_eq!(window_place::position(window.upcast_ref()), Some((120, 80)));
+    window.close();
+    pump(100);
+    let saved = Settings::load();
+    assert_eq!((saved.window_x, saved.window_y), (Some(120), Some(80)));
+
+    // Opened again, it goes back there.
+    let again = super::main_window::MainWindow::new(&app, &saved);
+    again.present();
+    pump(300);
+    assert_eq!(window_place::position(again.upcast_ref()), Some((120, 80)));
+    again.close();
+    Settings { session_restore: false, ..Settings::default() }.save().unwrap();
+}
+
+/// The preview pane is coloured as the editor's colour scheme colours text,
+/// not as the desktop theme: light under a dark theme with a light scheme.
+fn check_preview_colors() {
+    use super::main_window::scheme_text_colors;
+    let (background, foreground) = scheme_text_colors("Adwaita");
+    let luminance = |c: &gtk4::gdk::RGBA| 0.2126 * c.red() + 0.7152 * c.green() + 0.0722 * c.blue();
+    let parse = |c: Option<String>| gtk4::gdk::RGBA::parse(c.expect("a colour").as_str()).unwrap();
+    assert!(luminance(&parse(background)) > 0.8, "Adwaita's text background is light");
+    assert!(luminance(&parse(foreground)) < 0.4, "and its text dark (#504E55)");
+    assert_eq!(scheme_text_colors("no-such-scheme"), (None, None));
+
+    let gtk_settings = gtk4::Settings::default().unwrap();
+    gtk_settings.set_gtk_application_prefer_dark_theme(true);
+    let app = crate::app::IndiEditApp::new("com.indomitusgroup.indiedit.previewtest");
+    app.set_flags(gtk4::gio::ApplicationFlags::NON_UNIQUE);
+    app.register(gtk4::gio::Cancellable::NONE).unwrap();
+    let mut settings = Settings { session_restore: false, color_scheme: "Adwaita".into(), ..Settings::default() };
+    let window = super::main_window::MainWindow::new(&app, &settings);
+    window.present();
+    window.current_editor().unwrap().set_text("# Notes\n\nSome *text*.\n");
+    gtk4::prelude::ActionGroupExt::activate_action(&window, "toggle-preview", None);
+    pump(200);
+    let label = window.preview_label();
+    assert!(luminance(&label.color()) < 0.4, "dark text, as the editor's: {:?}", label.color());
+    // A dark scheme, a dark preview.
+    settings.color_scheme = "cobalt".into();
+    window.apply_settings(&settings);
+    pump(100);
+    assert!(luminance(&label.color()) > 0.7, "light text, as the editor's: {:?}", label.color());
+    window.close();
+    gtk_settings.set_gtk_application_prefer_dark_theme(false);
 }
 
 /// Preferences ▸ Editor ▸ Brackets and Quotes: each option sets what it

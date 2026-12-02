@@ -22,7 +22,9 @@ A high-performance text editor for Linux, built with GTK4 and Rust.
   buttons above the menus), leaving the window your desktop's own title bar
 - **Terminal**: Built-in terminal emulator
 - **Global Search**: Search across all files with regular expression support
-- **Session Management**: Optionally restore previous session on startup
+- **Session Management**: Optionally restore previous session on startup.
+  The window opens at the size it last had, maximized if it was, and (on
+  X11 desktops such as Cinnamon, MATE and Xfce) where it was on the screen
 - **Keyboard-Driven**: Extensive keyboard shortcuts for efficient editing
 
 ### Working with Files
@@ -454,7 +456,8 @@ another program (after committing or switching branch in a terminal, say).
 
 ### Web Authoring
 
-- **Live Preview**: a side pane that renders Markdown and HTML as you type
+- **Live Preview**: a side pane that renders Markdown and HTML as you type,
+  in the colours of the editor's colour scheme
 - **Markup Menu**: wrap the selection in common HTML tags (bold, italic, code,
   anchor, paragraph, headings, lists, blockquote, preformatted), insert line
   breaks and horizontal rules, and close the current tag

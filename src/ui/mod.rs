@@ -17,6 +17,7 @@ pub(crate) mod project_dialog;
 pub(crate) mod debug_panel;
 pub(crate) mod language_picker;
 pub(crate) mod shortcuts_page;
+pub(crate) mod window_place;
 #[cfg(test)]
 pub(crate) mod test_support;
 #[cfg(test)]

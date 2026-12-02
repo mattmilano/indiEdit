@@ -13,6 +13,9 @@ pub struct Settings {
     pub window_width: i32,
     pub window_height: i32,
     pub window_maximized: bool,
+    /// Where the window was on the screen (on X11, where that can be known).
+    pub window_x: Option<i32>,
+    pub window_y: Option<i32>,
     pub sidebar_visible: bool,
     pub sidebar_width: i32,
     /// Show the sidebar on the window's right instead of its left.
@@ -78,6 +81,8 @@ impl Default for Settings {
             window_width: 1200,
             window_height: 800,
             window_maximized: false,
+            window_x: None,
+            window_y: None,
             sidebar_visible: true,
             sidebar_width: 250,
             sidebar_on_right: false,

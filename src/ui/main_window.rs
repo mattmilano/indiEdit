@@ -76,6 +76,18 @@ impl MainWindow {
         if settings.window_maximized {
             self.maximize();
         }
+        // The first window goes where the last was; others the desktop places.
+        // (Window managers place a window as it appears, whatever it asked
+        // for before, so it is moved as it does.)
+        let first = self.application().is_some_and(|app| app.windows().len() <= 1) && !settings.window_maximized;
+        if let (Some(x), Some(y), true) = (settings.window_x, settings.window_y, first) {
+            let placed = std::cell::Cell::new(false);
+            self.connect_map(move |window| {
+                if !placed.replace(true) {
+                    crate::ui::window_place::move_to(window.upcast_ref(), x, y);
+                }
+            });
+        }
 
         let main_box = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
         self.set_child(Some(&main_box));
@@ -121,6 +133,8 @@ impl MainWindow {
 
         let preview_scrolled = gtk4::ScrolledWindow::new();
         preview_scrolled.set_policy(gtk4::PolicyType::Automatic, gtk4::PolicyType::Automatic);
+        // Coloured as the editor's colour scheme colours text (see style_preview).
+        preview_scrolled.add_css_class("indiedit-preview");
         preview_scrolled.set_visible(false);
         let preview_label = gtk4::Label::new(None);
         preview_label.set_wrap(true);
@@ -151,6 +165,7 @@ impl MainWindow {
         self.imp().terminal.replace(Some(terminal));
         self.imp().search_bar.replace(Some(search_bar));
         self.imp().preview_scrolled.replace(Some(preview_scrolled));
+        self.style_preview(&settings.color_scheme);
         self.imp().preview_label.replace(Some(preview_label));
         self.imp().preview_paned.replace(Some(preview_paned));
         self.imp().status_bar.replace(Some(status_bar));
@@ -2279,6 +2294,13 @@ impl MainWindow {
         settings.window_width = width;
         settings.window_height = height;
         settings.window_maximized = self.is_maximized();
+        // Where it was before being maximized, if it is.
+        if !self.is_maximized() {
+            if let Some((x, y)) = crate::ui::window_place::position(self.upcast_ref()) {
+                settings.window_x = Some(x);
+                settings.window_y = Some(y);
+            }
+        }
 
         if let Some(sidebar) = self.imp().sidebar.borrow().as_ref() {
             settings.sidebar_visible = sidebar.get_visible();
@@ -5301,6 +5323,38 @@ impl MainWindow {
         }
     }
 
+    /// Colour the preview pane as the colour scheme `scheme` colours the
+    /// editor's text, rather than as the desktop theme would: a light editor
+    /// in a dark theme gets a light preview.
+    fn style_preview(&self, scheme: &str) {
+        let existing = self.imp().preview_css.borrow().clone();
+        let provider = existing.unwrap_or_else(|| {
+            let provider = gtk4::CssProvider::new();
+            gtk4::style_context_add_provider_for_display(
+                &WidgetExt::display(self),
+                &provider,
+                gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
+            );
+            self.imp().preview_css.replace(Some(provider.clone()));
+            provider
+        });
+        let (background, foreground) = scheme_text_colors(scheme);
+        let mut rules = String::new();
+        if let Some(background) = background {
+            rules.push_str(&format!("background-color: {};", background));
+        }
+        if let Some(foreground) = foreground {
+            rules.push_str(&format!("color: {};", foreground));
+        }
+        provider.load_from_string(&format!(".indiedit-preview, .indiedit-preview > viewport {{ {} }}", rules));
+    }
+
+    /// The preview's text, for tests.
+    #[cfg(test)]
+    pub(crate) fn preview_label(&self) -> gtk4::Label {
+        self.imp().preview_label.borrow().clone().unwrap()
+    }
+
     fn toggle_preview(&self) {
         let scrolled = match self.imp().preview_scrolled.borrow().as_ref() {
             Some(s) => s.clone(),
@@ -5438,6 +5492,7 @@ impl MainWindow {
         }
         self.place_sidebar(settings.sidebar_on_right);
         self.show_header_bar(settings.show_header_bar);
+        self.style_preview(&settings.color_scheme);
         // Reconfigure auto-save timer when settings change
         self.setup_auto_save();
         let servers = crate::lsp::manager();
@@ -6183,6 +6238,8 @@ mod imp {
         pub recent_files_menu: RefCell<Option<gio::Menu>>,
         pub preview_scrolled: RefCell<Option<gtk4::ScrolledWindow>>,
         pub preview_label: RefCell<Option<gtk4::Label>>,
+        /// The preview's colours, from the editor's colour scheme.
+        pub preview_css: RefCell<Option<gtk4::CssProvider>>,
         pub preview_paned: RefCell<Option<gtk4::Paned>>,
         pub preview_source_id: RefCell<Option<glib::SourceId>>,
         pub preview_last: RefCell<String>,
@@ -6248,6 +6305,22 @@ pub(crate) struct PaletteEntry {
     pub action: String,
     pub target: Option<glib::Variant>,
     pub shortcut: String,
+}
+
+/// The colours the colour scheme `id` gives text, as CSS colours: its
+/// background and its foreground, each `None` where it leaves that to the
+/// desktop theme.
+pub(crate) fn scheme_text_colors(id: &str) -> (Option<String>, Option<String>) {
+    let Some(scheme) = sourceview5::StyleSchemeManager::default().scheme(id) else { return (None, None) };
+    let Some(style) = scheme.style("text") else { return (None, None) };
+    let color = |name: &str| {
+        style
+            .property::<bool>(&format!("{}-set", name))
+            .then(|| style.property::<Option<String>>(name))
+            .flatten()
+            .filter(|c| gtk4::gdk::RGBA::parse(c.as_str()).is_ok())
+    };
+    (color("background"), color("foreground"))
 }
 
 /// Every item of `menu`, with the menus it is in (`Edit ▸ Toggle Comment`).
