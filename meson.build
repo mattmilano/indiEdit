@@ -33,12 +33,17 @@ else
   cargo_args = ''
 endif
 
+# Meson installs the binary itself, so a staged install (DESTDIR, as package
+# builds use) puts it under the staging root like everything else.
 cargo_build = custom_target(
   'cargo-build',
   build_by_default: true,
   build_always_stale: true,
   output: 'indiedit',
   console: true,
+  install: true,
+  install_dir: bindir,
+  install_mode: 'rwxr-xr-x',
   env: {'CARGO_HOME': meson.project_build_root() / 'cargo-home'},
   command: [
     find_program('sh'), '-c',
@@ -48,14 +53,6 @@ cargo_build = custom_target(
     meson.project_build_root() / 'target',
     '@OUTPUT@',
   ],
-)
-
-meson.add_install_script(
-  'sh', '-c',
-  'install -Dm755 "$1" "$2/indiedit"',
-  '--',
-  meson.project_build_root() / 'indiedit',
-  bindir,
 )
 
 subdir('data')

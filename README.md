@@ -567,6 +567,26 @@ meson compile -C build
 sudo meson install -C build
 ```
 
+### Debian, Ubuntu and Linux Mint package
+
+`build-aux/build-deb.sh` builds a `.deb`, which installs, upgrades and
+uninstalls like any other package. Besides the build dependencies above, it
+needs `dpkg-dev`:
+
+```bash
+sudo apt install dpkg-dev
+build-aux/build-deb.sh
+sudo apt install ./dist/indiedit_VERSION_amd64.deb   # the file it names
+```
+
+The package names the libraries it needs, so apt fetches any that are
+missing. It recommends Git, the GVfs backends (for remote files) and a
+spelling dictionary, and suggests GDB, clangd, python3-pylsp and debugpy.
+Build it on the release you will install it on, or an older one: it needs
+at least the library versions of the machine that built it.
+
+Uninstall with `sudo apt remove indiedit`.
+
 ## Flatpak
 
 ```bash

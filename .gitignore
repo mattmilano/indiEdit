@@ -25,3 +25,6 @@ repo/
 
 # Generated files
 *.gresource
+
+# Packages from build-aux/build-deb.sh
+/dist/
