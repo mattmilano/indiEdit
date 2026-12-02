@@ -126,7 +126,10 @@ const HEADER_LINES: usize = 1;
 
 impl BuildOutput {
     pub fn new() -> Rc<Self> {
-        let status = gtk4::Label::new(Some("No build yet. Choose Build \u{25b8} Build (Ctrl+Shift+B)."));
+        let status = gtk4::Label::new(Some(&format!(
+            "No build yet. Choose {}.",
+            crate::app::with_shortcut("Build \u{25b8} Build", "win.build")
+        )));
         status.set_xalign(0.0);
         status.set_hexpand(true);
         status.set_ellipsize(pango::EllipsizeMode::End);

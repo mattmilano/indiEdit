@@ -12,49 +12,49 @@
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Command palette</property>
-                <property name="accelerator">&lt;Control&gt;&lt;Shift&gt;p</property>
+                <property name="action-name">win.command-palette</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">New file</property>
-                <property name="accelerator">&lt;Control&gt;n</property>
+                <property name="action-name">win.new-file</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Open file</property>
-                <property name="accelerator">&lt;Control&gt;o</property>
+                <property name="action-name">win.open-file</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Open location</property>
-                <property name="accelerator">&lt;Control&gt;l</property>
+                <property name="action-name">win.open-location</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Save</property>
-                <property name="accelerator">&lt;Control&gt;s</property>
+                <property name="action-name">win.save-file</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Save as</property>
-                <property name="accelerator">&lt;Control&gt;&lt;Shift&gt;s</property>
+                <property name="action-name">win.save-file-as</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Close tab</property>
-                <property name="accelerator">&lt;Control&gt;w</property>
+                <property name="action-name">win.close-tab</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Quit</property>
-                <property name="accelerator">&lt;Control&gt;q</property>
+                <property name="action-name">app.quit</property>
               </object>
             </child>
           </object>
@@ -65,133 +65,133 @@
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Undo</property>
-                <property name="accelerator">&lt;Control&gt;z</property>
+                <property name="action-name">win.undo</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Redo</property>
-                <property name="accelerator">&lt;Control&gt;&lt;Shift&gt;z</property>
+                <property name="action-name">win.redo</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Cut</property>
-                <property name="accelerator">&lt;Control&gt;x</property>
+                <property name="action-name">win.cut</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Copy</property>
-                <property name="accelerator">&lt;Control&gt;c</property>
+                <property name="action-name">win.copy</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Paste</property>
-                <property name="accelerator">&lt;Control&gt;v</property>
+                <property name="action-name">win.paste</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Select all</property>
-                <property name="accelerator">&lt;Control&gt;a</property>
+                <property name="action-name">win.select-all</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Duplicate line</property>
-                <property name="accelerator">&lt;Control&gt;d</property>
+                <property name="action-name">win.duplicate-line</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Delete line</property>
-                <property name="accelerator">&lt;Control&gt;&lt;Shift&gt;k</property>
+                <property name="action-name">win.delete-line</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Move line up</property>
-                <property name="accelerator">&lt;Alt&gt;Up</property>
+                <property name="action-name">win.move-line-up</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Move line down</property>
-                <property name="accelerator">&lt;Alt&gt;Down</property>
+                <property name="action-name">win.move-line-down</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Toggle comment</property>
-                <property name="accelerator">&lt;Control&gt;slash</property>
+                <property name="action-name">win.toggle-comment</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Check spelling</property>
-                <property name="accelerator">&lt;Shift&gt;F7</property>
+                <property name="action-name">win.spell-check</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Insert snippet</property>
-                <property name="accelerator">&lt;Control&gt;&lt;Shift&gt;j</property>
+                <property name="action-name">win.insert-snippet</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Add a cursor below</property>
-                <property name="accelerator">&lt;Shift&gt;&lt;Alt&gt;Down</property>
+                <property name="action-name">win.add-cursor-below</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Add a cursor above</property>
-                <property name="accelerator">&lt;Shift&gt;&lt;Alt&gt;Up</property>
+                <property name="action-name">win.add-cursor-above</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Add a cursor at the next occurrence</property>
-                <property name="accelerator">&lt;Alt&gt;j</property>
+                <property name="action-name">win.add-next-occurrence</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Select all occurrences</property>
-                <property name="accelerator">&lt;Shift&gt;&lt;Alt&gt;j</property>
+                <property name="action-name">win.select-all-occurrences</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Split the selection into lines</property>
-                <property name="accelerator">&lt;Shift&gt;&lt;Alt&gt;i</property>
+                <property name="action-name">win.split-selection-into-lines</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Record macro (again to stop)</property>
-                <property name="accelerator">&lt;Control&gt;&lt;Alt&gt;r</property>
+                <property name="action-name">win.record-macro</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Play macro</property>
-                <property name="accelerator">&lt;Control&gt;&lt;Alt&gt;k</property>
+                <property name="action-name">win.play-macro</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Indent lines</property>
-                <property name="accelerator">&lt;Control&gt;bracketright</property>
+                <property name="action-name">win.indent</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Unindent lines</property>
-                <property name="accelerator">&lt;Control&gt;bracketleft</property>
+                <property name="action-name">win.unindent</property>
               </object>
             </child>
           </object>
@@ -202,49 +202,49 @@
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Find</property>
-                <property name="accelerator">&lt;Control&gt;f</property>
+                <property name="action-name">win.find</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Find and replace</property>
-                <property name="accelerator">&lt;Control&gt;h</property>
+                <property name="action-name">win.find-replace</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Find in files</property>
-                <property name="accelerator">&lt;Control&gt;&lt;Shift&gt;f</property>
+                <property name="action-name">win.find-in-files</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Replace in files</property>
-                <property name="accelerator">&lt;Control&gt;&lt;Shift&gt;h</property>
+                <property name="action-name">win.replace-in-files</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Go to line</property>
-                <property name="accelerator">&lt;Control&gt;g</property>
+                <property name="action-name">win.goto-line</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Go to file</property>
-                <property name="accelerator">&lt;Control&gt;e</property>
+                <property name="action-name">win.go-to-file</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Go to symbol</property>
-                <property name="accelerator">&lt;Control&gt;&lt;Shift&gt;o</property>
+                <property name="action-name">win.goto-symbol</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Find differences</property>
-                <property name="accelerator">&lt;Control&gt;&lt;Shift&gt;d</property>
+                <property name="action-name">win.find-differences</property>
               </object>
             </child>
           </object>
@@ -255,31 +255,31 @@
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Build</property>
-                <property name="accelerator">&lt;Control&gt;&lt;Shift&gt;b</property>
+                <property name="action-name">win.build</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Run</property>
-                <property name="accelerator">F5</property>
+                <property name="action-name">win.run</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Stop</property>
-                <property name="accelerator">&lt;Shift&gt;F5</property>
+                <property name="action-name">win.stop</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Next problem (build or language server)</property>
-                <property name="accelerator">F8</property>
+                <property name="action-name">win.next-error</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Previous problem</property>
-                <property name="accelerator">&lt;Shift&gt;F8</property>
+                <property name="action-name">win.previous-error</property>
               </object>
             </child>
           </object>
@@ -290,37 +290,37 @@
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Start debugging, or continue</property>
-                <property name="accelerator">F6</property>
+                <property name="action-name">win.debug-start</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Stop debugging</property>
-                <property name="accelerator">&lt;Shift&gt;F6</property>
+                <property name="action-name">win.debug-stop</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Step over</property>
-                <property name="accelerator">F10</property>
+                <property name="action-name">win.debug-step-over</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Step into</property>
-                <property name="accelerator">F11</property>
+                <property name="action-name">win.debug-step-in</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Step out</property>
-                <property name="accelerator">&lt;Shift&gt;F11</property>
+                <property name="action-name">win.debug-step-out</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Toggle breakpoint</property>
-                <property name="accelerator">&lt;Control&gt;F9</property>
+                <property name="action-name">win.toggle-breakpoint</property>
               </object>
             </child>
           </object>
@@ -331,58 +331,58 @@
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Show completions</property>
-                <property name="accelerator">&lt;Control&gt;space</property>
+                <property name="action-name">win.show-completions</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Show signature hints</property>
-                <property name="accelerator">&lt;Control&gt;&lt;Shift&gt;space</property>
+                <property name="action-name">win.signature-help</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Problems</property>
-                <property name="accelerator">&lt;Control&gt;&lt;Shift&gt;m</property>
+                <property name="action-name">win.show-problems</property>
               </object>
             </child>            <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Quick fix</property>
-                <property name="accelerator">&lt;Control&gt;period</property>
+                <property name="action-name">win.quick-fix</property>
               </object>
             </child>            <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Go to symbol in project</property>
-                <property name="accelerator">&lt;Control&gt;t</property>
+                <property name="action-name">win.workspace-symbols</property>
               </object>
             </child>            <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Go to definition (or Ctrl+click)</property>
-                <property name="accelerator">F12</property>
+                <property name="action-name">win.go-to-definition</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Find references</property>
-                <property name="accelerator">&lt;Shift&gt;F12</property>
+                <property name="action-name">win.find-references</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Go back</property>
-                <property name="accelerator">&lt;Alt&gt;Left</property>
+                <property name="action-name">win.go-back</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Rename symbol</property>
-                <property name="accelerator">&lt;Control&gt;&lt;Shift&gt;r</property>
+                <property name="action-name">win.rename-symbol</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Format document</property>
-                <property name="accelerator">&lt;Control&gt;&lt;Shift&gt;i</property>
+                <property name="action-name">win.format-document</property>
               </object>
             </child>
           </object>
@@ -393,19 +393,19 @@
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Toggle bookmark</property>
-                <property name="accelerator">&lt;Control&gt;F2</property>
+                <property name="action-name">win.toggle-bookmark</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Next bookmark</property>
-                <property name="accelerator">F2</property>
+                <property name="action-name">win.next-bookmark</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Previous bookmark</property>
-                <property name="accelerator">&lt;Shift&gt;F2</property>
+                <property name="action-name">win.previous-bookmark</property>
               </object>
             </child>
           </object>
@@ -416,55 +416,55 @@
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">UPPERCASE</property>
-                <property name="accelerator">&lt;Control&gt;&lt;Shift&gt;u</property>
+                <property name="action-name">win.text-uppercase</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">lowercase</property>
-                <property name="accelerator">&lt;Control&gt;&lt;Shift&gt;l</property>
+                <property name="action-name">win.text-lowercase</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Title Case</property>
-                <property name="accelerator">&lt;Control&gt;&lt;Shift&gt;t</property>
+                <property name="action-name">win.text-title-case</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Sort lines</property>
-                <property name="accelerator">&lt;Control&gt;&lt;Alt&gt;s</property>
+                <property name="action-name">win.text-sort-dialog</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Process lines</property>
-                <property name="accelerator">&lt;Control&gt;&lt;Alt&gt;p</property>
+                <property name="action-name">win.text-process-lines</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Columns</property>
-                <property name="accelerator">&lt;Control&gt;&lt;Alt&gt;c</property>
+                <property name="action-name">win.text-columns</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Text factory</property>
-                <property name="accelerator">&lt;Control&gt;&lt;Alt&gt;t</property>
+                <property name="action-name">win.text-factory</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Trim trailing whitespace</property>
-                <property name="accelerator">&lt;Control&gt;&lt;Alt&gt;w</property>
+                <property name="action-name">win.text-trim-trailing</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Hard wrap</property>
-                <property name="accelerator">&lt;Control&gt;&lt;Alt&gt;q</property>
+                <property name="action-name">win.text-hard-wrap</property>
               </object>
             </child>
           </object>
@@ -475,25 +475,25 @@
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Bold</property>
-                <property name="accelerator">&lt;Control&gt;b</property>
+                <property name="action-name">win.markup-bold</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Italic</property>
-                <property name="accelerator">&lt;Control&gt;i</property>
+                <property name="action-name">win.markup-italic</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Close current tag</property>
-                <property name="accelerator">&lt;Control&gt;&lt;Shift&gt;period</property>
+                <property name="action-name">win.markup-close-tag</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">HTML entities</property>
-                <property name="accelerator">&lt;Control&gt;&lt;Shift&gt;e</property>
+                <property name="action-name">win.markup-entities</property>
               </object>
             </child>
           </object>
@@ -504,61 +504,61 @@
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Toggle sidebar</property>
-                <property name="accelerator">F9</property>
+                <property name="action-name">win.toggle-sidebar</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Toggle terminal</property>
-                <property name="accelerator">F4</property>
+                <property name="action-name">win.toggle-terminal</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Toggle preview</property>
-                <property name="accelerator">F7</property>
+                <property name="action-name">win.toggle-preview</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Fold current block</property>
-                <property name="accelerator">&lt;Control&gt;&lt;Shift&gt;bracketleft</property>
+                <property name="action-name">win.fold-current</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Unfold all</property>
-                <property name="accelerator">&lt;Control&gt;&lt;Shift&gt;bracketright</property>
+                <property name="action-name">win.unfold-all</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Split horizontally</property>
-                <property name="accelerator">&lt;Control&gt;&lt;Alt&gt;Right</property>
+                <property name="action-name">win.split-horizontal</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Split vertically</property>
-                <property name="accelerator">&lt;Control&gt;&lt;Alt&gt;Down</property>
+                <property name="action-name">win.split-vertical</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Zoom in</property>
-                <property name="accelerator">&lt;Control&gt;plus</property>
+                <property name="action-name">win.zoom-in</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Zoom out</property>
-                <property name="accelerator">&lt;Control&gt;minus</property>
+                <property name="action-name">win.zoom-out</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Reset zoom</property>
-                <property name="accelerator">&lt;Control&gt;0</property>
+                <property name="action-name">win.zoom-reset</property>
               </object>
             </child>
           </object>
@@ -569,13 +569,13 @@
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Next tab</property>
-                <property name="accelerator">&lt;Control&gt;Page_Down</property>
+                <property name="action-name">win.next-tab</property>
               </object>
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Previous tab</property>
-                <property name="accelerator">&lt;Control&gt;Page_Up</property>
+                <property name="action-name">win.prev-tab</property>
               </object>
             </child>
           </object>

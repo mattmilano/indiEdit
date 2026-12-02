@@ -439,7 +439,9 @@ another program (after committing or switching branch in a terminal, say).
   ```
 
   Programs named by a path are run from the plugin's folder. Scripts and
-  plugins are read again as soon as their folders change.
+  plugins are read again as soon as their folders change. A shortcut that
+  another command already has is not given; Preferences ▸ Shortcuts can
+  still give it, or any other, to a script or plugin command.
 
 ### Web Authoring
 
@@ -603,6 +605,20 @@ flatpak-builder --user --install build-dir flatpak/com.indomitusgroup.indiedit.j
 ```
 
 ## Keyboard Shortcuts
+
+Every command in the menus can be given a shortcut of your choosing in
+Preferences ▸ Shortcuts: find the command (by name, or by the shortcut it
+has), click it, and press the new shortcut. Backspace takes its shortcut
+away and Escape leaves it as it was. If another command has that shortcut,
+indiEdit says which and offers to reassign it. A plain letter needs Ctrl,
+Alt or Super with it, so typing keeps working; function keys can be used
+alone. Each command's undo button, or Reset All Shortcuts, gives back the
+usual ones. Changes apply at once and are kept in
+`~/.config/indiedit/shortcuts.toml`; Help ▸ Keyboard Shortcuts, tooltips and
+the command palette show the shortcuts as they are now. While vi mode is on,
+Vim keeps its Ctrl keys whatever they are bound to.
+
+The usual shortcuts are:
 
 ### File Operations
 | Shortcut | Action |

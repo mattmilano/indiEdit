@@ -35,6 +35,13 @@ impl PreferencesDialog {
         Self::build_editor_page(&notebook, &settings, &main_window);
         Self::build_window_page(&notebook, &settings, &main_window);
         Self::build_files_page(&notebook, &settings);
+        let shortcuts = crate::ui::shortcuts_page::ShortcutsPage::new(parent);
+        notebook.append_page(shortcuts.widget(), Some(&gtk4::Label::new(Some("Shortcuts"))));
+        // The page lives as long as the window.
+        window.connect_close_request(move |_| {
+            let _ = &shortcuts;
+            glib::Propagation::Proceed
+        });
 
         let button_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
         button_box.set_halign(gtk4::Align::End);

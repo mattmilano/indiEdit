@@ -130,6 +130,140 @@ fn widgets() {
     check_sidebar_layout();
     check_header_bar();
     check_choosing_language();
+    check_custom_shortcuts();
+}
+
+/// Preferences ▸ Shortcuts: finding a command, giving it a free shortcut or
+/// one another command has, taking one away, and giving it back; kept for
+/// next time, and shown in the shortcuts window.
+fn check_custom_shortcuts() {
+    use super::shortcuts_page::{read_key, Pressed, ShortcutsPage};
+    use crate::config::shortcuts::Shortcuts;
+    use gtk4::gdk::{Key, ModifierType as M};
+    let ctrl = M::CONTROL_MASK;
+
+    // Keys as the recorder reads them.
+    assert_eq!(read_key(Key::s, ctrl, false), Pressed::Shortcut("<Control>s".into()));
+    assert_eq!(read_key(Key::P, ctrl | M::SHIFT_MASK, false), Pressed::Shortcut("<Shift><Control>p".into()));
+    assert_eq!(read_key(Key::F5, M::empty(), false), Pressed::Shortcut("F5".into()));
+    assert_eq!(read_key(Key::Escape, M::empty(), false), Pressed::Cancel);
+    assert_eq!(read_key(Key::BackSpace, M::empty(), false), Pressed::Clear);
+    assert_eq!(read_key(Key::Control_L, ctrl, true), Pressed::Waiting);
+    // Keys that type are refused, so typing keeps working.
+    assert!(matches!(read_key(Key::a, M::empty(), false), Pressed::Refused(_)));
+    assert!(matches!(read_key(Key::A, M::SHIFT_MASK, false), Pressed::Refused(_)));
+
+    Shortcuts::default().save().unwrap();
+    let app = crate::app::IndiEditApp::new("com.indomitusgroup.indiedit.shortcutstest");
+    app.set_flags(gtk4::gio::ApplicationFlags::NON_UNIQUE);
+    app.register(gtk4::gio::Cancellable::NONE).unwrap();
+    let settings = Settings { session_restore: false, ..Settings::default() };
+    let window = super::main_window::MainWindow::new(&app, &settings);
+    window.present();
+    let page = ShortcutsPage::new(&window);
+    let preferences = gtk4::Window::new();
+    preferences.set_child(Some(page.widget()));
+    preferences.present();
+    pump(100);
+    let accels = |action: &str| app.accels_for_action(action).iter().map(|a| a.to_string()).collect::<Vec<_>>();
+    let label_of = |query: &str, ending: &str| {
+        page.set_query(query);
+        let found = page.listed().into_iter().find(|(label, _)| label.ends_with(ending));
+        found.unwrap_or_else(|| panic!("no command {ending}: {:?}", page.listed())).0
+    };
+
+    // Every menu command, and the tab ones with none.
+    page.set_query("");
+    let all = page.listed();
+    assert!(all.len() > 200, "{} commands", all.len());
+    assert!(all.iter().any(|(label, shortcut)| label.ends_with("Next Tab") && shortcut == "Ctrl+Page Down"), "{all:?}");
+    assert!(!all.iter().any(|(label, _)| label.contains("No Recent")));
+    // Found by name or by shortcut.
+    let duplicate = label_of("duplicate line", "Duplicate Line");
+    assert!(page.listed().contains(&(duplicate.clone(), "Ctrl+D".to_string())));
+    page.set_query("ctrl+d");
+    assert!(page.listed().iter().any(|(label, _)| *label == duplicate));
+    let save = label_of("save", "\u{25b8} Save");
+
+    // A free shortcut is given at once, and works at once.
+    page.start_recording(&save);
+    page.pressed(read_key(Key::F12, ctrl | M::ALT_MASK, false));
+    assert_eq!(page.capture_state(), None);
+    assert_eq!(accels("win.save-file"), ["<Control><Alt>F12"]);
+    assert!(Shortcuts::load().is_changed("win.save-file"));
+    assert!(page.listed().iter().any(|(label, shortcut)| *label == save && shortcut == "Ctrl+Alt+F12"));
+
+    // One another command has: it says which, and moves it if asked.
+    page.start_recording(&save);
+    page.pressed(read_key(Key::d, ctrl, false));
+    let (message, offered) = page.capture_state().expect("still asking");
+    assert!(offered && message.contains("Duplicate Line"), "{message}");
+    page.press_reassign();
+    assert_eq!(page.capture_state(), None);
+    assert_eq!(accels("win.save-file"), ["<Control>d"]);
+    assert!(accels("win.duplicate-line").is_empty());
+    assert_eq!(app.actions_for_accel("<Control>d").iter().map(|a| a.to_string()).collect::<Vec<_>>(), ["win.save-file"]);
+
+    // Backspace takes one away; Escape leaves it be.
+    let find = label_of("find", "\u{25b8} Find\u{2026}");
+    page.start_recording(&find);
+    page.pressed(read_key(Key::BackSpace, M::empty(), false));
+    assert!(accels("win.find").is_empty());
+    let new_file = label_of("new", "\u{25b8} New");
+    page.start_recording(&new_file);
+    page.pressed(read_key(Key::a, M::empty(), false));
+    assert!(page.capture_state().is_some(), "a typing key is refused, and it waits");
+    page.pressed(read_key(Key::Escape, M::empty(), false));
+    assert_eq!(page.capture_state(), None);
+    assert_eq!(accels("win.new-file"), ["<Control>n"]);
+
+    // A command with none by default can have one.
+    let utf8 = label_of("utf-8", "Encoding \u{25b8} Unicode (UTF-8)");
+    page.start_recording(&utf8);
+    page.pressed(read_key(Key::_8, ctrl | M::ALT_MASK, false));
+    let detailed = Shortcuts::load().all().into_iter().find(|(_, a)| a == &["<Control><Alt>8"]).map(|(d, _)| d);
+    assert_eq!(detailed.as_deref(), Some("win.encoding::utf-8"));
+    assert_eq!(accels("win.encoding::utf-8"), ["<Control><Alt>8"]);
+
+    // Kept for next time: a new start gives them again.
+    let again = crate::app::IndiEditApp::new("com.indomitusgroup.indiedit.shortcutstest2");
+    assert_eq!(again.accels_for_action("win.save-file"), ["<Control>d"]);
+    assert!(again.accels_for_action("win.find").is_empty());
+
+    // The shortcuts window shows them as they are.
+    gtk4::prelude::ActionGroupExt::activate_action(&window, "show-shortcuts", None);
+    pump(200);
+    let overlay = window.help_overlay().expect("shortcuts window");
+    let mut shown = None;
+    let mut stack = vec![overlay.clone().upcast::<gtk4::Widget>()];
+    while let Some(widget) = stack.pop() {
+        if let Some(shortcut) = widget.downcast_ref::<gtk4::ShortcutsShortcut>() {
+            if shortcut.property::<Option<String>>("action-name").as_deref() == Some("win.save-file") {
+                shown = shortcut.property::<Option<String>>("accelerator");
+            }
+        }
+        let mut child = widget.first_child();
+        while let Some(c) = child {
+            child = c.next_sibling();
+            stack.push(c);
+        }
+    }
+    assert_eq!(shown.as_deref(), Some("<Control>d"));
+    overlay.close();
+
+    // Given back: one, then all.
+    assert!(page.reset_command(&save));
+    assert_eq!(accels("win.save-file"), ["<Control>s"]);
+    assert!(!page.reset_command(&new_file), "unchanged, it offers nothing");
+    let mut all = Shortcuts::load();
+    all.reset_all();
+    all.save().unwrap();
+    app.apply_shortcuts();
+    assert_eq!(accels("win.duplicate-line"), ["<Control>d"]);
+    assert_eq!(accels("win.find"), ["<Control>f"]);
+    assert!(accels("win.encoding::utf-8").is_empty());
+    preferences.close();
+    window.close();
 }
 
 /// The status bar's language opens the list of languages, which changes the

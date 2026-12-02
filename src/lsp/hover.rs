@@ -143,7 +143,7 @@ mod imp {
                 // An offer to fix the problems, when the server makes fixes.
                 let fixes = super::manager().capabilities(&editor).is_some_and(|c| c.code_action);
                 if !problems.is_empty() && fixes {
-                    let button = gtk4::Button::with_label("Quick Fix\u{2026} (Ctrl+.)");
+                    let button = gtk4::Button::with_label(&crate::app::with_shortcut("Quick Fix\u{2026}", "win.quick-fix"));
                     button.add_css_class("flat");
                     button.set_halign(gtk4::Align::Start);
                     let target = editor.downgrade();

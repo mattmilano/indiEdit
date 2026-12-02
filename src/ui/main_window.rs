@@ -723,7 +723,7 @@ impl MainWindow {
         let sidebar_toggle = |icon: &str| {
             let button = gtk4::ToggleButton::new();
             button.set_icon_name(icon);
-            button.set_tooltip_text(Some("Show Sidebar (F9)"));
+            crate::app::shortcut_tooltip(&button, "Show Sidebar", "win.toggle-sidebar");
             button.set_action_name(Some("win.toggle-sidebar"));
             button
         };
@@ -732,17 +732,17 @@ impl MainWindow {
         header.pack_start(&left_toggle);
 
         let new_btn = gtk4::Button::from_icon_name("document-new-symbolic");
-        new_btn.set_tooltip_text(Some("New File (Ctrl+N)"));
+        crate::app::shortcut_tooltip(&new_btn, "New File", "win.new-file");
         new_btn.set_action_name(Some("win.new-file"));
         header.pack_start(&new_btn);
 
         let open_btn = gtk4::Button::from_icon_name("document-open-symbolic");
-        open_btn.set_tooltip_text(Some("Open File (Ctrl+O)"));
+        crate::app::shortcut_tooltip(&open_btn, "Open File", "win.open-file");
         open_btn.set_action_name(Some("win.open-file"));
         header.pack_start(&open_btn);
 
         let save_btn = gtk4::Button::from_icon_name("document-save-symbolic");
-        save_btn.set_tooltip_text(Some("Save (Ctrl+S)"));
+        crate::app::shortcut_tooltip(&save_btn, "Save", "win.save-file");
         save_btn.set_action_name(Some("win.save-file"));
         header.pack_start(&save_btn);
 
@@ -3235,26 +3235,29 @@ impl MainWindow {
 
     /// Read the scripts and plugins again: their menu, and their shortcuts.
     pub(crate) fn load_scripts(&self) {
+        use crate::config::shortcuts::{self, same_keys, Shortcuts};
         let (commands, problems) = crate::scripts::all();
-        let Some(app) = self.application() else { return };
-        // Take back the shortcuts given before.
-        for detailed in self.imp().command_accels.borrow_mut().drain(..) {
-            app.set_accels_for_action(&detailed, &[]);
-        }
-        let mut given = Vec::new();
+        let Some(app) = self.application().and_downcast::<IndiEditApp>() else { return };
+        // The shortcuts they ask for, unless another command has it (the
+        // user can still give them it in Preferences ▸ Shortcuts).
+        shortcuts::set_requested(Default::default());
+        let user = Shortcuts::load();
+        let mut requested: std::collections::BTreeMap<String, Vec<String>> = Default::default();
         let mut clashes = Vec::new();
         for command in &commands {
             let Some(shortcut) = &command.shortcut else { continue };
             let detailed = gio::Action::print_detailed_name("win.run-script", Some(&command.id().to_variant())).to_string();
-            let taken = gtk4::accelerator_parse(shortcut).is_none() || !app.actions_for_accel(shortcut).is_empty();
+            let taken = gtk4::accelerator_parse(shortcut).is_none()
+                || !user.users_of(shortcut, &detailed).is_empty()
+                || requested.values().flatten().any(|a| same_keys(a, shortcut));
             if taken {
                 clashes.push(format!("{} ({})", command.name, shortcut));
                 continue;
             }
-            app.set_accels_for_action(&detailed, &[shortcut.as_str()]);
-            given.push(detailed);
+            requested.insert(detailed, vec![shortcut.clone()]);
         }
-        self.imp().command_accels.replace(given);
+        shortcuts::set_requested(requested);
+        app.apply_shortcuts();
         if let Some(menu) = self.imp().scripts_menu.borrow().clone() {
             menu.remove_all();
             let mut plugins: Vec<(String, gio::Menu)> = Vec::new();
@@ -3670,6 +3673,30 @@ impl MainWindow {
             false,
             move |context, text| Box::pin(async move { crate::scripts::run::run_shell(&command, &context, text).await }),
         );
+    }
+
+    /// Every command a shortcut can be given, with its place in the menus:
+    /// the menus' commands (but not the lists of recent files and projects,
+    /// which change), and those with no menu item.
+    pub(crate) fn shortcut_commands(&self) -> Vec<(String, String)> {
+        let mut entries: Vec<PaletteEntry> = Vec::new();
+        if let Some(menu) = self.imp().menu_model.borrow().clone() {
+            collect_menu(menu.upcast_ref(), "", &mut entries);
+        }
+        let mut commands: Vec<(String, String)> = Vec::new();
+        for entry in entries {
+            let changing = ["win.recent-file-", "win.open-recent-project", "win.no-"].iter().any(|p| entry.action.starts_with(p));
+            let detailed = gio::Action::print_detailed_name(&entry.action, entry.target.as_ref()).to_string();
+            if !changing && !commands.iter().any(|(_, d)| *d == detailed) {
+                commands.push((entry.label, detailed));
+            }
+        }
+        for (label, action) in [("View \u{25b8} Next Tab", "win.next-tab"), ("View \u{25b8} Previous Tab", "win.prev-tab")] {
+            if !commands.iter().any(|(_, d)| d == action) {
+                commands.push((label.to_string(), action.to_string()));
+            }
+        }
+        commands
     }
 
     /// The command palette: every command of the menus (and the scripts),
@@ -4607,9 +4634,10 @@ impl MainWindow {
                 self.notice("Nothing was recorded");
             } else {
                 self.notice(&format!(
-                    "Recorded a macro of {} {}: Play Macro (Ctrl+Alt+K) plays it",
+                    "Recorded a macro of {} {}: {} plays it",
                     steps.len(),
-                    if steps.len() == 1 { "step" } else { "steps" }
+                    if steps.len() == 1 { "step" } else { "steps" },
+                    crate::app::with_shortcut("Play Macro", "win.play-macro")
                 ));
             }
         }
@@ -4636,7 +4664,10 @@ impl MainWindow {
             return;
         }
         if steps.is_empty() {
-            self.notice("No macro to play: record one with Edit \u{25b8} Macros \u{25b8} Record Macro (Ctrl+Alt+R)");
+            self.notice(&format!(
+                "No macro to play: record one with {}",
+                crate::app::with_shortcut("Edit \u{25b8} Macros \u{25b8} Record Macro", "win.record-macro")
+            ));
             return;
         }
         let Some(editor) = self.current_editor() else { return };
@@ -4733,7 +4764,10 @@ impl MainWindow {
         use crate::editor::macros;
         let steps = macros::last();
         if steps.is_empty() {
-            self.notice("No macro to save: record one with Edit \u{25b8} Macros \u{25b8} Record Macro (Ctrl+Alt+R)");
+            self.notice(&format!(
+                "No macro to save: record one with {}",
+                crate::app::with_shortcut("Edit \u{25b8} Macros \u{25b8} Record Macro", "win.record-macro")
+            ));
             return;
         }
         let dialog = gtk4::Window::builder()
@@ -5370,11 +5404,26 @@ impl MainWindow {
         }
     }
 
+    /// The keyboard shortcuts window. As the window's help overlay, it shows
+    /// each command's shortcut as it is now, changed or not.
     fn show_shortcuts_dialog(&self) {
-        let builder = gtk4::Builder::from_string(include_str!("shortcuts.ui"));
-        if let Some(dialog) = builder.object::<gtk4::ShortcutsWindow>("shortcuts") {
-            dialog.set_transient_for(Some(self));
+        if self.help_overlay().is_none() {
+            let builder = gtk4::Builder::from_string(include_str!("shortcuts.ui"));
+            let Some(dialog) = builder.object::<gtk4::ShortcutsWindow>("shortcuts") else { return };
+            self.set_help_overlay(Some(&dialog));
+        }
+        if let Some(dialog) = self.help_overlay() {
             dialog.present();
+        }
+    }
+
+    /// The shortcuts changed (in Preferences): the shortcuts window is made
+    /// afresh when next shown.
+    pub(crate) fn shortcuts_changed(&self) {
+        if let Some(dialog) = self.help_overlay() {
+            if !dialog.is_visible() {
+                self.set_help_overlay(None);
+            }
         }
     }
 
@@ -6164,8 +6213,6 @@ mod imp {
         pub scripts_menu: RefCell<Option<gio::Menu>>,
         /// The scripts and plugin commands, as last read.
         pub commands: RefCell<Vec<crate::scripts::Command>>,
-        /// The shortcuts given to them (to take back when they change).
-        pub command_accels: RefCell<Vec<String>>,
         pub scripts_monitors: RefCell<Vec<gio::FileMonitor>>,
         pub script_output: RefCell<Option<(gtk4::ScrolledWindow, gtk4::TextView)>>,
         pub debug_panel: RefCell<Option<std::rc::Rc<crate::ui::debug_panel::DebugPanel>>>,

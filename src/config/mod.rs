@@ -3,6 +3,7 @@ pub mod project;
 mod recent_files;
 mod settings;
 mod session;
+pub mod shortcuts;
 
 pub use build_commands::BuildCommands;
 pub use project::Project;

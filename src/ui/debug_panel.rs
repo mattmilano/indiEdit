@@ -70,20 +70,23 @@ impl DebugPanel {
         bar.set_margin_end(6);
         bar.set_margin_top(4);
         for (label, action, tip) in [
-            ("Continue", "win.debug-start", "Start or continue (F6)"),
+            ("Continue", "win.debug-start", "Start or continue"),
             ("Pause", "win.debug-pause", "Pause the program"),
-            ("Step Over", "win.debug-step-over", "Run the line (F10)"),
-            ("Step Into", "win.debug-step-in", "Go into the call on the line (F11)"),
-            ("Step Out", "win.debug-step-out", "Run to the end of this call (Shift+F11)"),
-            ("Stop", "win.debug-stop", "End the program and debugging (Shift+F6)"),
+            ("Step Over", "win.debug-step-over", "Run the line"),
+            ("Step Into", "win.debug-step-in", "Go into the call on the line"),
+            ("Step Out", "win.debug-step-out", "Run to the end of this call"),
+            ("Stop", "win.debug-stop", "End the program and debugging"),
         ] {
             let button = gtk4::Button::with_label(label);
             button.set_action_name(Some(action));
-            button.set_tooltip_text(Some(tip));
+            crate::app::shortcut_tooltip(&button, tip, action);
             button.add_css_class("flat");
             bar.append(&button);
         }
-        let status = gtk4::Label::new(Some("Not debugging. Debug \u{25b8} Start Debugging (F6) starts."));
+        let status = gtk4::Label::new(Some(&format!(
+            "Not debugging. {} starts.",
+            crate::app::with_shortcut("Debug \u{25b8} Start Debugging", "win.debug-start")
+        )));
         status.set_xalign(0.0);
         status.set_hexpand(true);
         status.set_margin_start(8);

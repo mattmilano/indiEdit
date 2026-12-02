@@ -38,7 +38,7 @@ impl StatusBar {
         // While a macro is being recorded.
         let recording_label = gtk4::Label::new(Some("\u{25cf} Recording macro"));
         recording_label.add_css_class("error");
-        recording_label.set_tooltip_text(Some("Edit \u{25b8} Macros \u{25b8} Record Macro (Ctrl+Alt+R) stops"));
+        crate::app::shortcut_tooltip(&recording_label, "Stop with Edit \u{25b8} Macros \u{25b8} Record Macro", "win.record-macro");
         recording_label.set_visible(false);
         self.append(&recording_label);
         self.imp().recording_label.replace(Some(recording_label));
@@ -188,7 +188,8 @@ impl StatusBar {
     pub fn update_server(&self, text: Option<&str>) {
         if let Some(label) = self.imp().server_label.borrow().as_ref() {
             label.set_text(text.unwrap_or(""));
-            label.set_tooltip_text(text.map(|t| format!("{}\nClick to see every problem (Ctrl+Shift+M)", t)).as_deref());
+            let click = crate::app::with_shortcut("Click to see every problem", "win.show-problems");
+            label.set_tooltip_text(text.map(|t| format!("{}\n{}", t, click)).as_deref());
             label.set_visible(text.is_some());
         }
     }
