@@ -1,8 +1,8 @@
-//! Preferences ▸ Shortcuts: every command, with its shortcut, to give it
-//! another (by pressing it), take it away, or give it back.
+//! Preferences ▸ Shortcuts: every command, with its shortcuts, to give it
+//! another (by pressing it), add more, take one away, or give them back.
 
 use crate::app::IndiEditApp;
-use crate::config::shortcuts::Shortcuts;
+use crate::config::shortcuts::{same_keys, Shortcuts};
 use crate::ui::MainWindow;
 use crate::utils::WidgetMarginExt;
 use gtk4::gdk;
@@ -19,7 +19,10 @@ struct Command {
 
 /// Its row's parts.
 struct Row {
-    shortcut: gtk4::Label,
+    /// A button for each of its shortcuts, which takes that one away.
+    shortcuts: gtk4::Box,
+    /// Its shortcuts as shown, for finding by them.
+    shown: RefCell<String>,
     reset: gtk4::Button,
 }
 
@@ -38,6 +41,8 @@ pub struct ShortcutsPage {
 struct Capture {
     window: gtk4::Window,
     index: usize,
+    /// Adding a shortcut to those it has, rather than replacing them.
+    adding: bool,
     message: gtk4::Label,
     detail: gtk4::Label,
     reassign: gtk4::Button,
@@ -93,6 +98,16 @@ fn shown(accels: &[String]) -> String {
         .join(", ")
 }
 
+/// Give `action` the shortcut `accel`: in place of those it has, or,
+/// `adding`, besides them (if it is not one of them already).
+fn give(shortcuts: &mut Shortcuts, action: &str, accel: &str, adding: bool) {
+    let mut accels = if adding { shortcuts.for_action(action) } else { Vec::new() };
+    if !accels.iter().any(|a| same_keys(a, accel)) {
+        accels.push(accel.to_string());
+    }
+    shortcuts.set(action, accels);
+}
+
 impl ShortcutsPage {
     pub fn new(window: &MainWindow) -> Rc<Self> {
         let commands: Vec<Command> = window
@@ -104,7 +119,8 @@ impl ShortcutsPage {
         widget.set_margin_all(12);
 
         let intro = gtk4::Label::new(Some(
-            "Click a command, then press its new shortcut. Backspace takes its shortcut away; Escape leaves it as it was.",
+            "Click a command, then press its new shortcut (Backspace takes its shortcuts away). \
+             + adds another shortcut to those it has, and clicking a shortcut takes that one away.",
         ));
         intro.set_wrap(true);
         intro.set_xalign(0.0);
@@ -145,8 +161,16 @@ impl ShortcutsPage {
             name.set_hexpand(true);
             name.set_ellipsize(pango::EllipsizeMode::Middle);
             name.set_tooltip_text(Some(&command.label));
-            let shortcut = gtk4::Label::new(None);
-            shortcut.add_css_class("dim-label");
+            let shortcuts = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
+            let add = gtk4::Button::from_icon_name("list-add-symbolic");
+            add.add_css_class("flat");
+            add.set_tooltip_text(Some("Add another shortcut"));
+            let weak = Rc::downgrade(&page);
+            add.connect_clicked(move |_| {
+                if let Some(page) = weak.upgrade() {
+                    page.record(index, true);
+                }
+            });
             let reset = gtk4::Button::from_icon_name("edit-undo-symbolic");
             reset.add_css_class("flat");
             reset.set_tooltip_text(Some("Give it back its usual shortcut"));
@@ -157,12 +181,13 @@ impl ShortcutsPage {
                 }
             });
             line.append(&name);
-            line.append(&shortcut);
+            line.append(&shortcuts);
+            line.append(&add);
             line.append(&reset);
             let row = gtk4::ListBoxRow::new();
             row.set_child(Some(&line));
             page.list.append(&row);
-            page.rows.borrow_mut().push(Row { shortcut, reset });
+            page.rows.borrow_mut().push(Row { shortcuts, shown: RefCell::new(String::new()), reset });
         }
         page.refresh();
 
@@ -173,14 +198,14 @@ impl ShortcutsPage {
             let index = row.index() as usize;
             query.is_empty()
                 || page.commands[index].label.to_lowercase().contains(&query)
-                || page.rows.borrow()[index].shortcut.text().to_lowercase().contains(&query)
+                || page.rows.borrow()[index].shown.borrow().to_lowercase().contains(&query)
         });
         let list = page.list.clone();
         page.search.connect_changed(move |_| list.invalidate_filter());
         let weak = Rc::downgrade(&page);
         page.list.connect_row_activated(move |_, row| {
             if let Some(page) = weak.upgrade() {
-                page.record(row.index() as usize);
+                page.record(row.index() as usize, false);
             }
         });
         let weak = Rc::downgrade(&page);
@@ -197,17 +222,52 @@ impl ShortcutsPage {
     }
 
     /// Show each command's shortcuts as they are now.
-    fn refresh(&self) {
+    fn refresh(self: &Rc<Self>) {
         let shortcuts = Shortcuts::load();
-        for (command, row) in self.commands.iter().zip(self.rows.borrow().iter()) {
-            row.shortcut.set_text(&shown(&shortcuts.for_action(&command.action)));
+        for (index, (command, row)) in self.commands.iter().zip(self.rows.borrow().iter()).enumerate() {
+            let accels = shortcuts.for_action(&command.action);
+            while let Some(old) = row.shortcuts.first_child() {
+                row.shortcuts.remove(&old);
+            }
+            for accel in &accels {
+                row.shortcuts.append(&self.shortcut_button(index, accel));
+            }
+            row.shown.replace(shown(&accels));
             row.reset.set_visible(shortcuts.is_changed(&command.action));
         }
         self.list.invalidate_filter();
     }
 
+    /// A button showing `accel`, one of command `index`'s shortcuts, which
+    /// takes it away.
+    fn shortcut_button(self: &Rc<Self>, index: usize, accel: &str) -> gtk4::Button {
+        let content = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
+        let label = gtk4::Label::new(Some(&shown(&[accel.to_string()])));
+        let cross = gtk4::Image::from_icon_name("window-close-symbolic");
+        cross.set_pixel_size(10);
+        cross.add_css_class("dim-label");
+        content.append(&label);
+        content.append(&cross);
+        let button = gtk4::Button::new();
+        button.set_child(Some(&content));
+        button.add_css_class("flat");
+        button.set_tooltip_text(Some(&format!("Take {} away", label.text())));
+        let weak = Rc::downgrade(self);
+        let accel = accel.to_string();
+        button.connect_clicked(move |_| {
+            if let Some(page) = weak.upgrade() {
+                let action = page.commands[index].action.clone();
+                page.change(|s| {
+                    let kept = s.for_action(&action).into_iter().filter(|a| !same_keys(a, &accel)).collect();
+                    s.set(&action, kept);
+                });
+            }
+        });
+        button
+    }
+
     /// Change the user's shortcuts with `edit`, keep them, and put them to use.
-    fn change(&self, edit: impl FnOnce(&mut Shortcuts)) {
+    fn change(self: &Rc<Self>, edit: impl FnOnce(&mut Shortcuts)) {
         let mut shortcuts = Shortcuts::load();
         edit(&mut shortcuts);
         if let Err(e) = shortcuts.save() {
@@ -227,8 +287,9 @@ impl ShortcutsPage {
             .unwrap_or_else(|| action.to_string())
     }
 
-    /// Ask for a new shortcut for command `index`.
-    fn record(self: &Rc<Self>, index: usize) {
+    /// Ask for a new shortcut for command `index`: in place of those it has,
+    /// or, `adding`, besides them.
+    fn record(self: &Rc<Self>, index: usize, adding: bool) {
         let window = gtk4::Window::builder().title("Set Shortcut").modal(true).resizable(false).build();
         window.set_transient_for(self.widget.root().and_downcast::<gtk4::Window>().as_ref());
         let content = gtk4::Box::new(gtk4::Orientation::Vertical, 10);
@@ -237,10 +298,15 @@ impl ShortcutsPage {
         message.set_wrap(true);
         message.set_max_width_chars(48);
         message.set_markup(&format!(
-            "Press the new shortcut for <b>{}</b>",
+            "Press {} shortcut for <b>{}</b>",
+            if adding { "another" } else { "the new" },
             glib::markup_escape_text(&self.commands[index].label)
         ));
-        let detail = gtk4::Label::new(Some("Backspace takes its shortcut away; Escape leaves it as it was."));
+        let detail = gtk4::Label::new(Some(if adding {
+            "It is added to those it has. Escape leaves them as they are."
+        } else {
+            "It takes the place of those it has. Backspace takes them away; Escape leaves them as they are."
+        }));
         detail.set_wrap(true);
         detail.set_max_width_chars(48);
         detail.add_css_class("dim-label");
@@ -283,16 +349,20 @@ impl ShortcutsPage {
             }
             glib::Propagation::Proceed
         });
-        self.capture.replace(Some(Capture { window: window.clone(), index, message, detail, reassign, clash: RefCell::new(None) }));
+        self.capture.replace(Some(Capture { window: window.clone(), index, adding, message, detail, reassign, clash: RefCell::new(None) }));
         window.present();
     }
 
     /// A key pressed while asking for a shortcut.
-    pub(crate) fn pressed(&self, pressed: Pressed) {
-        let Some((index, window)) = self.capture.borrow().as_ref().map(|c| (c.index, c.window.clone())) else { return };
+    pub(crate) fn pressed(self: &Rc<Self>, pressed: Pressed) {
+        let Some((index, adding, window)) = self.capture.borrow().as_ref().map(|c| (c.index, c.adding, c.window.clone())) else {
+            return;
+        };
         let action = self.commands[index].action.clone();
         match pressed {
             Pressed::Waiting => {}
+            // Adding, there is nothing to take away.
+            Pressed::Cancel | Pressed::Clear if adding => window.close(),
             Pressed::Cancel => window.close(),
             Pressed::Clear => {
                 self.change(|s| s.set(&action, Vec::new()));
@@ -308,7 +378,7 @@ impl ShortcutsPage {
             Pressed::Shortcut(accel) => {
                 let users = Shortcuts::load().users_of(&accel, &action);
                 if users.is_empty() {
-                    self.change(|s| s.set(&action, vec![accel]));
+                    self.change(|s| give(s, &action, &accel, adding));
                     window.close();
                     return;
                 }
@@ -332,12 +402,12 @@ impl ShortcutsPage {
     }
 
     /// Give the shortcut another command has to the one being set.
-    fn reassign(&self) {
-        let Some((index, window, accel)) = self
+    fn reassign(self: &Rc<Self>) {
+        let Some((index, adding, window, accel)) = self
             .capture
             .borrow()
             .as_ref()
-            .and_then(|c| c.clash.borrow().clone().map(|a| (c.index, c.window.clone(), a)))
+            .and_then(|c| c.clash.borrow().clone().map(|a| (c.index, c.adding, c.window.clone(), a)))
         else {
             return;
         };
@@ -346,7 +416,7 @@ impl ShortcutsPage {
             for user in s.users_of(&accel, &action) {
                 s.take_from(&user, &accel);
             }
-            s.set(&action, vec![accel.clone()]);
+            give(s, &action, &accel, adding);
         });
         window.close();
     }
@@ -365,7 +435,7 @@ impl ShortcutsPage {
         let mut index = 0;
         while let Some(row) = self.list.row_at_index(index) {
             if row.is_child_visible() {
-                listed.push((self.commands[index as usize].label.clone(), rows[index as usize].shortcut.text().to_string()));
+                listed.push((self.commands[index as usize].label.clone(), rows[index as usize].shown.borrow().clone()));
             }
             index += 1;
         }
@@ -376,7 +446,35 @@ impl ShortcutsPage {
     #[cfg(test)]
     pub(crate) fn start_recording(self: &Rc<Self>, label: &str) {
         let index = self.commands.iter().position(|c| c.label == label).expect("a command so labelled");
-        self.record(index);
+        self.record(index, false);
+    }
+
+    /// Press + on the command labelled `label`, for tests.
+    #[cfg(test)]
+    pub(crate) fn start_adding(self: &Rc<Self>, label: &str) {
+        let index = self.commands.iter().position(|c| c.label == label).expect("a command so labelled");
+        self.record(index, true);
+    }
+
+    /// Click the shortcut shown as `shown` on the command labelled `label`,
+    /// for tests.
+    #[cfg(test)]
+    pub(crate) fn click_shortcut(&self, label: &str, shown: &str) {
+        let index = self.commands.iter().position(|c| c.label == label).expect("a command so labelled");
+        let button = {
+            let rows = self.rows.borrow();
+            let mut child = rows[index].shortcuts.first_child();
+            let mut found = None;
+            while let Some(c) = child {
+                child = c.next_sibling();
+                let text = c.first_child().and_then(|b| b.first_child()).and_downcast::<gtk4::Label>().map(|l| l.text().to_string());
+                if text.as_deref() == Some(shown) {
+                    found = c.downcast::<gtk4::Button>().ok();
+                }
+            }
+            found.unwrap_or_else(|| panic!("no shortcut {shown} on {label}"))
+        };
+        button.emit_clicked();
     }
 
     /// What the window asking for a shortcut says, and whether it offers to

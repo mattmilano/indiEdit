@@ -646,10 +646,12 @@ flatpak-builder --user --install build-dir flatpak/com.indomitusgroup.indiedit.j
 
 ## Keyboard Shortcuts
 
-Every command in the menus can be given a shortcut of your choosing in
-Preferences ▸ Shortcuts: find the command (by name, or by the shortcut it
-has), click it, and press the new shortcut. Backspace takes its shortcut
-away and Escape leaves it as it was. If another command has that shortcut,
+Every command in the menus can be given shortcuts of your choosing in
+Preferences ▸ Shortcuts: find the command (by name, or by a shortcut it
+has), click it, and press the new shortcut, which takes the place of those
+it has (Backspace takes them away; Escape leaves them as they are). A
+command can have several: its + button adds another, and clicking one of
+its shortcuts takes that one away. If another command has that shortcut,
 indiEdit says which and offers to reassign it. A plain letter needs Ctrl,
 Alt or Super with it, so typing keeps working; function keys can be used
 alone. Each command's undo button, or Reset All Shortcuts, gives back the

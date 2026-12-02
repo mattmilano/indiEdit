@@ -510,6 +510,40 @@ fn check_custom_shortcuts() {
     assert_eq!(shown.as_deref(), Some("<Control>d"));
     overlay.close();
 
+    // Several shortcuts: + adds one to those it has; both work.
+    page.start_adding(&save);
+    page.pressed(read_key(Key::F11, ctrl | M::ALT_MASK, false));
+    assert_eq!(page.capture_state(), None);
+    assert_eq!(accels("win.save-file"), ["<Control>d", "<Control><Alt>F11"]);
+    let save_listed = || page.listed().into_iter().find(|(label, _)| *label == save).map(|(_, shown)| shown);
+    page.set_query("save");
+    assert_eq!(save_listed().as_deref(), Some("Ctrl+D, Ctrl+Alt+F11"));
+    for accel in ["<Control>d", "<Control><Alt>F11"] {
+        assert_eq!(app.actions_for_accel(accel).iter().map(|a| a.to_string()).collect::<Vec<_>>(), ["win.save-file"]);
+    }
+    // Adding one it has already changes nothing; Escape or Backspace leaves them.
+    page.start_adding(&save);
+    page.pressed(read_key(Key::d, ctrl, false));
+    page.start_adding(&save);
+    page.pressed(read_key(Key::BackSpace, M::empty(), false));
+    assert_eq!(page.capture_state(), None);
+    assert_eq!(accels("win.save-file"), ["<Control>d", "<Control><Alt>F11"]);
+    // One another command has: reassigned, it is added.
+    page.start_adding(&save);
+    page.pressed(read_key(Key::D, ctrl | M::SHIFT_MASK, false));
+    assert!(page.capture_state().is_some_and(|(message, offered)| offered && message.contains("Differences")));
+    page.press_reassign();
+    assert_eq!(accels("win.save-file"), ["<Control>d", "<Control><Alt>F11", "<Shift><Control>d"]);
+    assert!(accels("win.find-differences").is_empty());
+    // Clicking a shortcut takes that one away, leaving the others.
+    page.click_shortcut(&save, "Ctrl+D");
+    assert_eq!(accels("win.save-file"), ["<Control><Alt>F11", "<Shift><Control>d"]);
+    assert!(app.actions_for_accel("<Control>d").is_empty());
+    // A new one in their place, from clicking the command.
+    page.start_recording(&save);
+    page.pressed(read_key(Key::d, ctrl, false));
+    assert_eq!(accels("win.save-file"), ["<Control>d"]);
+
     // Given back: one, then all.
     assert!(page.reset_command(&save));
     assert_eq!(accels("win.save-file"), ["<Control>s"]);
