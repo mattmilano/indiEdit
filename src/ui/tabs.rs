@@ -60,7 +60,9 @@ impl TabView {
     }
 
     fn create_tab_label(&self, title: &str, page: &gtk4::Widget) -> gtk4::Box {
-        let label_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+        // The title, then the unsaved-changes marker apart from it, so a
+        // title cut short ("…") never takes the marker with it.
+        let label_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
         label_box.set_margin_start(4);
         label_box.set_margin_end(4);
 
@@ -70,7 +72,7 @@ impl TabView {
         label.set_tooltip_text(Some(title));
         // The notebook gives a tab its label's least width, so that is
         // made the whole title's, up to TAB_TITLE_CHARS; and kept so as
-        // the title changes (renamed, marked unsaved) or the font does.
+        // the title changes (renamed on saving) or the font does.
         fit_tab_label(&label);
         label.connect_label_notify(fit_tab_label);
         label.connect_map(fit_tab_label);
@@ -79,6 +81,11 @@ impl TabView {
         close_btn.add_css_class("flat");
         close_btn.add_css_class("circular");
         close_btn.set_valign(gtk4::Align::Center);
+        close_btn.set_margin_start(6);
+
+        let marker = gtk4::Label::new(Some(MODIFIED_MARKER));
+        marker.set_visible(false);
+        marker.set_tooltip_text(Some("Unsaved changes"));
 
         let page_weak = page.downgrade();
         let tab_view = self.clone();
@@ -89,6 +96,7 @@ impl TabView {
         });
 
         label_box.append(&label);
+        label_box.append(&marker);
         label_box.append(&close_btn);
 
         label_box
@@ -220,7 +228,7 @@ impl TabView {
     /// The name shown on `editor`'s tab, without the unsaved-changes marker.
     pub fn title_of(&self, editor: &EditorView) -> String {
         self.tab_label(editor.upcast_ref())
-            .map(|label| label.text().trim_end_matches(MODIFIED_MARKER).to_string())
+            .map(|label| label.text().to_string())
             .unwrap_or_else(|| "Untitled".to_string())
     }
 
@@ -601,10 +609,14 @@ impl TabView {
             .ok()
     }
 
+    /// The "•" shown after the title while there are unsaved changes.
+    fn tab_marker(&self, page: &gtk4::Widget) -> Option<gtk4::Label> {
+        self.tab_label(page)?.next_sibling()?.downcast::<gtk4::Label>().ok()
+    }
+
     fn set_tab_title(&self, page: &gtk4::Widget, title: &str, tooltip: &str) {
         if let Some(label) = self.tab_label(page) {
-            let modified = label.text().ends_with(MODIFIED_MARKER);
-            label.set_text(&format!("{}{}", title, if modified { MODIFIED_MARKER } else { "" }));
+            label.set_text(title);
             label.set_tooltip_text(Some(tooltip));
         }
         if let Some(notebook) = self.notebook_of(page) {
@@ -621,16 +633,27 @@ impl TabView {
     /// The tab's label exactly as shown, marker included.
     #[cfg(test)]
     pub(crate) fn tab_text(&self, editor: &EditorView) -> String {
-        self.tab_label(editor.upcast_ref())
-            .map(|label| label.text().to_string())
-            .unwrap_or_default()
+        let page = editor.upcast_ref();
+        let marker = self.tab_marker(page).filter(|m| m.get_visible()).map(|m| m.text().to_string());
+        self.tab_label(page).map(|label| label.text().to_string()).unwrap_or_default() + &marker.unwrap_or_default()
+    }
+
+    /// Drag `editor`'s tab to `position`, as the user can.
+    #[cfg(test)]
+    pub(crate) fn move_tab_for_test(&self, editor: &EditorView, position: u32) {
+        let page = editor.upcast_ref::<gtk4::Widget>();
+        self.notebook_of(page).unwrap().reorder_child(page, Some(position));
+    }
+
+    /// The tab's unsaved-changes marker, to see where it shows.
+    #[cfg(test)]
+    pub(crate) fn tab_marker_for_test(&self, editor: &EditorView) -> gtk4::Label {
+        self.tab_marker(editor.upcast_ref()).unwrap()
     }
 
     fn set_tab_modified(&self, page: &gtk4::Widget, modified: bool) {
-        if let Some(label) = self.tab_label(page) {
-            let title = label.text().trim_end_matches(MODIFIED_MARKER).to_string();
-            let text = if modified { format!("{}{}", title, MODIFIED_MARKER) } else { title };
-            label.set_text(&text);
+        if let Some(marker) = self.tab_marker(page) {
+            marker.set_visible(modified);
         }
     }
 
@@ -807,17 +830,27 @@ impl TabView {
         }
     }
 
+    /// The documents open from files, in the order of their tabs (those of
+    /// a split's second pane after the first's).
     pub fn open_files(&self) -> Vec<(PathBuf, EditorView)> {
         let paths = self.imp().file_paths.borrow();
-        let mut result = Vec::new();
+        self.pages_in_order()
+            .into_iter()
+            .filter_map(|page| {
+                let path = paths.get(&page)?.clone();
+                Some((path, page.downcast::<EditorView>().ok()?))
+            })
+            .collect()
+    }
 
-        for (widget, path) in paths.iter() {
-            if let Some(editor) = widget.downcast_ref::<EditorView>() {
-                result.push((path.clone(), editor.clone()));
-            }
-        }
-
-        result
+    /// Every tab's page, left to right, the first pane's and then the second's.
+    fn pages_in_order(&self) -> Vec<gtk4::Widget> {
+        let notebooks = [self.imp().primary_notebook.borrow().clone(), self.imp().secondary_notebook.borrow().clone()];
+        notebooks
+            .into_iter()
+            .flatten()
+            .flat_map(|notebook| (0..notebook.n_pages()).filter_map(move |n| notebook.nth_page(Some(n))))
+            .collect()
     }
 
     pub fn update_font(&self, settings: &Settings) {
@@ -931,10 +964,9 @@ const TAB_TITLE_CHARS: usize = 50;
 /// Size a tab's label to its whole title, or to its first
 /// [`TAB_TITLE_CHARS`] characters and "…" when it is longer.
 fn fit_tab_label(label: &gtk4::Label) {
-    let text = label.text();
-    let title = text.trim_end_matches(MODIFIED_MARKER);
+    let title = label.text();
     let shown = if title.chars().count() <= TAB_TITLE_CHARS {
-        text.to_string()
+        title.to_string()
     } else {
         title.chars().take(TAB_TITLE_CHARS).chain(['\u{2026}']).collect()
     };

@@ -22,7 +22,7 @@ A high-performance text editor for Linux, built with GTK4 and Rust.
   dash or bullet is not counted; characters leave out line breaks
 - **Tabbed Interface**: Multiple document editing with tab support. A tab
   shows its document's whole name up to 50 characters, then ends in "…"
-  (its tooltip has the rest)
+  (its tooltip has the rest); the "•" of unsaved changes always shows
 - **Split Panes**: View multiple files side by side
 - **File Browser**: Integrated project sidebar for easy navigation, on the
   left or right of the window (Preferences ▸ Window), shown and hidden with
@@ -32,8 +32,10 @@ A high-performance text editor for Linux, built with GTK4 and Rust.
 - **Terminal**: Built-in terminal emulator
 - **Global Search**: Search across all files with regular expression support
 - **Session Management**: Optionally restore previous session on startup.
-  The window opens at the size it last had, maximized if it was, and (on
-  X11 desktops such as Cinnamon, MATE and Xfce) where it was on the screen
+  Documents reopen in the order of their tabs. The window opens at the size
+  it last had, maximized if it was, and (on X11 desktops such as Cinnamon,
+  MATE and Xfce) where it was on the screen; closed tiled to half the
+  screen, it reopens covering that half
 - **Keyboard-Driven**: Extensive keyboard shortcuts for efficient editing
 
 ### Working with Files

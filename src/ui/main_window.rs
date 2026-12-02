@@ -2323,10 +2323,23 @@ impl MainWindow {
         tabs.open_files().into_iter().find(|(p, _)| same_file(p, path)).map(|(_, e)| e)
     }
 
+    /// Whether the window is tiled to an edge of the screen (to one half,
+    /// say), rather than where and as large as the user made it.
+    fn is_tiled(&self) -> bool {
+        use gtk4::gdk::ToplevelState as State;
+        let tiled = State::TILED | State::TOP_TILED | State::BOTTOM_TILED | State::LEFT_TILED | State::RIGHT_TILED;
+        self.upcast_ref::<gtk4::Window>()
+            .surface()
+            .and_downcast::<gtk4::gdk::Toplevel>()
+            .is_some_and(|toplevel| toplevel.state().intersects(tiled))
+    }
+
     fn save_state(&self) {
         let mut settings = Settings::load();
 
-        let (width, height) = self.default_size();
+        // Tiled to half the screen, GTK keeps the size from before as the
+        // default; the window is to open as it was, so it is the size now.
+        let (width, height) = if self.is_tiled() { (self.width(), self.height()) } else { self.default_size() };
         settings.window_width = width;
         settings.window_height = height;
         settings.window_maximized = self.is_maximized();

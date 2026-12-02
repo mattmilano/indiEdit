@@ -134,11 +134,23 @@ fn geometry(xlib: &Xlib, xdisplay: *mut c_void, xid: XWindow) -> Option<(i32, i3
 /// bottom): what shows of it, without any border it keeps invisible for
 /// resizing. None when there is no frame (as with a header bar).
 fn frame_extents(xlib: &Xlib, xdisplay: *mut c_void, xid: XWindow) -> (i32, i32, i32, i32) {
+    extents(xlib, xdisplay, xid, c"_NET_FRAME_EXTENTS")
+}
+
+/// The shadow GTK draws around `xid` itself, with a header bar (left, right,
+/// top, bottom): part of the window, but not of what shows as the window.
+/// Its size depends on the window's state (tiled windows have another).
+fn shadow_extents(xlib: &Xlib, xdisplay: *mut c_void, xid: XWindow) -> (i32, i32, i32, i32) {
+    extents(xlib, xdisplay, xid, c"_GTK_FRAME_EXTENTS")
+}
+
+/// Four sizes `xid` has under `property`, or none.
+fn extents(xlib: &Xlib, xdisplay: *mut c_void, xid: XWindow, property: &CStr) -> (i32, i32, i32, i32) {
     const XA_CARDINAL: c_ulong = 6;
     // SAFETY: XGetWindowProperty fills in the six; the data is X's to free,
     // and four format-32 items are four longs.
     unsafe {
-        let atom = (xlib.intern_atom)(xdisplay, c"_NET_FRAME_EXTENTS".as_ptr(), 1);
+        let atom = (xlib.intern_atom)(xdisplay, property.as_ptr(), 1);
         if atom == 0 {
             return (0, 0, 0, 0);
         }
@@ -159,8 +171,8 @@ fn frame_extents(xlib: &Xlib, xdisplay: *mut c_void, xid: XWindow) -> (i32, i32,
 }
 
 /// Where `window` is on the screen: the top left corner of the frame the
-/// window manager shows around it (or of the window, with a header bar), as
-/// [`move_to`] takes it.
+/// window manager shows around it (or of the window inside its shadow, with
+/// a header bar), as [`move_to`] takes it.
 pub fn position(window: &gtk4::Window) -> Option<(i32, i32)> {
     let (xlib, xdisplay, xid) = x_window(window)?;
     let (root, _) = root_and_parent(xlib, xdisplay, xid)?;
@@ -171,7 +183,8 @@ pub fn position(window: &gtk4::Window) -> Option<(i32, i32)> {
         return None;
     }
     let (left, _, top, _) = frame_extents(xlib, xdisplay, xid);
-    Some((x - left, y - top))
+    let (shadow_left, _, shadow_top, _) = shadow_extents(xlib, xdisplay, xid);
+    Some((x - left + shadow_left, y - top + shadow_top))
 }
 
 /// Whether a window `width` by `height` at (`x`, `y`) shows enough of itself
@@ -193,9 +206,11 @@ pub fn move_to(window: &gtk4::Window, x: i32, y: i32) {
     if !on_screen(x, y, width.max(1), height.max(1), screen_width as i32, screen_height as i32) {
         return;
     }
+    // Its shadow goes outside that place.
+    let (shadow_left, _, shadow_top, _) = shadow_extents(xlib, xdisplay, xid);
     // SAFETY: a window of this display.
     unsafe {
-        (xlib.move_window)(xdisplay, xid, x, y);
+        (xlib.move_window)(xdisplay, xid, x - shadow_left, y - shadow_top);
         (xlib.flush)(xdisplay);
     }
 }

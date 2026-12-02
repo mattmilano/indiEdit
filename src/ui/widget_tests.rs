@@ -170,17 +170,35 @@ fn check_tab_widths() {
     let fifty: String = longer.chars().take(50).chain(['\u{2026}']).collect();
     assert_eq!(labels[2].width(), width_of(&labels[2], &fifty), "to its first 50 characters");
 
-    // Renamed shorter, the tab fits the new name.
+    // Unsaved, a name cut short still shows its marker, after the "…".
     let editor = tabs.current_editor().unwrap();
-    tabs.save_editor(&editor, &tree.path().join("Short.md")).unwrap();
-    pump(200);
-    assert_eq!(labels[2].text(), "Short.md");
-    assert!(!ellipsized(&labels[2]) && labels[2].width() < labels[0].width(), "{} wide", labels[2].width());
-    // Marked unsaved, the marker shows too.
+    let marker = tabs.tab_marker_for_test(&editor);
+    assert!(!marker.is_visible());
     type_at_end(&editor, "more");
     pump(200);
-    assert_eq!(labels[2].text(), "Short.md \u{2022}");
-    assert!(!ellipsized(&labels[2]), "{:?} is cut short", labels[2].text());
+    assert!(marker.is_visible() && marker.width() > 0, "the marker shows");
+    let x = |w: &gtk4::Label| w.compute_point(&window, &gtk4::graphene::Point::new(0.0, 0.0)).unwrap().x();
+    assert!(x(&marker) >= x(&labels[2]) + labels[2].width() as f32, "after the title");
+    assert!(ellipsized(&labels[2]), "the title is still cut short");
+    assert_eq!(tabs.tab_text(&editor), format!("{longer} \u{2022}"));
+
+    // Renamed shorter (and so saved), the tab fits the new name.
+    tabs.save_editor(&editor, &tree.path().join("Short.md")).unwrap();
+    pump(200);
+    assert_eq!(tabs.tab_text(&editor), "Short.md");
+    assert!(!marker.is_visible());
+    assert!(!ellipsized(&labels[2]) && labels[2].width() < labels[0].width(), "{} wide", labels[2].width());
+    type_at_end(&editor, "more");
+    pump(200);
+    assert_eq!(tabs.tab_text(&editor), "Short.md \u{2022}");
+    assert!(!ellipsized(&labels[2]));
+
+    // The documents are listed (for the session) in the order of their tabs,
+    // as dragged.
+    let names = || tabs.open_files().iter().map(|(p, _)| p.file_name().unwrap().to_string_lossy().to_string()).collect::<Vec<_>>();
+    assert_eq!(names(), [short, long, "Short.md"]);
+    tabs.move_tab_for_test(&editor, 0);
+    assert_eq!(names(), ["Short.md", short, long]);
     window.close();
 }
 
