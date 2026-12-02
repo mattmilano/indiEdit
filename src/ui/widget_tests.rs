@@ -125,6 +125,57 @@ fn widgets() {
     super::script_tests::check_scripts();
     check_app_icon();
     check_launch_with_file();
+    check_sidebar_layout();
+}
+
+/// The sidebar on either side of the window, and its header bar button
+/// following it however it is shown or hidden.
+fn check_sidebar_layout() {
+    let app = crate::app::IndiEditApp::new("com.indomitusgroup.indiedit.sidebartest");
+    app.set_flags(gtk4::gio::ApplicationFlags::NON_UNIQUE);
+    app.register(gtk4::gio::Cancellable::NONE).unwrap();
+    let settings = Settings { session_restore: false, sidebar_on_right: true, ..Settings::default() };
+    let window = super::main_window::MainWindow::new(&app, &settings);
+    window.set_default_size(900, 500);
+    window.present();
+    pump(100);
+    let (left, right, sidebar) = window.sidebar_parts();
+    let buttons = || [(left.is_visible(), left.is_active()), (right.is_visible(), right.is_active())];
+    let ticked = || window.action_state("toggle-sidebar").and_then(|v| v.get::<bool>());
+
+    // On the right, with its button at the right end of the header bar.
+    assert!(window.sidebar_on_right());
+    assert_eq!(buttons(), [(false, true), (true, true)]);
+    assert_eq!(ticked(), Some(true));
+    let sidebar_x = |sidebar: &crate::ui::Sidebar| {
+        sidebar.compute_point(&window, &gtk4::graphene::Point::new(0.0, 0.0)).unwrap().x()
+    };
+    assert!(sidebar_x(&sidebar) > 450.0, "sidebar at {}", sidebar_x(&sidebar));
+
+    // Its button hides it, and View > Show Sidebar is unticked.
+    right.emit_clicked();
+    assert!(!sidebar.get_visible());
+    assert_eq!(buttons(), [(false, false), (true, false)]);
+    assert_eq!(ticked(), Some(false));
+    // Shown again some other way, the button and menu item follow.
+    sidebar.set_visible(true);
+    assert_eq!(buttons(), [(false, true), (true, true)]);
+    assert_eq!(ticked(), Some(true));
+    gtk4::prelude::ActionGroupExt::activate_action(&window, "toggle-sidebar", None);
+    assert!(!sidebar.get_visible());
+    gtk4::prelude::ActionGroupExt::activate_action(&window, "toggle-sidebar", None);
+    assert!(sidebar.get_visible());
+
+    // Moved to the left as the window shows, keeping its width.
+    pump(100);
+    let width = sidebar.width();
+    window.place_sidebar(false);
+    pump(100);
+    assert!(!window.sidebar_on_right());
+    assert_eq!(buttons(), [(true, true), (false, true)]);
+    assert!(sidebar_x(&sidebar) < 1.0, "sidebar at {}", sidebar_x(&sidebar));
+    assert!((sidebar.width() - width).abs() <= 2, "{} wide, was {}", sidebar.width(), width);
+    window.close();
 }
 
 /// A file opened as indiEdit starts (named on the command line, say) takes

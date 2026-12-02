@@ -10,7 +10,9 @@ A high-performance text editor for Linux, built with GTK4 and Rust.
 - **Syntax Highlighting**: Support for 50+ programming languages via GtkSourceView 5
 - **Tabbed Interface**: Multiple document editing with tab support
 - **Split Panes**: View multiple files side by side
-- **File Browser**: Integrated project sidebar for easy navigation
+- **File Browser**: Integrated project sidebar for easy navigation, on the
+  left or right of the window (Preferences ▸ Window), shown and hidden with
+  F9 or the button at its end of the header bar
 - **Terminal**: Built-in terminal emulator
 - **Global Search**: Search across all files with regular expression support
 - **Session Management**: Optionally restore previous session on startup
@@ -714,7 +716,7 @@ In the find field, Up and Down recall previous searches.
 ### View
 | Shortcut | Action |
 |----------|--------|
-| F9 | Toggle sidebar |
+| F9 | Show or hide the sidebar |
 | F4 | Toggle terminal |
 | F7 | Toggle preview |
 | Ctrl+Alt+Right | Split horizontally |

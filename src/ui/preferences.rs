@@ -33,6 +33,7 @@ impl PreferencesDialog {
         main_box.append(&notebook);
 
         Self::build_editor_page(&notebook, &settings, &main_window);
+        Self::build_window_page(&notebook, &settings, &main_window);
         Self::build_files_page(&notebook, &settings);
 
         let button_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
@@ -409,6 +410,37 @@ impl PreferencesDialog {
             apply(&mut s, btn.is_active());
             let _ = s.save();
         });
+    }
+
+    fn build_window_page(notebook: &gtk4::Notebook, settings: &Rc<RefCell<Settings>>, main_window: &Rc<MainWindow>) {
+        let scrolled = gtk4::ScrolledWindow::new();
+        scrolled.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
+        let page = gtk4::Box::new(gtk4::Orientation::Vertical, 16);
+        page.set_margin_all(16);
+
+        let frame = gtk4::Frame::new(Some("Layout"));
+        let content = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+        content.set_margin_all(12);
+
+        let side_row = Self::create_row("Sidebar position:");
+        let side = gtk4::DropDown::from_strings(&["Left", "Right"]);
+        side.set_selected(settings.borrow().sidebar_on_right as u32);
+        side_row.append(&side);
+        content.append(&side_row);
+        let settings_clone = settings.clone();
+        let main_window_clone = main_window.clone();
+        side.connect_selected_notify(move |side| {
+            let on_right = side.selected() == 1;
+            let mut s = settings_clone.borrow_mut();
+            s.sidebar_on_right = on_right;
+            let _ = s.save();
+            main_window_clone.place_sidebar(on_right);
+        });
+
+        frame.set_child(Some(&content));
+        page.append(&frame);
+        scrolled.set_child(Some(&page));
+        notebook.append_page(&scrolled, Some(&gtk4::Label::new(Some("Window"))));
     }
 
     fn build_files_page(notebook: &gtk4::Notebook, settings: &Rc<RefCell<Settings>>) {

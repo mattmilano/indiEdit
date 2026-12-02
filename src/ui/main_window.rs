@@ -39,6 +39,8 @@ impl MainWindow {
             }
         });
         window.setup_actions();
+        window.follow_sidebar_visibility();
+        window.place_sidebar(settings.sidebar_on_right);
         // Once every action exists.
         window.record_commands_in_macros();
         window.load_scripts();
@@ -84,13 +86,10 @@ impl MainWindow {
 
         let sidebar = Sidebar::new();
         sidebar.set_width_request(settings.sidebar_width);
-        content_paned.set_start_child(Some(&sidebar));
-        content_paned.set_resize_start_child(false);
-        content_paned.set_shrink_start_child(false);
         sidebar.set_visible(settings.sidebar_visible);
 
         let right_box = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
-        content_paned.set_end_child(Some(&right_box));
+        Self::arrange_sidebar(&content_paned, sidebar.upcast_ref(), right_box.upcast_ref(), settings.sidebar_on_right);
 
         let editor_terminal_paned = gtk4::Paned::new(gtk4::Orientation::Vertical);
         editor_terminal_paned.set_vexpand(true);
@@ -710,6 +709,19 @@ impl MainWindow {
     fn create_header_bar(&self) -> gtk4::HeaderBar {
         let header = gtk4::HeaderBar::new();
 
+        // A button to show or hide the sidebar, at the end of the bar on the
+        // sidebar's side (only one of the two shows).
+        let sidebar_toggle = |icon: &str| {
+            let button = gtk4::ToggleButton::new();
+            button.set_icon_name(icon);
+            button.set_tooltip_text(Some("Show Sidebar (F9)"));
+            button.set_action_name(Some("win.toggle-sidebar"));
+            button
+        };
+        let left_toggle = sidebar_toggle("sidebar-show-symbolic");
+        let right_toggle = sidebar_toggle("sidebar-show-right-symbolic");
+        header.pack_start(&left_toggle);
+
         let new_btn = gtk4::Button::from_icon_name("document-new-symbolic");
         new_btn.set_tooltip_text(Some("New File (Ctrl+N)"));
         new_btn.set_action_name(Some("win.new-file"));
@@ -745,7 +757,7 @@ impl MainWindow {
         menu.append_section(None, &edit_section);
 
         let view_section = gio::Menu::new();
-        view_section.append(Some("Toggle Sidebar"), Some("win.toggle-sidebar"));
+        view_section.append(Some("Show Sidebar"), Some("win.toggle-sidebar"));
         view_section.append(Some("Toggle Terminal"), Some("win.toggle-terminal"));
         view_section.append(Some("Split Horizontally"), Some("win.split-horizontal"));
         view_section.append(Some("Split Vertically"), Some("win.split-vertical"));
@@ -759,6 +771,8 @@ impl MainWindow {
 
         menu_btn.set_menu_model(Some(&menu));
         header.pack_end(&menu_btn);
+        header.pack_end(&right_toggle);
+        self.imp().sidebar_toggles.replace(Some((left_toggle, right_toggle)));
 
         header
     }
@@ -964,7 +978,7 @@ impl MainWindow {
 
         // View menu
         let view_menu = gio::Menu::new();
-        view_menu.append(Some("Toggle Sidebar"), Some("win.toggle-sidebar"));
+        view_menu.append(Some("Show Sidebar"), Some("win.toggle-sidebar"));
         view_menu.append(Some("Toggle Terminal"), Some("win.toggle-terminal"));
         view_menu.append(Some("Toggle Preview"), Some("win.toggle-preview"));
         view_menu.append(Some("Vi Mode"), Some("win.vim-mode"));
@@ -1234,7 +1248,10 @@ impl MainWindow {
             })
             .build();
 
+        // On while the sidebar shows, so its menu item and header bar button
+        // show that.
         let action_toggle_sidebar = gio::ActionEntry::builder("toggle-sidebar")
+            .state(true.to_variant())
             .activate(|win: &Self, _, _| {
                 win.toggle_sidebar();
             })
@@ -2247,7 +2264,7 @@ impl MainWindow {
         settings.window_maximized = self.is_maximized();
 
         if let Some(sidebar) = self.imp().sidebar.borrow().as_ref() {
-            settings.sidebar_visible = sidebar.is_visible();
+            settings.sidebar_visible = sidebar.get_visible();
         }
 
         if let Some(terminal) = self.imp().terminal.borrow().as_ref() {
@@ -5047,8 +5064,79 @@ impl MainWindow {
 
     fn toggle_sidebar(&self) {
         if let Some(sidebar) = self.imp().sidebar.borrow().as_ref() {
-            sidebar.set_visible(!sidebar.is_visible());
+            sidebar.set_visible(!sidebar.get_visible());
         }
+    }
+
+    /// Keep Show Sidebar (its menu item and header bar button) on while the
+    /// sidebar shows, however it came to be shown or hidden.
+    fn follow_sidebar_visibility(&self) {
+        let Some(sidebar) = self.imp().sidebar.borrow().clone() else { return };
+        let window = self.downgrade();
+        let update = move |sidebar: &Sidebar| {
+            let Some(window) = window.upgrade() else { return };
+            if let Some(action) = window.lookup_action("toggle-sidebar").and_downcast::<gio::SimpleAction>() {
+                action.set_state(&sidebar.get_visible().to_variant());
+            }
+        };
+        update(&sidebar);
+        sidebar.connect_visible_notify(update);
+    }
+
+    /// Put `sidebar` on the left or right of `paned`, and `rest` (the editors
+    /// and everything with them) on the other side, taking up the room the
+    /// window gains or loses.
+    fn arrange_sidebar(paned: &gtk4::Paned, sidebar: &gtk4::Widget, rest: &gtk4::Widget, on_right: bool) {
+        paned.set_start_child(None::<&gtk4::Widget>);
+        paned.set_end_child(None::<&gtk4::Widget>);
+        let (start, end) = if on_right { (rest, sidebar) } else { (sidebar, rest) };
+        paned.set_start_child(Some(start));
+        paned.set_end_child(Some(end));
+        paned.set_resize_start_child(on_right);
+        paned.set_resize_end_child(!on_right);
+        paned.set_shrink_start_child(false);
+        paned.set_shrink_end_child(false);
+    }
+
+    /// Move the sidebar to the window's right or left, keeping its width,
+    /// with its header bar button at that end of the bar.
+    pub fn place_sidebar(&self, on_right: bool) {
+        let imp = self.imp();
+        if let Some((left, right)) = imp.sidebar_toggles.borrow().as_ref() {
+            left.set_visible(!on_right);
+            right.set_visible(on_right);
+        }
+        let (Some(paned), Some(sidebar)) = (imp.content_paned.borrow().clone(), imp.sidebar.borrow().clone()) else {
+            return;
+        };
+        let sidebar: gtk4::Widget = sidebar.upcast();
+        let (start, end) = (paned.start_child(), paned.end_child());
+        if (if on_right { &end } else { &start }).as_ref() == Some(&sidebar) {
+            return;
+        }
+        let Some(rest) = [start, end].into_iter().flatten().find(|c| *c != sidebar) else { return };
+        let width = sidebar.width().max(sidebar.width_request());
+        Self::arrange_sidebar(&paned, &sidebar, &rest, on_right);
+        if paned.width() > 0 {
+            paned.set_position(if on_right { paned.width() - width } else { width });
+        }
+    }
+
+    /// Which side the sidebar is on (true for the right), for tests.
+    #[cfg(test)]
+    pub(crate) fn sidebar_on_right(&self) -> bool {
+        let imp = self.imp();
+        let paned = imp.content_paned.borrow().clone().unwrap();
+        let sidebar = imp.sidebar.borrow().clone().unwrap();
+        paned.end_child().as_ref() == Some(sidebar.upcast_ref())
+    }
+
+    /// The header bar's sidebar buttons (for a sidebar on the left, and on
+    /// the right), and the sidebar, for tests.
+    #[cfg(test)]
+    pub(crate) fn sidebar_parts(&self) -> (gtk4::ToggleButton, gtk4::ToggleButton, Sidebar) {
+        let (left, right) = self.imp().sidebar_toggles.borrow().clone().unwrap();
+        (left, right, self.imp().sidebar.borrow().clone().unwrap())
     }
 
     fn toggle_terminal(&self) {
@@ -5181,6 +5269,7 @@ impl MainWindow {
         if let Some(tab_view) = self.imp().tab_view.borrow().as_ref() {
             tab_view.update_settings(settings);
         }
+        self.place_sidebar(settings.sidebar_on_right);
         // Reconfigure auto-save timer when settings change
         self.setup_auto_save();
         let servers = crate::lsp::manager();
@@ -5914,6 +6003,9 @@ mod imp {
         pub search_bar: RefCell<Option<SearchBar>>,
         pub status_bar: RefCell<Option<StatusBar>>,
         pub content_paned: RefCell<Option<gtk4::Paned>>,
+        /// The header bar's sidebar buttons: the one for a sidebar on the left,
+        /// and the one for a sidebar on the right.
+        pub sidebar_toggles: RefCell<Option<(gtk4::ToggleButton, gtk4::ToggleButton)>>,
         pub editor_terminal_paned: RefCell<Option<gtk4::Paned>>,
         pub auto_save_source_id: RefCell<Option<glib::SourceId>>,
         pub recent_files_menu: RefCell<Option<gio::Menu>>,

@@ -15,6 +15,8 @@ pub struct Settings {
     pub window_maximized: bool,
     pub sidebar_visible: bool,
     pub sidebar_width: i32,
+    /// Show the sidebar on the window's right instead of its left.
+    pub sidebar_on_right: bool,
     pub terminal_visible: bool,
     pub terminal_height: i32,
     pub show_line_numbers: bool,
@@ -65,6 +67,7 @@ impl Default for Settings {
             window_maximized: false,
             sidebar_visible: true,
             sidebar_width: 250,
+            sidebar_on_right: false,
             terminal_visible: false,
             terminal_height: 200,
             show_line_numbers: true,
