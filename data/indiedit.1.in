@@ -1,0 +1,70 @@
+.TH INDIEDIT 1 "" "indiEdit @VERSION@" "User Commands"
+.SH NAME
+indiedit \- text and code editor
+.SH SYNOPSIS
+.B indiedit
+.RI [ OPTION ...]
+.RI [ FILE | FOLDER | PROJECT | URI ...]
+.SH DESCRIPTION
+.B indiEdit
+is a text and code editor for developers and power users, built with
+GTK\ 4 and GtkSourceView.
+It has syntax highlighting, tabs and split panes, a file browser and
+projects, search and replace across files, a built-in terminal, builds,
+language servers, Git, spell checking, snippets, macros, multiple
+cursors, a debugger, scripts, and editing of remote files.
+.PP
+Files named on the command line open in tabs.
+A folder opens in the sidebar, and a file ending in
+.I .indiedit-project
+opens that project.
+A URI such as
+.I sftp://user@host/path/file
+opens a remote file through GVfs.
+If indiEdit is already running, they open in its window.
+.PP
+Help, Keyboard Shortcuts lists every shortcut.
+.SH OPTIONS
+.TP
+.BR \-h ", " \-\-help
+Show the options.
+.TP
+.B \-\-help\-all
+Show all options, including GTK's and GApplication's.
+.TP
+.B \-\-help\-gapplication
+Show GApplication's options.
+.SH ENVIRONMENT
+.TP
+.B RUST_LOG
+How much indiEdit reports on standard error:
+.BR error ,
+.BR warn " (the default),"
+.BR info " or"
+.BR debug .
+.SH FILES
+.TP
+.I ~/.config/indiedit/
+Settings
+.RI ( settings.toml ),
+the last session
+.RI ( session.json ),
+snippets, macros, build and debug commands, the personal spelling
+dictionary, recent files and projects, and the
+.I scripts
+and
+.I plugins
+folders.
+It is
+.I $XDG_CONFIG_HOME/indiedit/
+when
+.B XDG_CONFIG_HOME
+is set.
+.TP
+.I ~/.cache/indiedit/remote/
+Local copies of remote files being edited.
+.SH SEE ALSO
+.BR git (1),
+.BR gdb (1)
+.PP
+https://github.com/mattmilano/indiEdit

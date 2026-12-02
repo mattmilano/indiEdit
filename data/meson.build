@@ -50,4 +50,12 @@ if compile_schemas.found()
   )
 endif
 
+man_conf = configuration_data()
+man_conf.set('VERSION', meson.project_version())
+install_man(configure_file(
+  input: 'indiedit.1.in',
+  output: 'indiedit.1',
+  configuration: man_conf,
+))
+
 subdir('icons')

@@ -50,6 +50,8 @@ root=$work/root
 meson setup "$work/build" "$src" --prefix=/usr --buildtype=release
 meson compile -C "$work/build"
 DESTDIR="$root" meson install -C "$work/build" --no-rebuild
+# Debian keeps manual pages compressed.
+find "$root/usr/share/man" -type f -name '*.[0-9]' -exec gzip -9n {} +
 
 doc=$root/usr/share/doc/indiedit
 mkdir -p "$doc"
