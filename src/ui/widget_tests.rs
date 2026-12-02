@@ -122,6 +122,22 @@ fn widgets() {
     super::remote_tests::check_remote_documents();
     super::debug_tests::check_debugging_in_window();
     super::script_tests::check_scripts();
+    check_app_icon();
+}
+
+/// The application's icon comes with the program: GTK finds it (and its
+/// symbolic form) without its being installed, and windows carry it.
+fn check_app_icon() {
+    let app = crate::app::IndiEditApp::new("com.indomitusgroup.indiedit.icontest");
+    app.set_flags(gtk4::gio::ApplicationFlags::NON_UNIQUE);
+    app.register(gtk4::gio::Cancellable::NONE).unwrap();
+    let theme = gtk4::IconTheme::for_display(&gtk4::gdk::Display::default().unwrap());
+    for name in [crate::app::ICON_NAME, "com.indomitusgroup.indiedit-symbolic"] {
+        assert!(theme.has_icon(name), "{name} is not found");
+        let icon = theme.lookup_icon(name, &[], 64, 1, gtk4::TextDirection::Ltr, gtk4::IconLookupFlags::empty());
+        assert_eq!(icon.icon_name().map(|p| p.to_string_lossy().to_string()).as_deref(), Some(name));
+    }
+    assert_eq!(gtk4::Window::default_icon_name().as_deref(), Some(crate::app::ICON_NAME));
 }
 
 /// Snippets: a trigger and Tab, places to type, the selection kept, the

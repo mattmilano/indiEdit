@@ -1,7 +1,10 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <gresources>
+  <!-- Under the application's resource path, where GTK looks for its icons
+       (as icons/scalable/apps/..., the hicolor layout without "hicolor"),
+       so they show even when indiEdit runs without being installed. -->
   <gresource prefix="/com/indomitusgroup/indiedit">
-    <file compressed="true" preprocess="xml-stripblanks">icons/hicolor/scalable/apps/com.indomitusgroup.indiedit.svg</file>
-    <file compressed="true" preprocess="xml-stripblanks">icons/hicolor/symbolic/apps/com.indomitusgroup.indiedit-symbolic.svg</file>
+    <file compressed="true" alias="icons/scalable/apps/com.indomitusgroup.indiedit.svg">icons/hicolor/scalable/apps/com.indomitusgroup.indiedit.svg</file>
+    <file compressed="true" alias="icons/scalable/apps/com.indomitusgroup.indiedit-symbolic.svg">icons/hicolor/symbolic/apps/com.indomitusgroup.indiedit-symbolic.svg</file>
   </gresource>
 </gresources>

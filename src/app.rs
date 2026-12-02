@@ -19,11 +19,25 @@ glib::wrapper! {
         @implements gio::ActionGroup, gio::ActionMap;
 }
 
+/// The application's icon, as its icon theme knows it.
+pub const ICON_NAME: &str = "com.indomitusgroup.indiedit";
+
+/// The resources compiled into the program (its icons), once.
+pub fn register_resources() {
+    static REGISTERED: std::sync::Once = std::sync::Once::new();
+    REGISTERED.call_once(|| {
+        gio::resources_register_include!("indiedit.gresource").expect("the compiled-in resources");
+    });
+}
+
 impl IndiEditApp {
     pub fn new(app_id: &str) -> Self {
+        register_resources();
         glib::Object::builder()
             .property("application-id", app_id)
             .property("flags", gio::ApplicationFlags::HANDLES_OPEN)
+            // Where its icons are, whatever its id (tests use others).
+            .property("resource-base-path", "/com/indomitusgroup/indiedit")
             .build()
     }
 
@@ -209,7 +223,7 @@ impl IndiEditApp {
     fn show_about_dialog(&self) {
         let dialog = gtk4::AboutDialog::builder()
             .program_name("indiEdit")
-            .logo_icon_name("com.indomitusgroup.indiedit")
+            .logo_icon_name(ICON_NAME)
             .version(env!("CARGO_PKG_VERSION"))
             .license_type(gtk4::License::Gpl30)
             .website("https://github.com/mattmilano/indiEdit")
@@ -374,6 +388,8 @@ mod imp {
 
         fn startup(&self) {
             self.parent_startup();
+            // Every window's icon (in a taskbar, say).
+            gtk4::Window::set_default_icon_name(super::ICON_NAME);
             let settings = Settings::load();
             crate::lsp::manager().set_enabled(settings.language_servers);
             self.obj().set_vim_keys(settings.vim_mode);

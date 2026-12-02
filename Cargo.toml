@@ -34,6 +34,9 @@ libc = "0.2"
 futures-channel = "0.3"
 spellbook = "0.4"
 
+[build-dependencies]
+glib-build-tools = "0.20"
+
 [profile.release]
 lto = true
 codegen-units = 1
