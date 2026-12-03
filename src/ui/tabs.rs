@@ -109,14 +109,14 @@ impl TabView {
             editor.set_language(&settings.new_document_language);
         }
 
-        let counter = {
-            let mut c = self.imp().untitled_counter.borrow_mut();
-            *c += 1;
-            *c
-        };
-
-        let title = format!("Untitled {}", counter);
-        self.add_tab(&title, editor, None);
+        // "Untitled", numbered only beside other untitled documents.
+        let taken: Vec<String> = self
+            .editors()
+            .iter()
+            .filter(|e| self.path_of(e).is_none())
+            .map(|e| self.title_of(e))
+            .collect();
+        self.add_tab(&untitled_name(&taken), editor, None);
     }
 
     pub fn open_file(&self, path: &Path) {
@@ -160,11 +160,6 @@ impl TabView {
         let replaced = path.as_ref().and_then(|_| self.placeholder());
         self.append_tab(title, editor, path);
         if let Some(blank) = replaced {
-            // Its number is free again.
-            let counter = *self.imp().untitled_counter.borrow();
-            if self.title_of(&blank) == format!("Untitled {}", counter) {
-                self.imp().untitled_counter.replace(counter - 1);
-            }
             self.remove_tab(blank.upcast_ref());
         }
     }
@@ -958,6 +953,17 @@ pub enum CloseChoice {
     Save,
 }
 
+/// The name for a new document beside untitled ones named `taken`:
+/// "Untitled", or, when that is in use, the lowest "Untitled 2", "Untitled
+/// 3"... that is free. (So it is plain "Untitled" unless another untitled
+/// document is open.)
+pub fn untitled_name(taken: &[String]) -> String {
+    std::iter::once("Untitled".to_string())
+        .chain((2..).map(|n| format!("Untitled {n}")))
+        .find(|name| !taken.contains(name))
+        .unwrap()
+}
+
 /// Tabs show up to this many characters of their title, then "…".
 const TAB_TITLE_CHARS: usize = 50;
 
@@ -990,7 +996,6 @@ mod imp {
         pub editors: RefCell<Vec<EditorView>>,
         /// Weak, so a closed tab's editor is freed.
         pub active_editor: glib::WeakRef<EditorView>,
-        pub untitled_counter: RefCell<u32>,
         pub default_folder: RefCell<Option<Box<dyn Fn() -> Option<PathBuf>>>>,
         pub current_changed: RefCell<Option<Box<dyn Fn(&EditorView)>>>,
         pub saved: RefCell<Option<Box<dyn Fn(&EditorView, &Path)>>>,
@@ -1006,7 +1011,6 @@ mod imp {
                 file_paths: RefCell::new(HashMap::new()),
                 editors: RefCell::new(Vec::new()),
                 active_editor: glib::WeakRef::new(),
-                untitled_counter: RefCell::new(0),
                 default_folder: RefCell::new(None),
                 current_changed: RefCell::new(None),
                 saved: RefCell::new(None),
@@ -1030,4 +1034,20 @@ mod imp {
 
     impl WidgetImpl for TabView {}
     impl BoxImpl for TabView {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::untitled_name;
+
+    #[test]
+    fn untitled_is_numbered_only_beside_other_untitled_documents() {
+        let taken = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        assert_eq!(untitled_name(&[]), "Untitled");
+        assert_eq!(untitled_name(&taken(&["Untitled"])), "Untitled 2");
+        assert_eq!(untitled_name(&taken(&["Untitled", "Untitled 2"])), "Untitled 3");
+        // The lowest free one: a closed or saved document's name is free again.
+        assert_eq!(untitled_name(&taken(&["Untitled 2"])), "Untitled");
+        assert_eq!(untitled_name(&taken(&["Untitled", "Untitled 3"])), "Untitled 2");
+    }
 }

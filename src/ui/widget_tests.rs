@@ -930,7 +930,7 @@ fn check_launch_with_file() {
     app.register(gtk4::gio::Cancellable::NONE).unwrap();
     let settings = Settings { session_restore: false, ..Settings::default() };
     let window = super::main_window::MainWindow::new(&app, &settings);
-    assert_eq!(window.tab_titles(), ["Untitled 1"]);
+    assert_eq!(window.tab_titles(), ["Untitled"]);
     window.open_file(&tree.path().join("hello.rs"));
     assert_eq!(window.tab_titles(), ["hello.rs"]);
     window.close();
@@ -952,12 +952,20 @@ fn check_blank_tab_replaced() {
     tabs.add_new_file();
     tabs.open_file(&tree.path().join("a.txt"));
     assert_eq!(titles(), ["a.txt"]);
-    // Its number is free again.
+    // Its name is free again.
     tabs.add_new_file();
-    assert_eq!(titles(), ["a.txt", "Untitled 1"]);
+    assert_eq!(titles(), ["a.txt", "Untitled"]);
     // An empty document beside others stays.
     tabs.open_file(&tree.path().join("b.txt"));
-    assert_eq!(titles(), ["a.txt", "Untitled 1", "b.txt"]);
+    assert_eq!(titles(), ["a.txt", "Untitled", "b.txt"]);
+    // Another untitled document beside it is numbered; once the first is
+    // saved, a new one is plain "Untitled" again.
+    tabs.add_new_file();
+    assert_eq!(titles(), ["a.txt", "Untitled", "b.txt", "Untitled 2"]);
+    let first = tabs.editors()[1].clone();
+    tabs.save_editor(&first, &tree.path().join("article.md")).unwrap();
+    tabs.add_new_file();
+    assert_eq!(titles(), ["a.txt", "article.md", "b.txt", "Untitled 2", "Untitled"]);
 
     // Nor does one with text in it, alone or not.
     let lone = TabView::new(&Settings::default());
@@ -965,7 +973,7 @@ fn check_blank_tab_replaced() {
     lone.add_new_file();
     type_at_end(&lone.current_editor().unwrap(), "notes\n");
     lone.open_file(&tree.path().join("c.txt"));
-    assert_eq!(lone.editors().iter().map(|e| lone.title_of(e)).collect::<Vec<_>>(), ["Untitled 1", "c.txt"]);
+    assert_eq!(lone.editors().iter().map(|e| lone.title_of(e)).collect::<Vec<_>>(), ["Untitled", "c.txt"]);
     window.close();
 }
 
@@ -2212,7 +2220,7 @@ fn check_unsaved_changes() {
     let draft = tabs.current_editor().expect("untitled document");
     type_at_end(&draft, "draft\n");
     assert_eq!(tabs.unsaved_editors(), vec![draft.clone()]);
-    assert_eq!(tabs.title_of(&draft), "Untitled 1");
+    assert_eq!(tabs.title_of(&draft), "Untitled");
     assert_eq!(tabs.auto_save(), 0);
 
     // A save that fails leaves the document unsaved and where it was.
