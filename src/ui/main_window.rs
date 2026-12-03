@@ -56,6 +56,9 @@ impl MainWindow {
                         window.show_document_state(editor);
                     }
                     window.run_save_scripts(editor, path);
+                    // A document written here and saved is as recent as
+                    // one opened.
+                    window.add_to_recent_files(path);
                 }
             });
         }
@@ -159,6 +162,8 @@ impl MainWindow {
         self.imp().terminal.replace(Some(terminal));
         self.imp().search_bar.replace(Some(search_bar));
         self.imp().preview_scrolled.replace(Some(preview_scrolled));
+        // As wide as it was last left.
+        self.imp().preview_width.set(settings.preview_width.max(0));
         self.style_preview(settings);
         self.imp().preview_label.replace(Some(preview_label));
         self.imp().status_bar.replace(Some(status_bar));
@@ -2343,6 +2348,10 @@ impl MainWindow {
         settings.window_width = width;
         settings.window_height = height;
         settings.window_maximized = self.is_maximized();
+        self.remember_preview_width();
+        if self.imp().preview_width.get() > 0 {
+            settings.preview_width = self.imp().preview_width.get();
+        }
         // Where it was before being maximized, if it is.
         if !self.is_maximized() {
             if let Some((x, y)) = crate::ui::window_place::position(self.upcast_ref()) {
@@ -2467,7 +2476,15 @@ impl MainWindow {
         if let Err(e) = recent.save() {
             log::warn!("Failed to save recent files: {}", e);
         }
-        self.populate_recent_files_menu();
+        // Every window's Open Recent, not only this one's.
+        let windows = self.application().map(|app| app.windows()).unwrap_or_default();
+        let mut others: Vec<MainWindow> = windows.into_iter().filter_map(|w| w.downcast::<MainWindow>().ok()).collect();
+        if !others.contains(self) {
+            others.push(self.clone());
+        }
+        for window in others {
+            window.populate_recent_files_menu();
+        }
     }
 
     fn populate_recent_files_menu(&self) {
@@ -4462,6 +4479,22 @@ impl MainWindow {
     #[cfg(test)]
     pub(crate) fn sidebar_folder(&self) -> Option<PathBuf> {
         self.imp().sidebar.borrow().as_ref().and_then(|s| s.current_directory())
+    }
+
+    /// The Open Recent menu's files, for tests.
+    #[cfg(test)]
+    pub(crate) fn recent_file_labels(&self) -> Vec<String> {
+        let Some(menu) = self.imp().recent_files_menu.borrow().clone() else { return Vec::new() };
+        (0..menu.n_items())
+            .filter_map(|i| menu.item_attribute_value(i, "label", None).and_then(|v| v.get::<String>()))
+            .collect()
+    }
+
+    /// Save the document in front as `path`, as Save As does, for tests.
+    #[cfg(test)]
+    pub(crate) fn save_current_as(&self, path: &Path) {
+        let tabs = self.imp().tab_view.borrow().clone().unwrap();
+        tabs.save_editor(&self.current_editor().unwrap(), path).unwrap();
     }
 
     /// The Open Recent Project menu's labels, for tests.

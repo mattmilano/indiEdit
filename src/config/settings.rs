@@ -18,6 +18,9 @@ pub struct Settings {
     pub window_y: Option<i32>,
     pub sidebar_visible: bool,
     pub sidebar_width: i32,
+    /// How wide the Markdown preview was last left, in pixels (0 until it
+    /// has been shown).
+    pub preview_width: i32,
     /// Show the sidebar on the window's right instead of its left.
     pub sidebar_on_right: bool,
     /// Show the header bar (the buttons above the menus); without it the
@@ -85,6 +88,7 @@ impl Default for Settings {
             window_y: None,
             sidebar_visible: true,
             sidebar_width: 250,
+            preview_width: 0,
             sidebar_on_right: false,
             show_header_bar: true,
             terminal_visible: false,

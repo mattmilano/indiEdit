@@ -140,6 +140,85 @@ fn widgets() {
     check_word_count();
     check_tab_widths();
     check_new_document_focus();
+    check_recent_files();
+    check_preview_width();
+}
+
+/// A document written here and saved goes into Open Recent, as one opened
+/// does, and is there the next time.
+fn check_recent_files() {
+    let tree = TempTree::new(&[]);
+    tree.write("notes.txt", "notes\n");
+    let app = crate::app::IndiEditApp::new("com.indomitusgroup.indiedit.recenttest");
+    app.set_flags(gtk4::gio::ApplicationFlags::NON_UNIQUE);
+    app.register(gtk4::gio::Cancellable::NONE).unwrap();
+    let settings = Settings { session_restore: false, ..Settings::default() };
+    let window = super::main_window::MainWindow::new(&app, &settings);
+    window.present();
+    gtk4::prelude::ActionGroupExt::activate_action(&window, "clear-recent-files", None);
+    assert_eq!(window.recent_file_labels(), ["No Recent Files"]);
+
+    type_at_end(&window.current_editor().unwrap(), "An article.\n");
+    window.save_current_as(&tree.path().join("article.md"));
+    assert_eq!(window.recent_file_labels(), ["article.md"]);
+    window.open_file(&tree.path().join("notes.txt"));
+    assert_eq!(window.recent_file_labels(), ["notes.txt", "article.md"]);
+    // Saved again, it is the most recent.
+    let article = window.current_editor().unwrap();
+    gtk4::prelude::ActionGroupExt::activate_action(&window, "prev-tab", None);
+    type_at_end(&window.current_editor().unwrap(), "More.\n");
+    window.save_current_as(&tree.path().join("article.md"));
+    assert_eq!(window.recent_file_labels(), ["article.md", "notes.txt"]);
+    let _ = article;
+
+    // A window made afresh (as at the next start) has them.
+    let next = super::main_window::MainWindow::new(&app, &settings);
+    assert_eq!(next.recent_file_labels(), ["article.md", "notes.txt"]);
+    next.close();
+    window.close();
+}
+
+/// The preview is as wide as it was last left, from one start to the next,
+/// wider than the document if it was (then it takes the whole of it).
+fn check_preview_width() {
+    let app = crate::app::IndiEditApp::new("com.indomitusgroup.indiedit.previewwidth");
+    app.set_flags(gtk4::gio::ApplicationFlags::NON_UNIQUE);
+    app.register(gtk4::gio::Cancellable::NONE).unwrap();
+    let open = |preview_width: i32| {
+        let settings = Settings { session_restore: false, preview_width, sidebar_visible: false, ..Settings::default() };
+        settings.save().unwrap();
+        let window = super::main_window::MainWindow::new(&app, &settings);
+        window.set_default_size(1200, 500);
+        window.present();
+        let editor = window.current_editor().unwrap();
+        editor.set_text("# Title\n\nText.\n");
+        // (Nothing to save, so it closes without asking.)
+        editor.text_buffer().unwrap().set_modified(false);
+        gtk4::prelude::ActionGroupExt::activate_action(&window, "toggle-preview", None);
+        pump(400);
+        let scrolled = window.preview_label().parent().unwrap().parent().unwrap();
+        let paned = scrolled.parent().and_downcast::<gtk4::Paned>().unwrap();
+        (window, scrolled, paned)
+    };
+    let (window, scrolled, paned) = open(600);
+    assert!((scrolled.width() - 600).abs() <= 2, "{} wide", scrolled.width());
+    // Dragged wider, and closed: that is kept.
+    paned.set_position(paned.width() - 750);
+    pump(200);
+    window.close();
+    pump(100);
+    let kept = Settings::load().preview_width;
+    assert!((kept - 750).abs() <= 2, "kept {kept}");
+
+    let (window, scrolled, paned) = open(kept);
+    assert!((scrolled.width() - 750).abs() <= 2, "{} wide", scrolled.width());
+    window.close();
+    // Wider than the document: all of it, but the text's narrowest (its
+    // line numbers).
+    let (window, _, paned) = open(5000);
+    let (narrowest, _, _, _) = paned.start_child().unwrap().measure(gtk4::Orientation::Horizontal, -1);
+    assert!(paned.position() <= narrowest.max(1), "{} for the text, which needs {narrowest}", paned.position());
+    window.close();
 }
 
 /// A new document takes the keyboard focus, ready to type in, from wherever

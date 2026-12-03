@@ -1334,7 +1334,9 @@ impl EditorView {
             if total <= 0 {
                 return glib::ControlFlow::Continue;
             }
-            paned.set_position((total - width).max(total / 4));
+            // (Wider than the document, it takes the whole of it, as it
+            // was left.)
+            paned.set_position((total - width).max(0));
             glib::ControlFlow::Break
         });
     }
