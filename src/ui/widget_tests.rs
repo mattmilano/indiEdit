@@ -181,6 +181,23 @@ fn check_invisible_characters() {
     buffer.insert_at_cursor("\u{200b}");
     assert!(editor.text().starts_with('\u{200b}'));
 
+    // A middle click's paste (of what is selected elsewhere).
+    editor.set_text("Before\n");
+    gtk4::prelude::WidgetExt::primary_clipboard(&view).set_text(copied);
+    crate::editor::cursors::paste_selection_at(&editor, &buffer.end_iter());
+    assert!(pump_until(|| editor.text().len() > "Before\n".len(), 3000), "pasted by the middle button");
+    assert_eq!(editor.text(), format!("Before\n{cleaned}"));
+    buffer.insert_at_cursor("\u{200b}x");
+    assert!(editor.text().ends_with("\u{200b}x"), "and typing after it is left alone");
+
+    // Several carets' paste, a line at each.
+    editor.set_text("\n\n");
+    buffer.place_cursor(&buffer.start_iter());
+    crate::editor::cursors::toggle_at(&editor, &buffer.iter_at_line(1).unwrap());
+    crate::editor::cursors::paste_text(&editor, "\u{200c}> one\n\u{200c}> two");
+    assert_eq!(editor.text(), "> one\n> two\n");
+    crate::editor::cursors::clear(&editor);
+
     // Zap Gremlins: every invisible character, but an emoji's joiners.
     editor.set_text("\u{200c}> Hi\u{200b} there\nA family: 👨\u{200d}👩\u{200d}👧\n");
     gtk4::prelude::ActionGroupExt::activate_action(&window, "text-zap-gremlins", None);

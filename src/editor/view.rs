@@ -1372,6 +1372,16 @@ impl EditorView {
         self.imp().notice_callback.replace(Some(Box::new(callback)));
     }
 
+    /// Make what `insert` puts in a paste, cleaned as pasted text is (for
+    /// pastes made other than through GTK's: the middle button's, and that
+    /// of several carets).
+    pub(crate) fn as_paste<R>(&self, insert: impl FnOnce() -> R) -> R {
+        let was = self.imp().pasting.replace(true);
+        let result = insert();
+        self.imp().pasting.set(was);
+        result
+    }
+
     /// Say `text` in the status bar.
     pub(crate) fn notice(&self, text: &str) {
         self.notice_for_cursors(text);

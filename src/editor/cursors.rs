@@ -643,6 +643,10 @@ pub fn cut(editor: &EditorView) {
 /// Paste `text` at the carets: a line to each when it has one per caret,
 /// otherwise all of it at each.
 pub fn paste_text(editor: &EditorView, text: &str) {
+    editor.as_paste(|| paste_at_carets(editor, text));
+}
+
+fn paste_at_carets(editor: &EditorView, text: &str) {
     let Some(view) = view_of(editor) else { return };
     let lines: Vec<&str> = text.strip_suffix('\n').unwrap_or(text).split('\n').collect();
     let carets = view.carets().len() + 1;
@@ -672,6 +676,34 @@ pub fn paste(editor: &EditorView) {
     view.clipboard().read_text_async(gio::Cancellable::NONE, move |result| {
         if let (Some(editor), Ok(Some(text))) = (target.upgrade(), result) {
             paste_text(&editor, &text);
+        }
+    });
+}
+
+/// The place in `view`'s text nearest buffer position (`x`, `y`): the
+/// character there, or, past the end of a line or the text (or in an empty
+/// document), the end of the line beside it.
+fn nearest(view: &CaretView, x: i32, y: i32) -> gtk4::TextIter {
+    if let Some(at) = view.iter_at_location(x, y) {
+        return at;
+    }
+    let (mut at, _) = view.line_at_y(y);
+    if x > 0 && !at.ends_line() {
+        at.forward_to_line_end();
+    }
+    at
+}
+
+/// Paste what is selected elsewhere (the primary selection) at `at`, as a
+/// middle click does on X: cleaned as other pastes are.
+pub fn paste_selection_at(editor: &EditorView, at: &gtk4::TextIter) {
+    let Some(view) = view_of(editor) else { return };
+    view.buffer().place_cursor(at);
+    let target = editor.downgrade();
+    view.primary_clipboard().read_text_async(gio::Cancellable::NONE, move |result| {
+        let (Some(editor), Ok(Some(text))) = (target.upgrade(), result) else { return };
+        if let Some(buffer) = editor.text_buffer() {
+            editor.as_paste(|| buffer.insert_interactive_at_cursor(&text, true));
         }
     });
 }
@@ -742,16 +774,7 @@ pub fn setup_mouse(editor: &EditorView, view: &CaretView) {
         if !enabled {
             return;
         }
-        let Some(at) = view.iter_at_location(from.0, from.1) else { return };
-        let buffer = view.buffer();
-        buffer.place_cursor(&at);
-        let target = editor.downgrade();
-        view.primary_clipboard().read_text_async(gio::Cancellable::NONE, move |result| {
-            let (Some(editor), Ok(Some(text))) = (target.upgrade(), result) else { return };
-            if let Some(buffer) = editor.text_buffer() {
-                buffer.insert_interactive_at_cursor(&text, true);
-            }
-        });
+        paste_selection_at(&editor, &nearest(&view, from.0, from.1));
     });
     view.add_controller(drag);
 }
