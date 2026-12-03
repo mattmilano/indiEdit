@@ -159,7 +159,7 @@ impl MainWindow {
         self.imp().terminal.replace(Some(terminal));
         self.imp().search_bar.replace(Some(search_bar));
         self.imp().preview_scrolled.replace(Some(preview_scrolled));
-        self.style_preview(&settings.color_scheme);
+        self.style_preview(settings);
         self.imp().preview_label.replace(Some(preview_label));
         self.imp().status_bar.replace(Some(status_bar));
 
@@ -5387,20 +5387,28 @@ impl MainWindow {
     /// Colour the preview pane as the colour scheme `scheme` colours the
     /// editor's text, rather than as the desktop theme would: a light editor
     /// in a dark theme gets a light preview.
-    fn style_preview(&self, scheme: &str) {
-        let existing = self.imp().preview_css.borrow().clone();
-        let provider = existing.unwrap_or_else(|| {
-            let provider = gtk4::CssProvider::new();
-            gtk4::style_context_add_provider_for_display(
-                &WidgetExt::display(self),
-                &provider,
-                gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
-            );
-            self.imp().preview_css.replace(Some(provider.clone()));
-            provider
+    /// The preview in the editor's colours, its text as large as the
+    /// editor's (in the desktop's own font, for reading).
+    fn style_preview(&self, settings: &Settings) {
+        // One style for every window's preview (they share the settings):
+        // a style added per window would leave the first one's in force.
+        thread_local! {
+            static PREVIEW_CSS: std::cell::OnceCell<gtk4::CssProvider> = const { std::cell::OnceCell::new() };
+        }
+        let provider = PREVIEW_CSS.with(|css| {
+            css.get_or_init(|| {
+                let provider = gtk4::CssProvider::new();
+                gtk4::style_context_add_provider_for_display(
+                    &WidgetExt::display(self),
+                    &provider,
+                    gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
+                );
+                provider
+            })
+            .clone()
         });
-        let (background, foreground) = scheme_text_colors(scheme);
-        let mut rules = String::new();
+        let (background, foreground) = scheme_text_colors(&settings.color_scheme);
+        let mut rules = format!("font-size: {}pt;", settings.font_size);
         if let Some(background) = background {
             rules.push_str(&format!("background-color: {};", background));
         }
@@ -5558,6 +5566,7 @@ impl MainWindow {
         if let Some(tab_view) = self.imp().tab_view.borrow().as_ref() {
             tab_view.update_font(&settings);
         }
+        self.style_preview(&settings);
     }
 
     fn zoom_reset(&self) {
@@ -5568,6 +5577,7 @@ impl MainWindow {
         if let Some(tab_view) = self.imp().tab_view.borrow().as_ref() {
             tab_view.update_font(&settings);
         }
+        self.style_preview(&settings);
     }
 
     /// The keyboard shortcuts window. As the window's help overlay, it shows
@@ -5604,7 +5614,7 @@ impl MainWindow {
         }
         self.place_sidebar(settings.sidebar_on_right);
         self.show_header_bar(settings.show_header_bar);
-        self.style_preview(&settings.color_scheme);
+        self.style_preview(settings);
         // Reconfigure auto-save timer when settings change
         self.setup_auto_save();
         let servers = crate::lsp::manager();
@@ -6350,8 +6360,6 @@ mod imp {
         pub recent_files_menu: RefCell<Option<gio::Menu>>,
         pub preview_scrolled: RefCell<Option<gtk4::ScrolledWindow>>,
         pub preview_label: RefCell<Option<gtk4::Label>>,
-        /// The preview's colours, from the editor's colour scheme.
-        pub preview_css: RefCell<Option<gtk4::CssProvider>>,
         /// Whether the preview shows (beside the document in front), and how
         /// wide it was last.
         pub preview_shown: std::cell::Cell<bool>,

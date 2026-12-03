@@ -467,6 +467,21 @@ fn check_preview_colors() {
     window.apply_settings(&settings);
     pump(100);
     assert!(luminance(&label.color()) > 0.7, "light text, as the editor's: {:?}", label.color());
+
+    // Its text is as large as the editor's, and follows it.
+    let size = |w: &gtk4::Widget| w.pango_context().font_description().unwrap().size();
+    let text = || window.current_editor().unwrap().source_view().unwrap().upcast::<gtk4::Widget>();
+    assert_eq!(size(label.upcast_ref()), size(&text()));
+    settings.font_size = 17;
+    window.apply_settings(&settings);
+    pump(100);
+    let seventeen = size(label.upcast_ref());
+    assert_eq!(seventeen, size(&text()));
+    settings.save().unwrap();
+    gtk4::prelude::ActionGroupExt::activate_action(&window, "zoom-in", None);
+    pump(100);
+    assert!(size(label.upcast_ref()) > seventeen, "zoomed with the editor");
+    assert_eq!(size(label.upcast_ref()), size(&text()));
     window.close();
     gtk_settings.set_gtk_application_prefer_dark_theme(false);
 }
