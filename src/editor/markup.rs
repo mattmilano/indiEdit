@@ -65,13 +65,24 @@ fn inline(escaped: &str) -> String {
     out
 }
 
+/// The patterns a line of Markdown is read with.
+struct Blocks {
+    heading: Regex,
+    hr: Regex,
+    ulist: Regex,
+    olist: Regex,
+    quote: Regex,
+}
+
 /// Render Markdown to Pango markup.
 pub fn markdown_to_pango(md: &str) -> String {
-    let heading = Regex::new(r"^(#{1,6})\s+(.*)$").unwrap();
-    let hr = Regex::new(r"^\s*(?:-{3,}|\*{3,}|_{3,})\s*$").unwrap();
-    let ulist = Regex::new(r"^\s*[-*+]\s+(.*)$").unwrap();
-    let olist = Regex::new(r"^\s*(\d+)\.\s+(.*)$").unwrap();
-    let quote = Regex::new(r"^>\s?(.*)$").unwrap();
+    let blocks = Blocks {
+        heading: Regex::new(r"^(#{1,6})\s+(.*)$").unwrap(),
+        hr: Regex::new(r"^\s*(?:-{3,}|\*{3,}|_{3,})\s*$").unwrap(),
+        ulist: Regex::new(r"^\s*[-*+]\s+(.*)$").unwrap(),
+        olist: Regex::new(r"^\s*(\d+)\.\s+(.*)$").unwrap(),
+        quote: Regex::new(r"^\s{0,3}>\s?(.*)$").unwrap(),
+    };
 
     let mut out = String::new();
     let mut in_code = false;
@@ -89,41 +100,41 @@ pub fn markdown_to_pango(md: &str) -> String {
             out.push('\n');
             continue;
         }
-        if let Some(c) = heading.captures(t) {
-            let size = match c[1].len() {
-                1 => "xx-large",
-                2 => "x-large",
-                3 => "large",
-                4 => "medium",
-                _ => "small",
-            };
-            out.push_str(&format!(
-                "<span size=\"{}\" weight=\"bold\">{}</span>\n",
-                size,
-                inline(&pango_escape(&c[2]))
-            ));
-            continue;
-        }
-        if hr.is_match(t) {
-            out.push_str("\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\n");
-            continue;
-        }
-        if let Some(c) = quote.captures(t) {
-            out.push_str(&format!("<i>\u{2502} {}</i>\n", inline(&pango_escape(&c[1]))));
-            continue;
-        }
-        if let Some(c) = ulist.captures(t) {
-            out.push_str(&format!("  \u{2022} {}\n", inline(&pango_escape(&c[1]))));
-            continue;
-        }
-        if let Some(c) = olist.captures(t) {
-            out.push_str(&format!("  {}. {}\n", &c[1], inline(&pango_escape(&c[2]))));
-            continue;
-        }
-        out.push_str(&inline(&pango_escape(t)));
+        out.push_str(&block_line(t, &blocks));
         out.push('\n');
     }
     out
+}
+
+/// One line of Markdown (outside code) as Pango markup, without its line
+/// break. A quoted line is its quoted text rendered the same way (a list
+/// item, a heading, a quote in the quote...) behind the quote's bar.
+fn block_line(t: &str, blocks: &Blocks) -> String {
+    if let Some(c) = blocks.quote.captures(t) {
+        let inner = block_line(&c[1], blocks);
+        let gap = if inner.starts_with(' ') { "" } else { " " };
+        return format!("<i>\u{2502}{}{}</i>", gap, inner);
+    }
+    if let Some(c) = blocks.heading.captures(t) {
+        let size = match c[1].len() {
+            1 => "xx-large",
+            2 => "x-large",
+            3 => "large",
+            4 => "medium",
+            _ => "small",
+        };
+        return format!("<span size=\"{}\" weight=\"bold\">{}</span>", size, inline(&pango_escape(&c[2])));
+    }
+    if blocks.hr.is_match(t) {
+        return "\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}".to_string();
+    }
+    if let Some(c) = blocks.ulist.captures(t) {
+        return format!("  \u{2022} {}", inline(&pango_escape(&c[1])));
+    }
+    if let Some(c) = blocks.olist.captures(t) {
+        return format!("  {}. {}", &c[1], inline(&pango_escape(&c[2])));
+    }
+    inline(&pango_escape(t))
 }
 
 /// Decode a handful of common HTML entities to their characters.
@@ -256,6 +267,17 @@ mod tests {
     }
 
     #[test]
+    fn markdown_lists_in_quotes() {
+        let out = markdown_to_pango("> Measures:\n> - Inventory dependencies.\n> - Prioritize firmware.\n> 1. First\n>\n> > Nested\n");
+        assert!(out.contains("<i>\u{2502} Measures:</i>"), "{out}");
+        assert!(out.contains("<i>\u{2502}  \u{2022} Inventory dependencies.</i>"), "{out}");
+        assert!(out.contains("<i>\u{2502}  \u{2022} Prioritize firmware.</i>"), "{out}");
+        assert!(out.contains("<i>\u{2502}  1. First</i>"), "{out}");
+        assert!(out.contains("<i>\u{2502} <i>\u{2502} Nested</i></i>"), "{out}");
+        assert!(!out.contains("- Inventory"), "the dash is a bullet: {out}");
+    }
+
+    #[test]
     fn markdown_lists_and_code_fence() {
         let out = markdown_to_pango("- one\n- two\n\n```\n**not bold**\n```\n");
         assert!(out.contains("\u{2022} one"));
@@ -281,7 +303,7 @@ mod tests {
 
     #[test]
     fn generated_markup_parses_as_valid_pango() {
-        let md = "# H1\n## H2\n\n**bold** _italic_ `code` [link](url)\n\n- a\n- b\n\n1. one\n\n> quote\n\n```\nx & y < z\n```\n\n---\n";
+        let md = "# H1\n## H2\n\n**bold** _italic_ `code` [link](url)\n\n- a\n- b\n\n1. one\n\n> quote\n> - item with **bold**\n> > nested\n> ## Heading\n\n```\nx & y < z\n```\n\n---\n";
         let rendered = markdown_to_pango(md);
         assert!(
             pango::parse_markup(&rendered, '\u{0}').is_ok(),
