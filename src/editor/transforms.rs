@@ -219,12 +219,64 @@ pub fn trim_trailing_whitespace(text: &str) -> String {
     rejoin(out, trailing)
 }
 
-/// Remove "gremlins": control characters other than tab and newline (NUL, bell,
-/// form feed, DEL, C1 controls, etc.).
+/// Characters that take no space and show nothing: zero-width spaces and
+/// (non-)joiners, word joiners, direction marks, the byte-order mark, soft
+/// hyphens, fillers. Copied along with text from email and web pages, they
+/// hide in a document, and at the start of a line hide its Markdown.
+pub fn is_invisible(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{115F}'
+            | '\u{1160}'
+            | '\u{17B4}'
+            | '\u{17B5}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{206F}'
+            | '\u{3164}'
+            | '\u{FEFF}'
+            | '\u{FFA0}'
+    )
+}
+
+/// What Zap Gremlins removes: control characters other than tab and newline
+/// (NUL, bell, form feed, DEL, C1 controls...), and invisible characters but
+/// the zero-width joiner, which binds emoji such as 👨‍👩‍👧 together.
+pub fn is_gremlin(c: char) -> bool {
+    (c.is_control() && c != '\n' && c != '\t') || (is_invisible(c) && c != '\u{200D}')
+}
+
+/// Remove "gremlins" (see [`is_gremlin`]).
 pub fn zap_gremlins(text: &str) -> String {
-    text.chars()
-        .filter(|&c| c == '\n' || c == '\t' || !c.is_control())
-        .collect()
+    text.chars().filter(|&c| !is_gremlin(c)).collect()
+}
+
+/// `text` without the invisible characters before the first visible one of
+/// each line (spaces and tabs stay), where they mean nothing and stop the
+/// line being read as Markdown (a quote, a list item...); and how many there
+/// were. Its first line counts as starting a line if `at_line_start`.
+pub fn trim_invisible_line_starts(text: &str, at_line_start: bool) -> (String, usize) {
+    let mut out = String::with_capacity(text.len());
+    let mut removed = 0;
+    let mut start = at_line_start;
+    for c in text.chars() {
+        if start && is_invisible(c) {
+            removed += 1;
+            continue;
+        }
+        out.push(c);
+        start = match c {
+            '\n' | '\r' => true,
+            ' ' | '\t' => start,
+            _ => false,
+        };
+    }
+    (out, removed)
 }
 
 /// Expand every tab into spaces up to the next multiple of `tab_width`,
@@ -692,6 +744,15 @@ mod tests {
     #[test]
     fn zap() {
         assert_eq!(zap_gremlins("a\u{0}b\u{7}c\td\n"), "abc\td\n");
+        // Invisible characters too (as copied from an email), but not the
+        // joiner inside an emoji.
+        assert_eq!(zap_gremlins("\u{200c}> Hi\u{200b} there\u{feff}\u{ad}\u{34f}"), "> Hi there");
+        assert_eq!(zap_gremlins("👨\u{200d}👩\u{200d}👧"), "👨\u{200d}👩\u{200d}👧");
+        assert_eq!(
+            trim_invisible_line_starts("\u{200c}> Quote\n \u{200b}- item\nin\u{200c}side\r\n\u{feff}x", true),
+            ("> Quote\n - item\nin\u{200c}side\r\nx".to_string(), 3)
+        );
+        assert_eq!(trim_invisible_line_starts("\u{200c}mid-line", false), ("\u{200c}mid-line".to_string(), 0));
     }
 
     #[test]

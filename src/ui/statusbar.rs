@@ -179,6 +179,12 @@ impl StatusBar {
         }
     }
 
+    /// The notice shown, for tests.
+    #[cfg(test)]
+    pub(crate) fn notice_text(&self) -> String {
+        self.imp().notice_label.borrow().as_ref().map(|l| l.text().to_string()).unwrap_or_default()
+    }
+
     /// The words and characters shown, for tests.
     #[cfg(test)]
     pub(crate) fn count_text(&self) -> String {

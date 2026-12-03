@@ -142,6 +142,54 @@ fn widgets() {
     check_new_document_focus();
     check_recent_files();
     check_preview_width();
+    check_invisible_characters();
+}
+
+/// Invisible characters copied with text (from an email, say) are left out
+/// of the starts of pasted lines, where they would stop a "> quote" being a
+/// quote; Zap Gremlins removes them all.
+fn check_invisible_characters() {
+    let app = crate::app::IndiEditApp::new("com.indomitusgroup.indiedit.invisible");
+    app.set_flags(gtk4::gio::ApplicationFlags::NON_UNIQUE);
+    app.register(gtk4::gio::Cancellable::NONE).unwrap();
+    let window = super::main_window::MainWindow::new(&app, &Settings { session_restore: false, ..Settings::default() });
+    window.present();
+    pump(100);
+    let editor = window.current_editor().unwrap();
+    let view = editor.source_view().unwrap();
+    let buffer = editor.text_buffer().unwrap();
+    let copied = "\u{200c}> Hi,\n\n\u{200c}\u{200b}> Our news.\nplain\u{200c}word\n";
+    let cleaned = "> Hi,\n\n> Our news.\nplain\u{200c}word\n";
+    gtk4::prelude::WidgetExt::clipboard(&view).set_text(copied);
+
+    // Edit > Paste.
+    editor.paste();
+    assert!(pump_until(|| !editor.text().is_empty(), 3000), "pasted");
+    assert_eq!(editor.text(), cleaned, "invisible characters left out at line starts only");
+    let bar = window.status_bar_for_test();
+    assert!(bar.notice_text().contains("Left out 3 invisible characters"), "{:?}", bar.notice_text());
+    // One undo takes the whole paste.
+    buffer.undo();
+    assert_eq!(editor.text(), "");
+
+    // The text's own paste (Ctrl+V, its menu).
+    view.emit_paste_clipboard();
+    assert!(pump_until(|| !editor.text().is_empty(), 3000), "pasted again");
+    assert_eq!(editor.text(), cleaned);
+    // Typing afterwards is left alone.
+    buffer.place_cursor(&buffer.start_iter());
+    buffer.insert_at_cursor("\u{200b}");
+    assert!(editor.text().starts_with('\u{200b}'));
+
+    // Zap Gremlins: every invisible character, but an emoji's joiners.
+    editor.set_text("\u{200c}> Hi\u{200b} there\nA family: 👨\u{200d}👩\u{200d}👧\n");
+    gtk4::prelude::ActionGroupExt::activate_action(&window, "text-zap-gremlins", None);
+    assert_eq!(editor.text(), "> Hi there\nA family: 👨\u{200d}👩\u{200d}👧\n");
+    assert!(bar.notice_text().contains("Removed 2 invisible"), "{:?}", bar.notice_text());
+    gtk4::prelude::ActionGroupExt::activate_action(&window, "text-zap-gremlins", None);
+    assert!(bar.notice_text().contains("No invisible"), "{:?}", bar.notice_text());
+    buffer.set_modified(false);
+    window.close();
 }
 
 /// A document written here and saved goes into Open Recent, as one opened

@@ -948,7 +948,7 @@ impl MainWindow {
         whitespace_menu.append(Some("Trim Trailing Whitespace"), Some("win.text-trim-trailing"));
         whitespace_menu.append(Some("Entab (Spaces to Tabs)"), Some("win.text-entab"));
         whitespace_menu.append(Some("Detab (Tabs to Spaces)"), Some("win.text-detab"));
-        whitespace_menu.append(Some("Zap Gremlins"), Some("win.text-zap-gremlins"));
+        whitespace_menu.append(Some("Zap Gremlins (Invisible Characters)"), Some("win.text-zap-gremlins"));
         text_menu.append_submenu(Some("Whitespace"), &whitespace_menu);
 
         let quotes_menu = gio::Menu::new();
@@ -1556,7 +1556,7 @@ impl MainWindow {
             }))
             .build();
         let action_text_zap_gremlins = gio::ActionEntry::builder("text-zap-gremlins")
-            .activate(|win: &Self, _, _| win.editor_action(|e| e.apply_transform(false, tx::zap_gremlins)))
+            .activate(|win: &Self, _, _| win.editor_action(zap_gremlins))
             .build();
 
         let action_text_straighten_quotes = gio::ActionEntry::builder("text-straighten-quotes")
@@ -6593,6 +6593,23 @@ impl CommandPalette {
             _ => {}
         }
     }
+}
+
+/// Remove the invisible and control characters from `editor`'s selection,
+/// or its whole text, saying how many there were.
+fn zap_gremlins(editor: &EditorView) {
+    use crate::editor::transforms as tx;
+    let Some(buffer) = editor.text_buffer() else { return };
+    let (start, end) = buffer.selection_bounds().unwrap_or((buffer.start_iter(), buffer.end_iter()));
+    let found = buffer.text(&start, &end, true).chars().filter(|&c| tx::is_gremlin(c)).count();
+    if found > 0 {
+        editor.apply_transform(false, tx::zap_gremlins);
+    }
+    editor.notice(&match found {
+        0 => "No invisible or control characters to remove".to_string(),
+        1 => "Removed 1 invisible or control character".to_string(),
+        n => format!("Removed {n} invisible or control characters"),
+    });
 }
 
 /// The palette's entries for `window`, for tests.

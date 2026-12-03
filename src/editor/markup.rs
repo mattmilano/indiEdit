@@ -96,11 +96,14 @@ pub fn markdown_to_pango(md: &str) -> String {
             out.push_str(&format!("<tt>{}</tt>\n", pango_escape(t)));
             continue;
         }
+        // Invisible characters before a line's first (copied with it from
+        // an email, say) do not stop it being a quote, a list item...
+        let (t, _) = crate::editor::transforms::trim_invisible_line_starts(t, true);
         if t.trim().is_empty() {
             out.push('\n');
             continue;
         }
-        out.push_str(&block_line(t, &blocks));
+        out.push_str(&block_line(&t, &blocks));
         out.push('\n');
     }
     out
@@ -275,6 +278,13 @@ mod tests {
         assert!(out.contains("<i>\u{2502}  1. First</i>"), "{out}");
         assert!(out.contains("<i>\u{2502} <i>\u{2502} Nested</i></i>"), "{out}");
         assert!(!out.contains("- Inventory"), "the dash is a bullet: {out}");
+    }
+
+    #[test]
+    fn invisible_characters_do_not_hide_markdown() {
+        let out = markdown_to_pango("\u{200c}> Hi,\n\u{200b}- item\n");
+        assert!(out.contains("<i>\u{2502} Hi,</i>"), "{out}");
+        assert!(out.contains("\u{2022} item"), "{out}");
     }
 
     #[test]

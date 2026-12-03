@@ -101,6 +101,9 @@ impl EditorView {
         // GtkSourceView's view, drawing the carets multiple cursors add.
         let caret_view = super::caret_view::CaretView::new();
         let source_view: sourceview5::View = caret_view.clone().upcast();
+        // First of all that watch text going in, so it is cleaned before
+        // they see it.
+        self.setup_paste_cleaning(&source_view);
 
         source_view.set_show_line_numbers(settings.show_line_numbers);
         source_view.set_highlight_current_line(settings.highlight_current_line);
@@ -1369,6 +1372,54 @@ impl EditorView {
         self.imp().notice_callback.replace(Some(Box::new(callback)));
     }
 
+    /// Say `text` in the status bar.
+    pub(crate) fn notice(&self, text: &str) {
+        self.notice_for_cursors(text);
+    }
+
+    /// Pasted text loses the invisible characters at the start of its lines
+    /// (copied with text from email and web pages), where they mean nothing
+    /// and stop a line being read as Markdown: a "> quote" whose ">" follows
+    /// a zero-width space is no quote. Part of the paste, as one undo.
+    fn setup_paste_cleaning(&self, source_view: &sourceview5::View) {
+        let editor = self.downgrade();
+        source_view.connect_paste_clipboard(move |_| {
+            if let Some(editor) = editor.upgrade() {
+                editor.imp().pasting.set(true);
+            }
+        });
+        let buffer = source_view.buffer();
+        let editor = self.downgrade();
+        buffer.connect_paste_done(move |_, _| {
+            if let Some(editor) = editor.upgrade() {
+                editor.imp().pasting.set(false);
+            }
+        });
+        let editor = self.downgrade();
+        buffer.connect_insert_text(move |buffer, location, text| {
+            let Some(editor) = editor.upgrade() else { return };
+            if !editor.imp().pasting.get() {
+                return;
+            }
+            let (cleaned, removed) = super::transforms::trim_invisible_line_starts(text, location.starts_line());
+            if removed == 0 {
+                return;
+            }
+            // The cleaned text goes in instead, where the pasted text would
+            // have, and the place given is moved past it, as GTK's own
+            // insertion would.
+            buffer.stop_signal_emission_by_name("insert-text");
+            let mut at = *location;
+            buffer.insert(&mut at, &cleaned);
+            *location = at;
+            editor.notice(&if removed == 1 {
+                "Left out an invisible character from the start of a pasted line".to_string()
+            } else {
+                format!("Left out {removed} invisible characters from the starts of pasted lines")
+            });
+        });
+    }
+
     pub(crate) fn notice_for_cursors(&self, text: &str) {
         if let Some(callback) = self.imp().notice_callback.borrow().as_ref() {
             callback(text);
@@ -2551,6 +2602,7 @@ impl EditorView {
         if let Some(source_view) = self.imp().source_view.borrow().as_ref() {
             let buffer = source_view.buffer();
             let clipboard = source_view.clipboard();
+            self.imp().pasting.set(true);
             buffer.paste_clipboard(&clipboard, None, true);
         }
     }
@@ -3199,6 +3251,8 @@ mod imp {
         pub cursor_callback: RefCell<Option<Box<dyn Fn(i32, i32)>>>,
         pub text_changed_callback: RefCell<Option<Box<dyn Fn()>>>,
         pub notice_callback: RefCell<Option<Box<dyn Fn(&str)>>>,
+        /// A paste is under way: the text it puts in is cleaned.
+        pub pasting: Cell<bool>,
         pub breakpoints_callback: RefCell<Option<Box<dyn Fn(&super::EditorView)>>>,
         /// Whether completion is held back for several carets.
         pub cursors_block_completion: Cell<bool>,
@@ -3274,6 +3328,7 @@ mod imp {
                 cursor_callback: RefCell::new(None),
                 text_changed_callback: RefCell::new(None),
                 notice_callback: RefCell::new(None),
+                pasting: Cell::new(false),
                 breakpoints_callback: RefCell::new(None),
                 cursors_block_completion: Cell::new(false),
                 minimap: RefCell::new(None),

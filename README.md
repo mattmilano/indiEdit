@@ -171,7 +171,12 @@ document when nothing is selected. Every transformation is a single undo step.
   and de-duplicating sorts), remove duplicate lines, reverse lines,
   add/remove line numbers, prefix/suffix lines
 - **Whitespace**: hard wrap, remove line breaks, trim trailing whitespace,
-  entab, detab, zap gremlins
+  entab, detab, zap gremlins (control characters, and the invisible ones
+  that come with text copied from email and web pages: zero-width spaces
+  and joiners, direction marks, soft hyphens... but not the joiners that
+  hold emoji together). Pasting leaves invisible characters out of the
+  start of a line, where they would stop a "> quote" or "- item" from
+  being one, and says so in the status bar
 - **Quotes**: straighten quotes, educate (smart) quotes
 - **Process Lines**: grep-style line processing (literal or regular
   expression) to remove matching lines, keep only matching lines, or copy
