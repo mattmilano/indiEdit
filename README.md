@@ -836,4 +836,4 @@ copyright files of the system libraries it bundles, under
 
 ## Author
 
-Matt Milano
+[Indomitus Group](https://indomitusgroup.com/indiedit)
