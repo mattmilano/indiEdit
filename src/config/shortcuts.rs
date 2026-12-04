@@ -216,9 +216,14 @@ impl Shortcuts {
         std::fs::write(path, format!("{}{}", HEADER, text))
     }
 
-    /// The shortcuts `action` has.
+    /// The shortcuts `action` has: those the user gave it before its usual
+    /// ones, if it keeps any, as a menu shows only a command's first.
     pub fn for_action(&self, action: &str) -> Vec<String> {
-        self.changed.get(action).cloned().unwrap_or_else(|| default_for(action))
+        let Some(changed) = self.changed.get(action) else { return default_for(action) };
+        let usual = default_for(action);
+        let (kept, own): (Vec<String>, Vec<String>) =
+            changed.iter().cloned().partition(|a| usual.iter().any(|u| same_keys(u, a)));
+        own.into_iter().chain(kept).collect()
     }
 
     /// Whether the user changed `action`'s shortcuts.
@@ -327,6 +332,18 @@ mod tests {
         assert_eq!(shortcuts.for_action("win.save-file"), ["<Control>s"]);
         shortcuts.reset_all();
         assert_eq!(shortcuts, Shortcuts::default());
+    }
+
+    #[test]
+    fn own_shortcuts_come_first() {
+        // Ctrl+Y added to Redo's usual one: it is the one menus show.
+        let mut shortcuts = Shortcuts::default();
+        shortcuts.set("win.redo", vec!["<Control><Shift>z".into(), "<Control>y".into()]);
+        assert_eq!(shortcuts.for_action("win.redo"), ["<Control>y", "<Control><Shift>z"]);
+        assert!(shortcuts.all().contains(&("win.redo".to_string(), vec!["<Control>y".into(), "<Control><Shift>z".into()])));
+        // Several of the user's own keep their order.
+        shortcuts.set("win.save-file", vec!["<Control>d".into(), "<Control><Alt>F11".into()]);
+        assert_eq!(shortcuts.for_action("win.save-file"), ["<Control>d", "<Control><Alt>F11"]);
     }
 
     #[test]

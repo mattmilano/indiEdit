@@ -433,8 +433,9 @@ impl EditorView {
         self.imp().definition_handler.replace(Some(Box::new(handler)));
     }
 
-    /// Code items in the text's right-click menu, and a right-click that
-    /// moves the cursor (outside a selection) so they act where clicked.
+    /// The text's right-click menu (see text_menu): opened by a right-click,
+    /// which first moves the cursor (outside a selection) so its commands
+    /// act where clicked, and by the Menu key or Shift+F10, at the cursor.
     fn setup_context_menu(&self, source_view: &sourceview5::View) {
         let code = gio::Menu::new();
         code.append(Some("Go to Definition"), Some("win.go-to-definition"));
@@ -444,23 +445,67 @@ impl EditorView {
         code.append(Some("Format Document"), Some("win.format-document"));
         let menu = gio::Menu::new();
         menu.append_section(None, &code);
+        // (In GTK's own menu too, should anything still open it.)
         source_view.set_extra_menu(Some(&menu));
+        self.imp().text_menu.replace(Some(super::text_menu::TextMenu::new(source_view)));
 
         let gesture = gtk4::GestureClick::new();
         gesture.set_button(3);
         gesture.set_propagation_phase(gtk4::PropagationPhase::Capture);
-        let view = source_view.downgrade();
-        gesture.connect_pressed(move |_, _, x, y| {
-            let Some(view) = view.upgrade() else { return };
+        let editor = self.downgrade();
+        gesture.connect_pressed(move |gesture, _, x, y| {
+            let Some(editor) = editor.upgrade() else { return };
+            let Some(view) = editor.source_view() else { return };
+            // In place of GTK's menu.
+            gesture.set_state(gtk4::EventSequenceState::Claimed);
+            view.grab_focus();
             let (bx, by) = view.window_to_buffer_coords(gtk4::TextWindowType::Widget, x as i32, y as i32);
-            let Some(iter) = view.iter_at_location(bx, by) else { return };
-            let buffer = view.buffer();
-            let inside = buffer.selection_bounds().is_some_and(|(a, b)| a <= iter && iter <= b);
-            if !inside {
-                buffer.place_cursor(&iter);
+            if let Some(iter) = view.iter_at_location(bx, by) {
+                let buffer = view.buffer();
+                let inside = buffer.selection_bounds().is_some_and(|(a, b)| a <= iter && iter <= b);
+                if !inside {
+                    buffer.place_cursor(&iter);
+                }
             }
+            editor.open_text_menu(x, y);
         });
         source_view.add_controller(gesture);
+
+        let keys = gtk4::EventControllerKey::new();
+        keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        let editor = self.downgrade();
+        keys.connect_key_pressed(move |_, key, _, state| {
+            let mods = state & gtk4::accelerator_get_default_mod_mask();
+            let menu_key = key == gtk4::gdk::Key::Menu && mods.is_empty();
+            let shift_f10 = key == gtk4::gdk::Key::F10 && mods == gtk4::gdk::ModifierType::SHIFT_MASK;
+            if !(menu_key || shift_f10) {
+                return glib::Propagation::Proceed;
+            }
+            let Some(editor) = editor.upgrade() else { return glib::Propagation::Proceed };
+            let Some(view) = editor.source_view() else { return glib::Propagation::Proceed };
+            let rect = view.iter_location(&view.buffer().iter_at_mark(&view.buffer().get_insert()));
+            let (x, y) = view.buffer_to_window_coords(gtk4::TextWindowType::Widget, rect.x(), rect.y() + rect.height());
+            editor.open_text_menu(x as f64, y as f64);
+            glib::Propagation::Stop
+        });
+        source_view.add_controller(keys);
+    }
+
+    /// Open the text's menu pointing at (`x`, `y`) in the view: a misspelled
+    /// word's spellings there first, then the editing commands, then the
+    /// code commands.
+    pub(crate) fn open_text_menu(&self, x: f64, y: f64) {
+        let Some(view) = self.source_view() else { return };
+        let Some(text_menu) = self.imp().text_menu.borrow().clone() else { return };
+        let spellings = self.imp().spelling.borrow().as_ref().map(|s| s.menu_sections(x, y)).unwrap_or_default();
+        let menu = text_menu.menu(&spellings, Some(&view.extra_menu()));
+        text_menu.open(&menu, x, y);
+    }
+
+    /// The text's menu, for tests.
+    #[cfg(test)]
+    pub(crate) fn text_menu(&self) -> std::rc::Rc<super::text_menu::TextMenu> {
+        self.imp().text_menu.borrow().clone().unwrap()
     }
 
     fn setup_definition_click(&self, source_view: &sourceview5::View) {
@@ -3631,6 +3676,8 @@ mod imp {
         pub signature_hints: RefCell<Option<std::rc::Rc<crate::lsp::signature::SignatureHints>>>,
         /// The editor's font size (points).
         pub font_size: Cell<u32>,
+        /// The text's right-click menu.
+        pub text_menu: RefCell<Option<std::rc::Rc<crate::editor::text_menu::TextMenu>>>,
         /// Focus mode: whether it is on, its font, how the view was before it,
         /// and whether its column follows the view's width yet.
         pub focus_mode: Cell<bool>,
@@ -3694,6 +3741,7 @@ mod imp {
                 macro_typing: Cell::new(false),
                 macro_blocks_completion: Cell::new(false),
                 font_size: Cell::new(12),
+                text_menu: RefCell::new(None),
                 focus_mode: Cell::new(false),
                 focus_css: RefCell::new(None),
                 focus_saved: Cell::new(None),
@@ -3718,8 +3766,9 @@ mod imp {
             if let Some(hints) = self.signature_hints.take() {
                 hints.detach();
             }
-            if let Some(spelling) = self.spelling.take() {
-                spelling.detach();
+            self.spelling.take();
+            if let Some(menu) = self.text_menu.take() {
+                menu.detach();
             }
             // Closed: whatever the user chose for its changes, done.
             self.obj().forget_draft();

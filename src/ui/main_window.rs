@@ -5130,7 +5130,6 @@ impl MainWindow {
         self.imp().macros_monitor.replace(Some(monitor));
     }
 
-    #[cfg(test)]
     /// Which of the header bar, menu bar, sidebar, terminal, status bar and
     /// preview show, for tests.
     #[cfg(test)]
@@ -5147,6 +5146,7 @@ impl MainWindow {
         ]
     }
 
+    #[cfg(test)]
     pub(crate) fn status_bar_for_test(&self) -> StatusBar {
         self.imp().status_bar.borrow().clone().unwrap()
     }

@@ -702,9 +702,11 @@ indiEdit says which and offers to reassign it. A plain letter needs Ctrl,
 Alt or Super with it, so typing keeps working; function keys can be used
 alone. Each command's undo button, or Reset All Shortcuts, gives back the
 usual ones. Changes apply at once and are kept in
-`~/.config/indiedit/shortcuts.toml`; Help ▸ Keyboard Shortcuts, tooltips and
-the command palette show the shortcuts as they are now. While vi mode is on,
-Vim keeps its Ctrl keys whatever they are bound to.
+`~/.config/indiedit/shortcuts.toml`; the menus (the text's right-click menu
+too), Help ▸ Keyboard Shortcuts, tooltips and the command palette show the
+shortcuts as they are now. A menu shows one shortcut per command: one you
+gave it rather than its usual one. While vi mode is on, Vim keeps its Ctrl
+keys whatever they are bound to.
 
 The usual shortcuts are:
 

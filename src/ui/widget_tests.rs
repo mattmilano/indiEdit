@@ -147,6 +147,67 @@ fn widgets() {
     check_drafts();
     check_copy_rich_text();
     check_focus_mode();
+    check_text_menu_shortcuts();
+}
+
+/// The text's right-click menu: indiEdit's own, its commands showing the
+/// shortcuts they have now (GTK's showed its own keys, changed or not),
+/// available as they can be; spellings first on a misspelled word.
+fn check_text_menu_shortcuts() {
+    use crate::config::shortcuts::Shortcuts;
+    use crate::editor::text_menu::items;
+    let app = crate::app::IndiEditApp::new("com.indomitusgroup.indiedit.textmenu");
+    app.set_flags(gtk4::gio::ApplicationFlags::NON_UNIQUE);
+    app.register(gtk4::gio::Cancellable::NONE).unwrap();
+    let window = super::main_window::MainWindow::new(&app, &Settings { session_restore: false, ..Settings::default() });
+    window.present();
+    let editor = window.current_editor().unwrap();
+    editor.set_text("Some words here.\n");
+    let menu = editor.text_menu();
+    let open = || {
+        editor.open_text_menu(4.0, 4.0);
+        let model = menu.last_menu().unwrap();
+        menu.close();
+        items(&model)
+    };
+    let accel_of = |items: &[(String, Option<String>)], label: &str| {
+        items.iter().find(|(l, _)| l == label).unwrap_or_else(|| panic!("{label} in {items:?}")).1.clone()
+    };
+
+    let before = open();
+    assert_eq!(accel_of(&before, "Undo").as_deref(), Some("<Control>z"));
+    assert_eq!(accel_of(&before, "Copy").as_deref(), Some("<Control>c"));
+    assert!(before.iter().any(|(l, _)| l == "Go to Definition"));
+
+    let mut shortcuts = Shortcuts::load();
+    shortcuts.set("win.undo", vec!["<Control><Alt>u".into()]);
+    shortcuts.set("win.redo", vec!["<Control><Shift>z".into(), "<Control>y".into()]);
+    shortcuts.set("win.copy", vec![]);
+    shortcuts.save().unwrap();
+    app.apply_shortcuts();
+    let after = open();
+    assert_eq!(accel_of(&after, "Undo").as_deref(), Some("<Control><Alt>u"));
+    assert_eq!(accel_of(&after, "Redo").as_deref(), Some("<Control>y"));
+    assert_eq!(accel_of(&after, "Copy"), None);
+
+    // Nothing selected: Cut and Copy are not available; selected, they are.
+    let able = |name: &str| menu.actions().is_action_enabled(name);
+    assert!(!able("cut") && !able("copy") && able("paste"));
+    let buffer = editor.text_buffer().unwrap();
+    buffer.select_range(&buffer.start_iter(), &buffer.iter_at_offset(4));
+    open();
+    assert!(able("cut") && able("copy"));
+    // And they work, on this text.
+    menu.actions().activate_action("cut", None);
+    pump(100);
+    assert_eq!(editor.text(), " words here.\n");
+
+    let mut all = Shortcuts::load();
+    all.reset_all();
+    all.save().unwrap();
+    app.apply_shortcuts();
+    editor.text_buffer().unwrap().set_modified(false);
+    window.close();
 }
 
 /// Focus mode: everything but the text hidden, the text in a column in the

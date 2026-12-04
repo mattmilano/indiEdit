@@ -23,6 +23,7 @@ pub mod cursors;
 pub mod spelling;
 pub mod spell_view;
 pub mod symbols;
+pub mod text_menu;
 pub mod transforms;
 pub mod vim;
 mod view;
