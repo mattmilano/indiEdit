@@ -2422,6 +2422,37 @@ impl EditorView {
         }
     }
 
+    /// Bold or italic in Markdown: the selection's paragraphs, list items,
+    /// quotes and headings each get (or lose) their markers, as one undo, and
+    /// the result stays selected; with nothing selected, the markers go in
+    /// with the cursor between them.
+    pub fn toggle_emphasis(&self, emphasis: super::emphasis::Emphasis) {
+        let Some(buffer) = self.text_buffer() else { return };
+        let Some((start, end)) = buffer.selection_bounds() else {
+            let marker = emphasis.marker();
+            self.wrap_selection(marker, marker);
+            return;
+        };
+        let text = buffer.text(&start, &end, true).to_string();
+        let changed = super::emphasis::toggle(&text, start.starts_line(), emphasis);
+        if changed == text {
+            return;
+        }
+        let from = start.offset();
+        buffer.begin_user_action();
+        let (mut a, mut b) = (start, end);
+        buffer.delete(&mut a, &mut b);
+        buffer.insert(&mut buffer.iter_at_offset(from), &changed);
+        buffer.end_user_action();
+        let to = from + changed.chars().count() as i32;
+        buffer.select_range(&buffer.iter_at_offset(to), &buffer.iter_at_offset(from));
+    }
+
+    /// Whether the document is Markdown (by its language, chosen or found).
+    pub fn is_markdown(&self) -> bool {
+        self.language_id().as_deref() == Some("markdown")
+    }
+
     /// Insert text at the cursor within a single undo group.
     pub fn insert_text(&self, text: &str) {
         if let Some(source_view) = self.imp().source_view.borrow().as_ref() {

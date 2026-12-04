@@ -1597,11 +1597,30 @@ impl MainWindow {
             .build();
 
         // Markup (web authoring) actions.
+        // Bold and italic: Markdown's (over any number of paragraphs) in a
+        // Markdown document, HTML's elsewhere.
+        use crate::editor::emphasis::Emphasis;
         let action_markup_bold = gio::ActionEntry::builder("markup-bold")
-            .activate(|win: &Self, _, _| win.editor_action(|e| e.wrap_selection("<strong>", "</strong>")))
+            .activate(|win: &Self, _, _| {
+                win.editor_action(|e| {
+                    if e.is_markdown() {
+                        e.toggle_emphasis(Emphasis::Bold)
+                    } else {
+                        e.wrap_selection("<strong>", "</strong>")
+                    }
+                })
+            })
             .build();
         let action_markup_italic = gio::ActionEntry::builder("markup-italic")
-            .activate(|win: &Self, _, _| win.editor_action(|e| e.wrap_selection("<em>", "</em>")))
+            .activate(|win: &Self, _, _| {
+                win.editor_action(|e| {
+                    if e.is_markdown() {
+                        e.toggle_emphasis(Emphasis::Italic)
+                    } else {
+                        e.wrap_selection("<em>", "</em>")
+                    }
+                })
+            })
             .build();
         let action_markup_code = gio::ActionEntry::builder("markup-code")
             .activate(|win: &Self, _, _| win.editor_action(|e| e.wrap_selection("<code>", "</code>")))

@@ -479,7 +479,11 @@ another program (after committing or switching branch in a terminal, say).
   in the colours of the editor's colour scheme
 - **Markup Menu**: wrap the selection in common HTML tags (bold, italic, code,
   anchor, paragraph, headings, lists, blockquote, preformatted), insert line
-  breaks and horizontal rules, and close the current tag
+  breaks and horizontal rules, and close the current tag. In a Markdown
+  document, Bold (Ctrl+B) and Italic (Ctrl+I) are Markdown's: each
+  paragraph, list item, quote line and heading in the selection gets its
+  own `**` or `*` (inside its `- `, `> ` or `## `), and pressing them again
+  takes it off
 - **HTML Entities**: a filterable palette for inserting entities
 
 ## Requirements

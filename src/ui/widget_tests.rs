@@ -143,6 +143,49 @@ fn widgets() {
     check_recent_files();
     check_preview_width();
     check_invisible_characters();
+    check_markdown_emphasis();
+}
+
+/// Ctrl+B and Ctrl+I in Markdown: a selection over several paragraphs, a
+/// quote and a list makes each bold (or italic) on its own, and comes off
+/// again; elsewhere they are HTML's.
+fn check_markdown_emphasis() {
+    let app = crate::app::IndiEditApp::new("com.indomitusgroup.indiedit.emphasis");
+    app.set_flags(gtk4::gio::ApplicationFlags::NON_UNIQUE);
+    app.register(gtk4::gio::Cancellable::NONE).unwrap();
+    let window = super::main_window::MainWindow::new(&app, &Settings { session_restore: false, ..Settings::default() });
+    window.present();
+    let editor = window.current_editor().unwrap();
+    editor.set_language("markdown");
+    let text = "# Notes\n\nFirst paragraph.\n\n> Quoted line.\n\n- one\n- two\n";
+    editor.set_text(text);
+    let buffer = editor.text_buffer().unwrap();
+    buffer.select_range(&buffer.iter_at_line(2).unwrap(), &buffer.end_iter());
+    let act = |name: &str| gtk4::prelude::ActionGroupExt::activate_action(&window, name, None);
+    act("markup-bold");
+    assert_eq!(editor.text(), "# Notes\n\n**First paragraph.**\n\n> **Quoted line.**\n\n- **one**\n- **two**\n");
+    // Still selected: again takes it off.
+    act("markup-bold");
+    assert_eq!(editor.text(), text);
+    act("markup-italic");
+    assert_eq!(editor.text(), "# Notes\n\n*First paragraph.*\n\n> *Quoted line.*\n\n- *one*\n- *two*\n");
+    // One undo takes it all.
+    buffer.undo();
+    assert_eq!(editor.text(), text);
+    // With nothing selected: the markers, the cursor between.
+    buffer.place_cursor(&buffer.end_iter());
+    act("markup-bold");
+    assert!(editor.text().ends_with("****"));
+    assert_eq!(buffer.cursor_position(), buffer.end_iter().offset() - 2);
+
+    // Not Markdown: HTML's.
+    editor.set_language("html");
+    editor.set_text("word");
+    buffer.select_range(&buffer.start_iter(), &buffer.end_iter());
+    act("markup-bold");
+    assert_eq!(editor.text(), "<strong>word</strong>");
+    buffer.set_modified(false);
+    window.close();
 }
 
 /// Invisible characters copied with text (from an email, say) are left out
