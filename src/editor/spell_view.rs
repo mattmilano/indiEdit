@@ -195,8 +195,12 @@ impl SpellView {
 
         // Check again after typing, scrolling, or moving off a word.
         let weak = Rc::downgrade(&spell);
-        buffer.connect_changed(move |_| {
+        buffer.connect_changed(move |buffer| {
             if let Some(spell) = weak.upgrade() {
+                // The words by the cursor at once, so a word is underlined
+                // as it is finished, not when typing pauses; the rest (a
+                // paste's, say) once it does.
+                spell.check_near(buffer.cursor_position());
                 spell.schedule(Duration::from_millis(400));
             }
         });
@@ -217,8 +221,10 @@ impl SpellView {
         let weak = Rc::downgrade(&spell);
         buffer.connect_notify_local(Some("cursor-position"), move |buffer, _| {
             if let Some(spell) = weak.upgrade() {
-                if spell.last_edit.get() != Some(buffer.cursor_position()) {
+                if let Some(typed) = spell.last_edit.get().filter(|&at| at != buffer.cursor_position()) {
+                    // Moved off the word being typed: it is checked now.
                     spell.last_edit.set(None);
+                    spell.check_near(typed);
                 }
                 spell.schedule(Duration::from_millis(500));
             }
@@ -344,9 +350,6 @@ impl SpellView {
         source_buffer.ensure_highlight(&start, &end);
         buffer.remove_tag(&self.tag, &start, &end);
 
-        let prose = source_buffer.language().map_or(true, |l| PROSE.contains(&l.id().as_str()));
-        let cursor = buffer.iter_at_mark(&buffer.get_insert()).offset();
-        let typing = self.last_edit.get();
         for line in first..=last {
             let Some(line_start) = buffer.iter_at_line(line) else { continue };
             let mut line_end = line_start;
@@ -354,22 +357,89 @@ impl SpellView {
                 line_end.forward_to_line_end();
             }
             let text = buffer.text(&line_start, &line_end, false);
-            for word in spelling::words(&text) {
-                let from = buffer.iter_at_offset(line_start.offset() + word.start as i32);
-                let to = buffer.iter_at_offset(line_start.offset() + word.end as i32);
-                // Not the word being typed (a word the cursor is only put
-                // in, as by a click, is checked).
-                let around = |offset: i32| from.offset() <= offset && offset <= to.offset();
-                if around(cursor) && typing.is_some_and(around) {
-                    continue;
-                }
-                let checked = !source_buffer.iter_has_context_class(&from, "no-spell-check")
-                    && (prose
-                        || source_buffer.iter_has_context_class(&from, "comment")
-                        || source_buffer.iter_has_context_class(&from, "string"));
-                if checked && !speller.check(&word.text) {
-                    buffer.apply_tag(&self.tag, &from, &to);
-                }
+            self.mark_words(source_buffer, &speller, line_start.offset(), spelling::words(&text));
+        }
+    }
+
+    /// Check the words within a few characters of character `at`, on its
+    /// line, now: those just typed, or just left. A word takes some
+    /// microseconds to look up, so this keeps up with typing.
+    fn check_near(&self, at: i32) {
+        const NEAR: usize = 32;
+        let speller = self.speller.borrow().clone();
+        let (Some(speller), true) = (speller, self.enabled.get()) else { return };
+        let buffer = self.view.buffer();
+        let Some(source_buffer) = buffer.downcast_ref::<sourceview5::Buffer>() else { return };
+        // Only the text about `at`, not all its line (a paragraph of prose
+        // is one line), from a space to a space so no word or web address
+        // is read in part.
+        let spot = buffer.iter_at_offset(at);
+        let mut start = spot;
+        start.backward_chars(NEAR as i32 * 2);
+        if start.line() != spot.line() {
+            start = spot;
+            start.set_line_offset(0);
+        }
+        while !start.starts_line() && {
+            let mut before = start;
+            before.backward_char();
+            !before.char().is_whitespace()
+        } {
+            start.backward_char();
+        }
+        let mut end = spot;
+        end.forward_chars(NEAR as i32 * 2);
+        if end.line() != spot.line() {
+            end = spot;
+            if !end.ends_line() {
+                end.forward_to_line_end();
+            }
+        }
+        while !end.ends_line() && !end.char().is_whitespace() {
+            end.forward_char();
+        }
+        let column = (spot.offset() - start.offset()) as usize;
+        let text = buffer.text(&start, &end, false);
+        let near: Vec<spelling::Word> = spelling::words(&text)
+            .into_iter()
+            .filter(|w| w.end + NEAR >= column && w.start <= column + NEAR)
+            .collect();
+        let (Some(first), Some(last)) = (near.first(), near.last()) else { return };
+        let from = buffer.iter_at_offset(start.offset() + first.start as i32);
+        let to = buffer.iter_at_offset(start.offset() + last.end as i32);
+        source_buffer.ensure_highlight(&from, &to);
+        buffer.remove_tag(&self.tag, &from, &to);
+        self.mark_words(source_buffer, &speller, start.offset(), near);
+    }
+
+    /// Underline the misspelled ones of `words`, found in text starting at
+    /// character `line_start` (their underlines there already taken away).
+    fn mark_words(
+        &self,
+        source_buffer: &sourceview5::Buffer,
+        speller: &Speller,
+        line_start: i32,
+        words: impl IntoIterator<Item = spelling::Word>,
+    ) {
+        let buffer = self.view.buffer();
+        let prose = source_buffer.language().map_or(true, |l| PROSE.contains(&l.id().as_str()));
+        let cursor = buffer.iter_at_mark(&buffer.get_insert()).offset();
+        let typing = self.last_edit.get();
+        for word in words {
+            let from = buffer.iter_at_offset(line_start + word.start as i32);
+            let to = buffer.iter_at_offset(line_start + word.end as i32);
+            // Not the word being typed (a word the cursor is only put
+            // in, as by a click, is checked).
+            let around = |offset: i32| from.offset() <= offset && offset <= to.offset();
+            if around(cursor) && typing.is_some_and(around) {
+                continue;
+            }
+            let checked = !source_buffer.iter_has_context_class(&from, "no-spell-check")
+                && (prose
+                    || source_buffer.iter_has_context_class(&from, "comment")
+                    || source_buffer.iter_has_context_class(&from, "string"));
+            if checked && !speller.check(&word.text) {
+                buffer.apply_tag(&self.tag, &from, &to);
             }
         }
     }

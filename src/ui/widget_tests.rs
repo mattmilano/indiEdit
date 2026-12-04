@@ -1443,8 +1443,36 @@ fn check_spelling() {
     assert!(std::fs::read_to_string(tree.path().join("dictionary.txt")).unwrap().contains("commnet"));
     assert_eq!(words(&code), ["anothr", "strng"]);
 
-    // The word being typed is left alone until the cursor moves on.
+    // As typing goes on, without a pause: a word is underlined as soon as
+    // it is finished, and the word being typed only then.
     let buffer = prose.text_buffer().unwrap();
+    buffer.place_cursor(&buffer.end_iter());
+    let typed = |text: &str| {
+        for c in text.chars() {
+            buffer.insert_at_cursor(&c.to_string());
+        }
+    };
+    let has = |word: &str| words(&prose).contains(&word.to_string());
+    typed(" Thsi");
+    assert!(!has("Thsi"), "still being typed");
+    typed(" is");
+    assert!(has("Thsi"), "underlined with the space after it: {:?}", words(&prose));
+    typed(" wrnog");
+    assert!(!has("wrnog"));
+    // Moving off it underlines it at once too.
+    let end = buffer.end_iter().offset();
+    buffer.place_cursor(&buffer.start_iter());
+    assert!(has("wrnog"), "underlined on moving off: {:?}", words(&prose));
+    // Put right, its underline goes as it is.
+    buffer.place_cursor(&buffer.end_iter());
+    buffer.delete(&mut buffer.iter_at_offset(end - 3), &mut buffer.end_iter());
+    typed("ong.");
+    assert!(!has("wrnog") && !has("wrong"), "{:?}", words(&prose));
+    // (As it was before.)
+    buffer.delete(&mut buffer.iter_at_offset(end - " Thsi is wrnog".len() as i32), &mut buffer.end_iter());
+    assert!(!has("Thsi"));
+
+    // The word being typed is left alone until the cursor moves on.
     buffer.insert(&mut buffer.end_iter(), "typng");
     pump(700);
     assert!(!words(&prose).contains(&"typng".to_string()));
