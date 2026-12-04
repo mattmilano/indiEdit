@@ -861,6 +861,7 @@ impl MainWindow {
         let edit_clipboard = gio::Menu::new();
         edit_clipboard.append(Some("Cut"), Some("win.cut"));
         edit_clipboard.append(Some("Copy"), Some("win.copy"));
+        edit_clipboard.append(Some("Copy as Rich Text"), Some("win.copy-rich-text"));
         edit_clipboard.append(Some("Paste"), Some("win.paste"));
         edit_menu.append_section(None, &edit_clipboard);
 
@@ -1413,6 +1414,9 @@ impl MainWindow {
                 win.editor_action(|editor| editor.copy());
             })
             .build();
+        let action_copy_rich_text = gio::ActionEntry::builder("copy-rich-text")
+            .activate(|win: &Self, _, _| win.copy_rich_text())
+            .build();
 
         let action_paste = gio::ActionEntry::builder("paste")
             .activate(|win: &Self, _, _| {
@@ -1701,6 +1705,7 @@ impl MainWindow {
             action_redo,
             action_cut,
             action_copy,
+            action_copy_rich_text,
             action_paste,
             action_select_all,
             action_duplicate_line,
@@ -2349,6 +2354,34 @@ impl MainWindow {
         let empty = self.imp().tab_view.borrow().as_ref().is_none_or(|t| t.editors().is_empty());
         if empty {
             self.new_file();
+        }
+    }
+
+    /// Copy the selection, or the whole document, as rich text: Markdown
+    /// rendered as HTML (an HTML document as it is, other text as its
+    /// paragraphs), for word processors, mail and web editors; and as the
+    /// text itself, for what takes plain text.
+    fn copy_rich_text(&self) {
+        use crate::editor::markup;
+        let Some(editor) = self.current_editor() else { return };
+        let Some(buffer) = editor.text_buffer() else { return };
+        let (start, end) = buffer.selection_bounds().unwrap_or((buffer.start_iter(), buffer.end_iter()));
+        let text = buffer.text(&start, &end, true).to_string();
+        let language = editor.language_id().unwrap_or_default();
+        let html = if editor.is_markdown() {
+            markup::markdown_to_html(&text)
+        } else if language == "html" || language == "xml" {
+            text.clone()
+        } else {
+            markup::plain_to_html(&text)
+        };
+        let html = format!("<meta charset=\"utf-8\">{html}");
+        let content = gtk4::gdk::ContentProvider::new_union(&[
+            gtk4::gdk::ContentProvider::for_bytes("text/html", &glib::Bytes::from_owned(html.into_bytes())),
+            gtk4::gdk::ContentProvider::for_value(&text.to_value()),
+        ]);
+        if WidgetExt::clipboard(self).set_content(Some(&content)).is_ok() {
+            self.notice("Copied as rich text");
         }
     }
 

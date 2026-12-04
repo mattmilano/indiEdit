@@ -24,7 +24,7 @@ LICENSE_PREFIXES = ("LICENSE", "LICENCE", "COPYING", "COPYRIGHT", "NOTICE", "UNL
 
 def metadata():
     out = subprocess.run(
-        ["cargo", "metadata", "--format-version", "1", "--locked",
+        ["cargo", "metadata", "--format-version", "1",
          "--filter-platform", "x86_64-unknown-linux-gnu"],
         cwd=ROOT, check=True, capture_output=True, text=True,
     ).stdout

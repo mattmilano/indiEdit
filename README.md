@@ -486,6 +486,11 @@ another program (after committing or switching branch in a terminal, say).
   in the colours of the editor's colour scheme. Markdown is read as
   CommonMark (by pulldown-cmark), with GitHub's tables, strikethrough and
   task lists, and footnotes; its links can be clicked
+- **Copy as Rich Text** (Edit menu, Ctrl+Shift+C): copies the selection, or
+  the whole document, rendered as HTML, so pasting into a word processor,
+  mail or a web editor (WordPress, Google Docs...) keeps its headings,
+  emphasis, links, quotes and lists; what takes only plain text gets the
+  Markdown as written
 - **Markup Menu**: wrap the selection in common HTML tags (bold, italic, code,
   anchor, paragraph, headings, lists, blockquote, preformatted), insert line
   breaks and horizontal rules, and close the current tag. In a Markdown
@@ -818,6 +823,7 @@ In the find field, Up and Down recall previous searches.
 | F9 | Show or hide the sidebar |
 | F4 | Toggle terminal |
 | F7 | Toggle preview |
+| Ctrl+Shift+C | Copy as rich text (HTML) |
 | Ctrl+Alt+Right | Split horizontally |
 | Ctrl+Alt+Down | Split vertically |
 | Ctrl+Shift+[ | Fold current block |

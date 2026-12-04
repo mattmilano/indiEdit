@@ -60,6 +60,7 @@ pub const DEFAULTS: &[(&str, &[&str])] = &[
     ("win.redo", &["<Control><Shift>z"]),
     ("win.cut", &["<Control>x"]),
     ("win.copy", &["<Control>c"]),
+    ("win.copy-rich-text", &["<Control><Shift>c"]),
     ("win.paste", &["<Control>v"]),
     ("win.select-all", &["<Control>a"]),
     ("win.duplicate-line", &["<Control>d"]),

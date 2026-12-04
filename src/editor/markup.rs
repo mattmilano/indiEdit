@@ -290,6 +290,28 @@ impl Pango {
     }
 }
 
+/// Markdown as HTML, read as the preview reads it (see [`markdown_options`]),
+/// for pasting into what takes rich text. HTML within it passes through, as
+/// Markdown has it.
+pub fn markdown_to_html(md: &str) -> String {
+    let md = prepared_markdown(md);
+    let mut html = String::new();
+    pulldown_cmark::html::push_html(&mut html, pulldown_cmark::Parser::new_ext(&md, markdown_options()));
+    html
+}
+
+/// Plain text as HTML: its paragraphs (between blank lines) as paragraphs,
+/// its other line breaks kept.
+pub fn plain_to_html(text: &str) -> String {
+    let escape = |s: &str| pango_escape(s).replace('"', "&quot;");
+    text.replace("\r\n", "\n")
+        .split("\n\n")
+        .map(|p| p.trim_matches('\n'))
+        .filter(|p| !p.trim().is_empty())
+        .map(|p| format!("<p>{}</p>\n", escape(p).replace('\n', "<br>\n")))
+        .collect()
+}
+
 /// Render Markdown to Pango markup (for a label, which also takes the links
 /// as `<a href>`): read as CommonMark (see [`markdown_options`]).
 pub fn markdown_to_pango(md: &str) -> String {
@@ -457,6 +479,17 @@ mod tests {
         assert!(out.contains("\n  3. three\n  4. four\n"), "numbered from its first: {out}");
         // Inside a fence, markdown is not applied.
         assert!(out.contains("<tt>**not bold**</tt>"));
+    }
+
+    #[test]
+    fn markdown_as_html() {
+        let html = markdown_to_html("# Title\n\nSome **bold** and a [link](https://example.com).\n\n\u{200c}> A quote\n\n- one\n- two\n");
+        assert_eq!(
+            html,
+            "<h1>Title</h1>\n<p>Some <strong>bold</strong> and a <a href=\"https://example.com\">link</a>.</p>\n\
+             <blockquote>\n<p>A quote</p>\n</blockquote>\n<ul>\n<li>one</li>\n<li>two</li>\n</ul>\n"
+        );
+        assert_eq!(plain_to_html("One <two>\nline.\n\nNext."), "<p>One &lt;two&gt;<br>\nline.</p>\n<p>Next.</p>\n");
     }
 
     #[test]

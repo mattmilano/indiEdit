@@ -145,6 +145,57 @@ fn widgets() {
     check_invisible_characters();
     check_markdown_emphasis();
     check_drafts();
+    check_copy_rich_text();
+}
+
+/// Copy as Rich Text: Markdown as HTML for what takes rich text, and as
+/// itself for what takes plain text; the selection, or all of it.
+fn check_copy_rich_text() {
+    let app = crate::app::IndiEditApp::new("com.indomitusgroup.indiedit.richtext");
+    app.set_flags(gtk4::gio::ApplicationFlags::NON_UNIQUE);
+    app.register(gtk4::gio::Cancellable::NONE).unwrap();
+    let window = super::main_window::MainWindow::new(&app, &Settings { session_restore: false, ..Settings::default() });
+    window.present();
+    let editor = window.current_editor().unwrap();
+    editor.set_language("markdown");
+    editor.set_text("# Title\n\nSome **bold** text.\n\n> A quote.\n");
+    let buffer = editor.text_buffer().unwrap();
+    let clipboard = gtk4::prelude::WidgetExt::clipboard(&window);
+    let ctx = glib::MainContext::default();
+    let read = |mime: &'static str| {
+        ctx.block_on(async {
+            let (stream, _) = clipboard.read_future(&[mime], glib::Priority::DEFAULT).await.unwrap();
+            let out = gtk4::gio::MemoryOutputStream::new_resizable();
+            out.splice_future(
+                &stream,
+                gtk4::gio::OutputStreamSpliceFlags::CLOSE_SOURCE | gtk4::gio::OutputStreamSpliceFlags::CLOSE_TARGET,
+                glib::Priority::DEFAULT,
+            )
+            .await
+            .unwrap();
+            String::from_utf8(out.steal_as_bytes().to_vec()).unwrap()
+        })
+    };
+    let act = |name: &str| gtk4::prelude::ActionGroupExt::activate_action(&window, name, None);
+
+    // Nothing selected: all of it.
+    act("copy-rich-text");
+    assert!(clipboard.formats().contain_mime_type("text/html"));
+    assert_eq!(
+        read("text/html"),
+        "<meta charset=\"utf-8\"><h1>Title</h1>\n<p>Some <strong>bold</strong> text.</p>\n<blockquote>\n<p>A quote.</p>\n</blockquote>\n"
+    );
+    assert_eq!(ctx.block_on(clipboard.read_text_future()).unwrap().unwrap(), editor.text());
+    assert!(window.status_bar_for_test().notice_text().contains("rich text"));
+
+    // A selection: that alone.
+    let line = |n: i32| buffer.iter_at_line(n).unwrap();
+    buffer.select_range(&line(2), &line(3));
+    act("copy-rich-text");
+    assert_eq!(read("text/html"), "<meta charset=\"utf-8\"><p>Some <strong>bold</strong> text.</p>\n");
+    assert_eq!(ctx.block_on(clipboard.read_text_future()).unwrap().unwrap(), "Some **bold** text.\n");
+    buffer.set_modified(false);
+    window.close();
 }
 
 /// Unsaved work is kept as it is typed, and comes back if indiEdit ends

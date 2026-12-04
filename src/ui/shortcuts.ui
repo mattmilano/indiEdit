@@ -88,6 +88,12 @@
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">Copy as rich text (HTML)</property>
+                <property name="action-name">win.copy-rich-text</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Paste</property>
                 <property name="action-name">win.paste</property>
               </object>
