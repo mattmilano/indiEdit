@@ -22,6 +22,55 @@ glib::wrapper! {
 /// The application's icon, as its icon theme knows it.
 pub const ICON_NAME: &str = "com.indomitusgroup.indiedit";
 
+/// The open-source work indiEdit is built on, for About ▸ Credits (each a
+/// name and, in angle brackets, where it is). The libraries built into it
+/// are listed, with their licenses, under About ▸ License.
+const CREDITS: &[(&str, &[&str])] = &[
+    (
+        "Built with",
+        &[
+            "GTK <https://www.gtk.org/>",
+            "GtkSourceView <https://gitlab.gnome.org/GNOME/gtksourceview>",
+            "VTE <https://gitlab.gnome.org/GNOME/vte>",
+            "GLib <https://gitlab.gnome.org/GNOME/glib>",
+            "Pango <https://gitlab.gnome.org/GNOME/pango>",
+            "Cairo <https://www.cairographics.org/>",
+            "gtk-rs <https://gtk-rs.org/>",
+            "Rust <https://www.rust-lang.org/>",
+            "and the libraries listed under License",
+        ],
+    ),
+    (
+        "Spell checking",
+        &[
+            "Spellbook <https://github.com/helix-editor/spellbook>",
+            "Hunspell dictionaries, by their authors <https://hunspell.github.io/>",
+        ],
+    ),
+    (
+        "Icons",
+        &["Adwaita icon theme, by the GNOME Project, CC BY-SA 3.0 <https://gitlab.gnome.org/GNOME/adwaita-icon-theme>"],
+    ),
+];
+
+/// The Rust libraries built into indiEdit, with their licenses: written by
+/// build-aux/third-party-notices.py.
+const THIRD_PARTY_NOTICES: &str = include_str!("../data/THIRD-PARTY-NOTICES.txt");
+
+/// What About ▸ License shows: indiEdit's license, then the notices of the
+/// libraries built into it.
+pub fn license_text() -> String {
+    format!(
+        "indiEdit\n© 2026 Indomitus Group, LLC\n\n\
+         This program is free software: you can redistribute it and/or modify it under the terms of the GNU General \
+         Public License as published by the Free Software Foundation, either version 3 of the License, or (at your \
+         option) any later version.\n\n\
+         This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the \
+         implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License \
+         for more details: https://www.gnu.org/licenses/gpl-3.0.html\n\n\n{THIRD_PARTY_NOTICES}"
+    )
+}
+
 /// indiEdit's version, with the Git commit it was built from when known:
 /// "0.1.0 (0e4cd3e)".
 pub fn version() -> String {
@@ -161,14 +210,19 @@ impl IndiEditApp {
             .program_name("indiEdit")
             .logo_icon_name(ICON_NAME)
             .version(version())
-            .license_type(gtk4::License::Gpl30)
+            .license_type(gtk4::License::Custom)
+            .license(license_text())
+            .wrap_license(true)
             .website("https://github.com/mattmilano/indiEdit")
             .website_label("GitHub Repository")
-            .authors(vec!["Matt Milano"])
+            .authors(vec!["Indomitus Group <https://indomitusgroup.com/indiedit>"])
             .copyright("© 2026 Indomitus Group, LLC")
             .comments("A high-performance text editor for Linux")
             .modal(true)
             .build();
+        for (section, people) in CREDITS {
+            dialog.add_credit_section(section, people);
+        }
 
         if let Some(window) = self.active_window() {
             dialog.set_transient_for(Some(&window));
@@ -187,6 +241,32 @@ impl IndiEditApp {
 
     pub fn settings(&self) -> Settings {
         self.imp().settings.borrow().clone()
+    }
+}
+
+#[cfg(test)]
+mod notices_tests {
+    /// About ▸ License names every library indiEdit depends on directly: a
+    /// new one means build-aux/third-party-notices.py is to be run again.
+    #[test]
+    fn the_notices_name_every_dependency() {
+        let manifest: toml::Table = include_str!("../Cargo.toml").parse().unwrap();
+        let text = super::license_text();
+        assert!(text.contains("GNU General Public License"));
+        let missing: Vec<&String> = manifest["dependencies"]
+            .as_table()
+            .unwrap()
+            .keys()
+            .filter(|name| !text.contains(&format!("\n  {name} ")))
+            .collect();
+        assert!(missing.is_empty(), "run build-aux/third-party-notices.py: {missing:?} not in the notices");
+    }
+
+    /// The credits' sections, each with someone in it.
+    #[test]
+    fn the_credits_have_their_sections() {
+        assert!(super::CREDITS.iter().any(|(section, _)| *section == "Built with"));
+        assert!(super::CREDITS.iter().flat_map(|(_, people)| people.iter()).all(|p| !p.is_empty()));
     }
 }
 

@@ -150,6 +150,9 @@ Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
 Upstream-Name: indiEdit
 Upstream-Contact: $maintainer
 Source: https://github.com/mattmilano/indiEdit
+Comment: The program has Rust libraries built into it, under their own
+ licenses (MIT, Apache-2.0, MPL-2.0 and others); their notices are in
+ /usr/share/doc/indiedit/THIRD-PARTY-NOTICES.txt, and in About > License.
 
 Files: *
 Copyright: 2026 Indomitus Group, LLC
@@ -255,6 +258,43 @@ EOF
 linuxdeploy_release=1-alpha-20251107-1
 linuxdeploy_sha256=c20cd71e3a4e3b80c3483cef793cda3f4e990aca14014d23c544ca3ce1270b4d
 
+# The copyright and license files of the system's packages the AppImage
+# carries files of (its libraries, GtkSourceView's data, the icons), which
+# their licenses ask to go with them, put in the AppDir as the system has
+# them: /usr/share/doc/<package>/copyright (Debian, Ubuntu, Mint...) or
+# /usr/share/licenses/<package>/ (Fedora, openSUSE...). Given the files, or
+# for libraries their names.
+bundle_notices() {
+    local appdir=$1; shift
+    local pkg
+    if command -v dpkg-query >/dev/null && dpkg-query -W libc6 >/dev/null 2>&1; then
+        for file in "$@"; do
+            # (A file no package has, like one built here, has no notice.)
+            case $file in /*) dpkg-query -S "$file" ;; *) dpkg-query -S "*/$file" ;; esac 2>/dev/null || true
+        done | while IFS= read -r line; do
+            # "package:arch, other: /path"
+            tr ',' '\n' <<<"${line%%: *}" | sed 's/^ *//; s/:.*//'
+        done | sort -u | while read -r pkg; do
+            [ -e "/usr/share/doc/$pkg/copyright" ] || continue
+            mkdir -p "$appdir/usr/share/doc/$pkg"
+            cp -L "/usr/share/doc/$pkg/copyright" "$appdir/usr/share/doc/$pkg/"
+        done
+    elif command -v rpm >/dev/null; then
+        for file in "$@"; do
+            case $file in /*) ;; *) file=$(ldconfig -p | awk -v n="$file" '$1 == n { print $NF; exit }') ;; esac
+            # (rpm says on its output when no package has the file.)
+            local name
+            if [ -n "$file" ] && name=$(rpm -qf --qf '%{NAME}\n' "$file" 2>/dev/null); then
+                echo "$name"
+            fi
+        done | sort -u | while read -r pkg; do
+            [ -d "/usr/share/licenses/$pkg" ] || continue
+            mkdir -p "$appdir/usr/share/licenses/$pkg"
+            cp -L "/usr/share/licenses/$pkg"/* "$appdir/usr/share/licenses/$pkg/"
+        done
+    fi
+}
+
 build_appimage() {
     if [ "$(uname -m)" != x86_64 ]; then
         echo "package: the AppImage is built on x86-64 only" >&2
@@ -322,15 +362,27 @@ export GDK_PIXBUF_MODULE_FILE="$APPDIR/usr/lib/gdk-pixbuf-loaders.cache"
 export GTK_PATH="$APPDIR/usr/lib/gtk-4.0"
 EOF
 
+    local deploy_args=(
+        --appdir "$appdir"
+        --executable "$appdir/usr/bin/indiedit"
+        --desktop-file "$appdir/usr/share/applications/com.indomitusgroup.indiedit.desktop"
+        --icon-file "$appdir/usr/share/icons/hicolor/scalable/apps/com.indomitusgroup.indiedit.svg"
+        "${loader_args[@]}" "${backend_args[@]}"
+    )
+    # The libraries first, then their notices, then the AppImage.
+    (cd "$work" && APPIMAGE_EXTRACT_AND_RUN=1 ARCH=x86_64 "$linuxdeploy" "${deploy_args[@]}")
+    local carried=()
+    while IFS= read -r -d '' lib; do carried+=("$(basename "$lib")"); done \
+        < <(find "$appdir/usr/lib" -name '*.so*' -type f -print0)
+    carried+=("$loaders"/*.so "$share"/glib-2.0/schemas/org.gtk.gtk4.*.gschema.xml)
+    [ ! -d "$backends" ] || carried+=("$backends"/*.so)
+    [ ! -e "$adwaita/index.theme" ] || carried+=("$adwaita/index.theme")
+    carried+=("$(pkg-config --variable=prefix gtksourceview-5)/share/gtksourceview-5")
+    bundle_notices "$appdir" "${carried[@]}"
     (
         cd "$work"
         APPIMAGE_EXTRACT_AND_RUN=1 ARCH=x86_64 LINUXDEPLOY_OUTPUT_VERSION=$version \
-            "$linuxdeploy" --appdir "$appdir" \
-            --executable "$appdir/usr/bin/indiedit" \
-            --desktop-file "$appdir/usr/share/applications/com.indomitusgroup.indiedit.desktop" \
-            --icon-file "$appdir/usr/share/icons/hicolor/scalable/apps/com.indomitusgroup.indiedit.svg" \
-            "${loader_args[@]}" "${backend_args[@]}" \
-            --output appimage
+            "$linuxdeploy" "${deploy_args[@]}" --output appimage
     )
     local image
     image=$(find "$work" -maxdepth 1 -name '*.AppImage' | head -n 1)

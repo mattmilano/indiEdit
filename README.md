@@ -826,6 +826,14 @@ and Ctrl+[) replace the shortcuts above that use the same keys.
 
 GPL-3.0-or-later
 
+indiEdit is built with open-source libraries under their own licenses
+(MIT, Apache-2.0, MPL-2.0 and others). Their notices are in About ▸ License
+and in `data/THIRD-PARTY-NOTICES.txt` (installed in
+`/usr/share/doc/indiedit/`), written by `build-aux/third-party-notices.py`:
+run it again after changing dependencies. The AppImage also carries the
+copyright files of the system libraries it bundles, under
+`usr/share/doc/`.
+
 ## Author
 
 Matt Milano

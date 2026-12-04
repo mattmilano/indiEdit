@@ -36,6 +36,12 @@ if appstreamcli.found()
   )
 endif
 
+# The notices of the libraries built into indiEdit (shown in About too).
+install_data(
+  'THIRD-PARTY-NOTICES.txt',
+  install_dir: datadir / 'doc' / 'indiedit',
+)
+
 install_data(
   '@0@.gschema.xml'.format(base_id),
   install_dir: datadir / 'glib-2.0' / 'schemas',
