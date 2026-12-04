@@ -379,6 +379,9 @@ mod imp {
                         None => window.open_location(&file.uri()),
                     }
                 }
+                // To the front, with the file: opened from a file manager
+                // (or `indiedit file`) while indiEdit runs, it is wanted now.
+                window.present();
             }
         }
 
