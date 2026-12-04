@@ -67,6 +67,11 @@ impl MainWindow {
         window.setup_function_keys();
         window.restore_state(settings);
         window.restore_session(settings);
+        // Unsaved work indiEdit's last run ended without asking about (a
+        // crash, say), into its first window.
+        if app.windows().len() <= 1 {
+            window.restore_drafts();
+        }
         window.setup_auto_save();
 
         window
@@ -2297,6 +2302,12 @@ impl MainWindow {
                 }
             }
             win.save_state();
+            // Every document's changes saved, or let go: no drafts to keep.
+            if let Some(tab_view) = win.imp().tab_view.borrow().as_ref() {
+                for editor in tab_view.editors() {
+                    editor.forget_draft();
+                }
+            }
             glib::Propagation::Proceed
         });
     }
@@ -2338,6 +2349,53 @@ impl MainWindow {
         let empty = self.imp().tab_view.borrow().as_ref().is_none_or(|t| t.editors().is_empty());
         if empty {
             self.new_file();
+        }
+    }
+
+    /// Give back the drafts indiEdit's last run left (see
+    /// [`crate::editor::drafts`]): each in its file's tab, or, for one never
+    /// saved (or whose file has gone), a new one; saying so.
+    pub(crate) fn restore_drafts(&self) {
+        let drafts = crate::editor::drafts::load_all();
+        if drafts.is_empty() {
+            return;
+        }
+        let Some(tab_view) = self.imp().tab_view.borrow().clone() else { return };
+        let mut restored = 0;
+        for draft in drafts {
+            let editor = match draft.path.as_deref().filter(|p| p.is_file()) {
+                Some(path) => {
+                    self.open_file(path);
+                    self.open_editor_for(path)
+                }
+                None => match tab_view.blank_tab() {
+                    Some(blank) => Some(blank),
+                    None => {
+                        tab_view.add_new_file();
+                        tab_view.current_editor()
+                    }
+                },
+            };
+            let Some(editor) = editor else { continue };
+            editor.restore_draft(&draft);
+            self.focus_editor_tab(&editor);
+            restored += 1;
+        }
+        if restored > 0 {
+            self.notice(&if restored == 1 {
+                "Restored a document's unsaved changes from last time".to_string()
+            } else {
+                format!("Restored {restored} documents' unsaved changes from last time")
+            });
+        }
+    }
+
+    /// Bring `editor`'s tab forward.
+    fn focus_editor_tab(&self, editor: &EditorView) {
+        if let Some(path) = editor.file_path() {
+            self.focus_file(&path);
+        } else if let Some(tab_view) = self.imp().tab_view.borrow().as_ref() {
+            tab_view.focus_editor(editor);
         }
     }
 
@@ -4498,6 +4556,25 @@ impl MainWindow {
     #[cfg(test)]
     pub(crate) fn sidebar_folder(&self) -> Option<PathBuf> {
         self.imp().sidebar.borrow().as_ref().and_then(|s| s.current_directory())
+    }
+
+    /// The documents, in tab order, for tests.
+    #[cfg(test)]
+    pub(crate) fn editors_for_test(&self) -> Vec<EditorView> {
+        self.imp().tab_view.borrow().as_ref().map(|t| t.editors()).unwrap_or_default()
+    }
+
+    /// Bring `path`'s tab forward, for tests.
+    #[cfg(test)]
+    pub(crate) fn focus_file_for_test(&self, path: &Path) {
+        self.focus_file(path);
+    }
+
+    /// Close as after "Don't Save" for every unsaved document, for tests.
+    #[cfg(test)]
+    pub(crate) fn close_without_asking(&self) {
+        self.imp().close_confirmed.set(true);
+        self.close();
     }
 
     /// The Open Recent menu's files, for tests.

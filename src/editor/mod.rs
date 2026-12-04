@@ -4,6 +4,7 @@ pub mod build;
 pub mod codec;
 pub mod diff;
 pub mod disk;
+pub mod drafts;
 pub mod emphasis;
 pub mod file_names;
 pub mod editorconfig;

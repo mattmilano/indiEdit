@@ -104,6 +104,7 @@ impl EditorView {
         // First of all that watch text going in, so it is cleaned before
         // they see it.
         self.setup_paste_cleaning(&source_view);
+        self.setup_drafts(&source_view);
 
         source_view.set_show_line_numbers(settings.show_line_numbers);
         source_view.set_highlight_current_line(settings.highlight_current_line);
@@ -1380,6 +1381,93 @@ impl EditorView {
         let result = insert();
         self.imp().pasting.set(was);
         result
+    }
+
+    /// Keep a draft of unsaved changes (see [`super::drafts`]): written
+    /// within two seconds of a change, however long typing goes on; let go
+    /// once the document is saved (or its changes undone).
+    fn setup_drafts(&self, source_view: &sourceview5::View) {
+        let buffer = source_view.buffer();
+        let editor = self.downgrade();
+        // (GTK marks the text modified after this is told of the change:
+        // whether it is, the draft's writing sees.)
+        buffer.connect_changed(move |_| {
+            if let Some(editor) = editor.upgrade() {
+                editor.draft_soon();
+            }
+        });
+        let editor = self.downgrade();
+        buffer.connect_modified_changed(move |buffer| {
+            if let (Some(editor), false) = (editor.upgrade(), buffer.is_modified()) {
+                editor.forget_draft();
+            }
+        });
+    }
+
+    fn draft_soon(&self) {
+        if self.imp().draft_timer.borrow().is_some() || !super::drafts::keeping() {
+            return;
+        }
+        let editor = self.downgrade();
+        let timer = glib::timeout_add_local_once(std::time::Duration::from_secs(2), move || {
+            if let Some(editor) = editor.upgrade() {
+                editor.imp().draft_timer.replace(None);
+                editor.write_draft();
+            }
+        });
+        self.imp().draft_timer.replace(Some(timer));
+    }
+
+    /// Write the draft of the unsaved changes now.
+    pub fn write_draft(&self) {
+        if let Some(timer) = self.imp().draft_timer.take() {
+            timer.remove();
+        }
+        if !self.is_modified() {
+            return;
+        }
+        let id = self.imp().draft_id.borrow_mut().get_or_insert_with(super::drafts::new_id).clone();
+        let draft = super::drafts::Draft {
+            id,
+            path: self.file_path(),
+            language: self.language_id(),
+            text: self.text(),
+            cursor: self.text_buffer().map(|b| b.cursor_position()).unwrap_or(0),
+            written: super::drafts::now(),
+        };
+        if let Err(e) = super::drafts::save(&draft) {
+            log::warn!("Could not keep a draft of unsaved changes: {}", e);
+        }
+    }
+
+    /// Let the draft go: the changes are saved, or the user let them go.
+    pub fn forget_draft(&self) {
+        if let Some(timer) = self.imp().draft_timer.take() {
+            timer.remove();
+        }
+        if let Some(id) = self.imp().draft_id.take() {
+            super::drafts::remove(&id);
+        }
+    }
+
+    /// Give back the unsaved changes of `draft` (left by indiEdit's last run),
+    /// still unsaved, and keep its draft as this document's.
+    pub fn restore_draft(&self, draft: &super::drafts::Draft) {
+        let Some(buffer) = self.text_buffer() else { return };
+        if let Some(language) = draft.language.as_deref() {
+            if self.language_id().as_deref() != Some(language) {
+                self.choose_language(Some(language));
+            }
+        }
+        self.imp().draft_id.replace(Some(draft.id.clone()));
+        buffer.begin_user_action();
+        buffer.set_text(&draft.text);
+        buffer.end_user_action();
+        buffer.set_modified(true);
+        buffer.place_cursor(&buffer.iter_at_offset(draft.cursor));
+        if let Some(view) = self.source_view() {
+            view.scroll_to_mark(&buffer.get_insert(), 0.1, false, 0.0, 0.0);
+        }
     }
 
     /// Say `text` in the status bar.
@@ -3294,6 +3382,9 @@ mod imp {
         pub notice_callback: RefCell<Option<Box<dyn Fn(&str)>>>,
         /// A paste is under way: the text it puts in is cleaned.
         pub pasting: Cell<bool>,
+        /// The draft kept of the unsaved changes, once there are some.
+        pub draft_id: RefCell<Option<String>>,
+        pub draft_timer: RefCell<Option<glib::SourceId>>,
         pub breakpoints_callback: RefCell<Option<Box<dyn Fn(&super::EditorView)>>>,
         /// Whether completion is held back for several carets.
         pub cursors_block_completion: Cell<bool>,
@@ -3370,6 +3461,8 @@ mod imp {
                 text_changed_callback: RefCell::new(None),
                 notice_callback: RefCell::new(None),
                 pasting: Cell::new(false),
+                draft_id: RefCell::new(None),
+                draft_timer: RefCell::new(None),
                 breakpoints_callback: RefCell::new(None),
                 cursors_block_completion: Cell::new(false),
                 minimap: RefCell::new(None),
@@ -3420,6 +3513,8 @@ mod imp {
             if let Some(spelling) = self.spelling.take() {
                 spelling.detach();
             }
+            // Closed: whatever the user chose for its changes, done.
+            self.obj().forget_draft();
             // And tell its language server it is closed.
             if let Some(uri) = self.lsp_uri.take() {
                 crate::lsp::manager().close_uri(&uri);

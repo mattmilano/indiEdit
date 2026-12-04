@@ -144,6 +144,71 @@ fn widgets() {
     check_preview_width();
     check_invisible_characters();
     check_markdown_emphasis();
+    check_drafts();
+}
+
+/// Unsaved work is kept as it is typed, and comes back if indiEdit ends
+/// without asking about it (a crash, say); saved, or let go, it is gone.
+fn check_drafts() {
+    use crate::editor::drafts;
+    drafts::TESTING.store(true, std::sync::atomic::Ordering::Relaxed);
+    let _ = std::fs::remove_dir_all(drafts::folder());
+    let tree = TempTree::new(&[]);
+    tree.write("notes.md", "Saved text.\n");
+    let notes_path = tree.path().join("notes.md");
+    let settings = Settings { session_restore: false, ..Settings::default() };
+    let app = crate::app::IndiEditApp::new("com.indomitusgroup.indiedit.drafts");
+    app.set_flags(gtk4::gio::ApplicationFlags::NON_UNIQUE);
+    app.register(gtk4::gio::Cancellable::NONE).unwrap();
+    let window = super::main_window::MainWindow::new(&app, &settings);
+    window.present();
+    // An article never saved, and a file with changes not saved.
+    let article = window.current_editor().unwrap();
+    article.set_language("markdown");
+    type_at_end(&article, "# My article\n\nHalf written");
+    window.open_file(&notes_path);
+    let notes = window.current_editor().unwrap();
+    type_at_end(&notes, "More, unsaved.\n");
+    assert!(pump_until(|| drafts::load_all().len() == 2, 5000), "kept within seconds: {:?}", drafts::load_all());
+
+    // indiEdit "ends without asking" (this window just left be): started
+    // again, it gives them back, unsaved still.
+    let next_app = crate::app::IndiEditApp::new("com.indomitusgroup.indiedit.drafts2");
+    next_app.set_flags(gtk4::gio::ApplicationFlags::NON_UNIQUE);
+    next_app.register(gtk4::gio::Cancellable::NONE).unwrap();
+    let again = super::main_window::MainWindow::new(&next_app, &settings);
+    again.present();
+    pump(100);
+    assert_eq!(again.tab_titles(), ["Untitled", "notes.md"], "the article in the blank tab");
+    let texts: Vec<(String, bool, Option<String>)> = again
+        .editors_for_test()
+        .iter()
+        .map(|e| (e.text(), e.is_modified(), e.language_id()))
+        .collect();
+    assert_eq!(texts[0], ("# My article\n\nHalf written".to_string(), true, Some("markdown".to_string())));
+    assert_eq!(texts[1], ("Saved text.\nMore, unsaved.\n".to_string(), true, Some("markdown".to_string())));
+    assert!(again.status_bar_for_test().notice_text().contains("Restored 2"), "{:?}", again.status_bar_for_test().notice_text());
+    // (The first window, "crashed", is left as it is: it does nothing more.)
+    let _ = window;
+
+    // Saved: its draft goes. Typing on keeps the same one.
+    let notes = again.editors_for_test()[1].clone();
+    again.focus_file_for_test(&notes_path);
+    again.save_current_as(&notes_path);
+    assert_eq!(drafts::load_all().len(), 1);
+    let article = again.editors_for_test()[0].clone();
+    type_at_end(&article, ", now longer.");
+    article.write_draft();
+    let kept = drafts::load_all();
+    assert_eq!(kept.len(), 1);
+    assert!(kept[0].text.ends_with("now longer."));
+    // Closed with "Don't Save": gone too, and nothing comes back.
+    again.close_without_asking();
+    pump(100);
+    assert!(drafts::load_all().is_empty(), "{:?}", drafts::load_all());
+
+    drafts::TESTING.store(false, std::sync::atomic::Ordering::Relaxed);
+    let _ = std::fs::remove_dir_all(drafts::folder());
 }
 
 /// Ctrl+B and Ctrl+I in Markdown: a selection over several paragraphs, a
@@ -318,7 +383,7 @@ fn check_preview_width() {
     let kept = Settings::load().preview_width;
     assert!((kept - 750).abs() <= 2, "kept {kept}");
 
-    let (window, scrolled, paned) = open(kept);
+    let (window, scrolled, _) = open(kept);
     assert!((scrolled.width() - 750).abs() <= 2, "{} wide", scrolled.width());
     window.close();
     // Wider than the document: all of it, but the text's narrowest (its

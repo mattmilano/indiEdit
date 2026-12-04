@@ -31,6 +31,13 @@ A high-performance text editor for Linux, built with GTK4 and Rust.
   buttons above the menus), leaving the window your desktop's own title bar
 - **Terminal**: Built-in terminal emulator
 - **Global Search**: Search across all files with regular expression support
+- **Unsaved Work Kept Safe**: while a document has unsaved changes (an
+  untitled one too), indiEdit keeps a copy of it, written within two seconds
+  of each change, in `~/.config/indiedit/drafts` (readable by you alone). If
+  indiEdit ends without asking about them (a crash, a power cut, being
+  killed at logout), the next start gives the documents back with their
+  changes, still unsaved. Saving a document, or closing it (Save or Don't
+  Save), lets its copy go
 - **Session Management**: Optionally restore previous session on startup.
   Documents reopen in the order of their tabs. The window opens at the size
   it last had, maximized if it was, and (on X11 desktops such as Cinnamon,

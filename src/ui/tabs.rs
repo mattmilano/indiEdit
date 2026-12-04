@@ -148,6 +148,12 @@ impl TabView {
     }
 
     /// The blank document a window starts with, while it is the only tab
+    /// and still untouched (for a restored draft to go in).
+    pub(crate) fn blank_tab(&self) -> Option<EditorView> {
+        self.placeholder()
+    }
+
+    /// The blank document a window starts with, while it is the only tab
     /// and still untouched: a file opened then takes its place.
     fn placeholder(&self) -> Option<EditorView> {
         let editors = self.imp().editors.borrow().clone();
@@ -590,7 +596,8 @@ impl TabView {
             .find(|notebook| notebook.page_num(page).is_some())
     }
 
-    fn focus_editor(&self, editor: &EditorView) {
+    /// Bring `editor`'s tab forward.
+    pub(crate) fn focus_editor(&self, editor: &EditorView) {
         if let Some(notebook) = self.notebook_of(editor.upcast_ref()) {
             notebook.set_current_page(notebook.page_num(editor));
         }
@@ -664,6 +671,8 @@ impl TabView {
 
         if let Some(editor) = page.downcast_ref::<EditorView>() {
             self.imp().editors.borrow_mut().retain(|e| e != editor);
+            // Closed (its changes saved, or let go): no draft to keep.
+            editor.forget_draft();
             // Tell its language server the document is closed.
             crate::lsp::manager().detach(editor);
         }
