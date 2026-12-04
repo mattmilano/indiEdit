@@ -1,5 +1,5 @@
-//! Web-authoring helpers: a lightweight Markdown/HTML preview renderer plus
-//! tag utilities.
+//! Web-authoring helpers: the Markdown/HTML preview's renderer plus tag
+//! utilities. Markdown is read by pulldown-cmark, as CommonMark.
 //!
 //! Full HTML rendering would require an embedded browser engine (WebKitGTK).
 //! To stay dependency-free the preview instead renders to Pango markup, which
@@ -25,119 +25,280 @@ pub fn render_preview(text: &str, language: &str) -> String {
     }
 }
 
-/// Apply inline Markdown (code, bold, italic, links) to already-escaped text,
-/// producing Pango markup. Code spans are protected so their contents are not
-/// re-formatted.
-fn inline(escaped: &str) -> String {
-    let code_re = Regex::new(r"`([^`]+)`").unwrap();
-    let mut codes = Vec::new();
-    let protected = code_re
-        .replace_all(escaped, |c: &regex::Captures| {
-            codes.push(c[1].to_string());
-            format!("\u{0}{}\u{0}", codes.len() - 1)
-        })
-        .to_string();
+/// The Markdown indiEdit reads: CommonMark, with GitHub's tables,
+/// strikethrough and task lists, and footnotes.
+pub fn markdown_options() -> pulldown_cmark::Options {
+    use pulldown_cmark::Options;
+    Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_FOOTNOTES
+}
 
-    let bold_re = Regex::new(r"\*\*([^*]+)\*\*|__([^_]+)__").unwrap();
-    let s = bold_re
-        .replace_all(&protected, |c: &regex::Captures| {
-            let inner = c.get(1).or_else(|| c.get(2)).map(|m| m.as_str()).unwrap_or("");
-            format!("<b>{}</b>", inner)
-        })
-        .to_string();
+/// `md` as it is read: invisible characters before a line's first (copied
+/// with it from an email, say) do not stop it being a quote, a list item...
+pub fn prepared_markdown(md: &str) -> String {
+    crate::editor::transforms::trim_invisible_line_starts(md, true).0
+}
 
-    let italic_re = Regex::new(r"\*([^*]+)\*|_([^_]+)_").unwrap();
-    let s = italic_re
-        .replace_all(&s, |c: &regex::Captures| {
-            let inner = c.get(1).or_else(|| c.get(2)).map(|m| m.as_str()).unwrap_or("");
-            format!("<i>{}</i>", inner)
-        })
-        .to_string();
+/// What a line of the preview starts inside of.
+enum Container {
+    /// A quote: its bar.
+    Quote,
+    /// A list item: as wide as its marker, under which its other lines go.
+    Item { width: usize },
+}
 
-    let link_re = Regex::new(r"\[([^\]]+)\]\(([^)]+)\)").unwrap();
-    let mut out = link_re
-        .replace_all(&s, |c: &regex::Captures| format!("<u>{}</u>", &c[1]))
-        .to_string();
+/// Markdown's parse, written out as Pango markup a label shows.
+#[derive(Default)]
+struct Pango {
+    out: String,
+    containers: Vec<Container>,
+    /// The lists open: each one's next number (None for bullets).
+    lists: Vec<Option<u64>>,
+    /// A list item's marker, for its first line: (its container, the marker).
+    marker: Option<(usize, String)>,
+    line_start: bool,
+    /// A block has ended: a blank line goes before the next.
+    blank_due: bool,
+    in_code: bool,
+    table_head: bool,
+    first_cell: bool,
+}
 
-    for (i, code) in codes.iter().enumerate() {
-        out = out.replace(&format!("\u{0}{}\u{0}", i), &format!("<tt>{}</tt>", code));
+impl Pango {
+    fn new() -> Self {
+        Pango { line_start: true, ..Default::default() }
     }
-    out
+
+    /// The start of a line inside the containers open (the marker of a list
+    /// item's first line, if `take_marker`).
+    fn prefix(&mut self, take_marker: bool) -> String {
+        let mut prefix = String::new();
+        for (i, container) in self.containers.iter().enumerate() {
+            match container {
+                Container::Quote => prefix.push_str("\u{2502} "),
+                Container::Item { width } => match &self.marker {
+                    Some((at, marker)) if *at == i && take_marker => prefix.push_str(marker),
+                    _ => prefix.push_str(&" ".repeat(*width)),
+                },
+            }
+        }
+        if take_marker && self.marker.as_ref().is_some_and(|(at, _)| *at < self.containers.len()) {
+            self.marker = None;
+        }
+        prefix
+    }
+
+    /// Write `markup`, after the line's start if it begins one.
+    fn write(&mut self, markup: &str) {
+        if self.line_start {
+            let prefix = self.prefix(true);
+            self.out.push_str(&prefix);
+            self.line_start = false;
+        }
+        self.out.push_str(markup);
+    }
+
+    fn text(&mut self, text: &str) {
+        for (i, line) in text.split('\n').enumerate() {
+            if i > 0 {
+                self.newline();
+            }
+            if line.is_empty() {
+                continue;
+            }
+            let escaped = pango_escape(line);
+            self.write(&if self.in_code { format!("<tt>{escaped}</tt>") } else { escaped });
+        }
+    }
+
+    fn newline(&mut self) {
+        if self.line_start && self.marker.is_some() {
+            // An item with nothing on its first line: its marker, still.
+            let prefix = self.prefix(true);
+            self.out.push_str(prefix.trim_end());
+        }
+        self.out.push('\n');
+        self.line_start = true;
+    }
+
+    fn end_line(&mut self) {
+        if !self.line_start {
+            self.newline();
+        }
+    }
+
+    /// A block starts: a blank line after the one before.
+    fn block(&mut self) {
+        self.end_line();
+        if self.blank_due && !self.out.is_empty() {
+            let prefix = self.prefix(false);
+            self.out.push_str(prefix.trim_end());
+            self.out.push('\n');
+        }
+        self.blank_due = false;
+    }
+
+    fn event(&mut self, event: pulldown_cmark::Event) {
+        use pulldown_cmark::{Event, HeadingLevel, Tag, TagEnd};
+        match event {
+            Event::Start(tag) => match tag {
+                Tag::Paragraph => self.block(),
+                Tag::Heading { level, .. } => {
+                    self.block();
+                    let size = match level {
+                        HeadingLevel::H1 => "xx-large",
+                        HeadingLevel::H2 => "x-large",
+                        HeadingLevel::H3 => "large",
+                        HeadingLevel::H4 => "medium",
+                        _ => "small",
+                    };
+                    self.write(&format!("<span size=\"{size}\" weight=\"bold\">"));
+                }
+                Tag::BlockQuote(_) => {
+                    self.block();
+                    self.containers.push(Container::Quote);
+                    self.out.push_str("<i>");
+                }
+                Tag::CodeBlock(_) => {
+                    self.block();
+                    self.in_code = true;
+                }
+                Tag::List(first) => {
+                    self.block();
+                    self.lists.push(first);
+                }
+                Tag::Item => {
+                    self.end_line();
+                    let marker = match self.lists.last_mut() {
+                        Some(Some(n)) => {
+                            *n += 1;
+                            format!("  {}. ", *n - 1)
+                        }
+                        _ => "  \u{2022} ".to_string(),
+                    };
+                    let width = marker.chars().count();
+                    self.containers.push(Container::Item { width });
+                    self.marker = Some((self.containers.len() - 1, marker));
+                    // A tight item's text follows at once, a loose one's
+                    // in a paragraph: no blank line before its first.
+                    self.blank_due = false;
+                }
+                Tag::Table(_) => self.block(),
+                Tag::TableHead => {
+                    self.end_line();
+                    self.table_head = true;
+                    self.first_cell = true;
+                }
+                Tag::TableRow => {
+                    self.end_line();
+                    self.first_cell = true;
+                }
+                Tag::TableCell => {
+                    if !self.first_cell {
+                        self.write(" \u{2502} ");
+                    }
+                    self.first_cell = false;
+                    if self.table_head {
+                        self.write("<b>");
+                    }
+                }
+                Tag::Emphasis => self.write("<i>"),
+                Tag::Strong => self.write("<b>"),
+                Tag::Strikethrough => self.write("<s>"),
+                Tag::Link { dest_url, .. } => {
+                    self.write(&format!("<a href=\"{}\">", pango_escape(&dest_url).replace('"', "&quot;")))
+                }
+                Tag::Image { .. } => self.write("<i>["),
+                Tag::FootnoteDefinition(name) => {
+                    self.block();
+                    self.write(&format!("<small>[{}]: ", pango_escape(&name)));
+                }
+                _ => {}
+            },
+            Event::End(tag) => match tag {
+                TagEnd::Paragraph => {
+                    self.end_line();
+                    self.blank_due = true;
+                }
+                TagEnd::Heading(_) => {
+                    self.write("</span>");
+                    self.end_line();
+                    self.blank_due = true;
+                }
+                TagEnd::BlockQuote(_) => {
+                    self.end_line();
+                    self.out.push_str("</i>");
+                    self.containers.pop();
+                    self.blank_due = true;
+                }
+                TagEnd::CodeBlock => {
+                    self.in_code = false;
+                    self.end_line();
+                    self.blank_due = true;
+                }
+                TagEnd::List(_) => {
+                    self.end_line();
+                    self.lists.pop();
+                    self.blank_due = true;
+                }
+                TagEnd::Item => {
+                    self.end_line();
+                    self.containers.pop();
+                    self.marker = None;
+                }
+                TagEnd::TableHead => {
+                    self.table_head = false;
+                    self.end_line();
+                }
+                TagEnd::TableRow => self.end_line(),
+                TagEnd::TableCell => {
+                    if self.table_head {
+                        self.write("</b>");
+                    }
+                }
+                TagEnd::Table => {
+                    self.end_line();
+                    self.blank_due = true;
+                }
+                TagEnd::Emphasis => self.write("</i>"),
+                TagEnd::Strong => self.write("</b>"),
+                TagEnd::Strikethrough => self.write("</s>"),
+                TagEnd::Link => self.write("</a>"),
+                TagEnd::Image => self.write("]</i>"),
+                TagEnd::FootnoteDefinition => {
+                    self.write("</small>");
+                    self.end_line();
+                    self.blank_due = true;
+                }
+                _ => {}
+            },
+            Event::Text(text) => self.text(&text),
+            Event::Code(code) => self.write(&format!("<tt>{}</tt>", pango_escape(&code))),
+            // HTML in Markdown is shown as it is written, never applied.
+            Event::Html(html) | Event::InlineHtml(html) => self.text(&html),
+            Event::SoftBreak => self.write(" "),
+            Event::HardBreak => self.newline(),
+            Event::Rule => {
+                self.block();
+                self.write("\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}");
+                self.end_line();
+                self.blank_due = true;
+            }
+            Event::TaskListMarker(done) => self.write(if done { "\u{2611} " } else { "\u{2610} " }),
+            Event::FootnoteReference(name) => self.write(&format!("<sup>[{}]</sup>", pango_escape(&name))),
+            _ => {}
+        }
+    }
 }
 
-/// The patterns a line of Markdown is read with.
-struct Blocks {
-    heading: Regex,
-    hr: Regex,
-    ulist: Regex,
-    olist: Regex,
-    quote: Regex,
-}
-
-/// Render Markdown to Pango markup.
+/// Render Markdown to Pango markup (for a label, which also takes the links
+/// as `<a href>`): read as CommonMark (see [`markdown_options`]).
 pub fn markdown_to_pango(md: &str) -> String {
-    let blocks = Blocks {
-        heading: Regex::new(r"^(#{1,6})\s+(.*)$").unwrap(),
-        hr: Regex::new(r"^\s*(?:-{3,}|\*{3,}|_{3,})\s*$").unwrap(),
-        ulist: Regex::new(r"^\s*[-*+]\s+(.*)$").unwrap(),
-        olist: Regex::new(r"^\s*(\d+)\.\s+(.*)$").unwrap(),
-        quote: Regex::new(r"^\s{0,3}>\s?(.*)$").unwrap(),
-    };
-
-    let mut out = String::new();
-    let mut in_code = false;
-    for line in md.split('\n') {
-        let t = line.trim_end_matches('\r');
-        if t.trim_start().starts_with("```") {
-            in_code = !in_code;
-            continue;
-        }
-        if in_code {
-            out.push_str(&format!("<tt>{}</tt>\n", pango_escape(t)));
-            continue;
-        }
-        // Invisible characters before a line's first (copied with it from
-        // an email, say) do not stop it being a quote, a list item...
-        let (t, _) = crate::editor::transforms::trim_invisible_line_starts(t, true);
-        if t.trim().is_empty() {
-            out.push('\n');
-            continue;
-        }
-        out.push_str(&block_line(&t, &blocks));
-        out.push('\n');
+    let md = prepared_markdown(md);
+    let mut pango = Pango::new();
+    for event in pulldown_cmark::Parser::new_ext(&md, markdown_options()) {
+        pango.event(event);
     }
-    out
-}
-
-/// One line of Markdown (outside code) as Pango markup, without its line
-/// break. A quoted line is its quoted text rendered the same way (a list
-/// item, a heading, a quote in the quote...) behind the quote's bar.
-fn block_line(t: &str, blocks: &Blocks) -> String {
-    if let Some(c) = blocks.quote.captures(t) {
-        let inner = block_line(&c[1], blocks);
-        let gap = if inner.starts_with(' ') { "" } else { " " };
-        return format!("<i>\u{2502}{}{}</i>", gap, inner);
-    }
-    if let Some(c) = blocks.heading.captures(t) {
-        let size = match c[1].len() {
-            1 => "xx-large",
-            2 => "x-large",
-            3 => "large",
-            4 => "medium",
-            _ => "small",
-        };
-        return format!("<span size=\"{}\" weight=\"bold\">{}</span>", size, inline(&pango_escape(&c[2])));
-    }
-    if blocks.hr.is_match(t) {
-        return "\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}".to_string();
-    }
-    if let Some(c) = blocks.ulist.captures(t) {
-        return format!("  \u{2022} {}", inline(&pango_escape(&c[1])));
-    }
-    if let Some(c) = blocks.olist.captures(t) {
-        return format!("  {}. {}", &c[1], inline(&pango_escape(&c[2])));
-    }
-    inline(&pango_escape(t))
+    pango.out.trim_end().to_string()
 }
 
 /// Decode a handful of common HTML entities to their characters.
@@ -254,11 +415,14 @@ mod tests {
 
     #[test]
     fn markdown_headings_and_inline() {
-        let out = markdown_to_pango("# Title\n\nsome **bold** and *italic* and `code`\n");
+        let out = markdown_to_pango("# Title\n\nsome **bold** and *italic* and `code` and ~~gone~~\n");
         assert!(out.contains("size=\"xx-large\""));
         assert!(out.contains("<b>bold</b>"));
         assert!(out.contains("<i>italic</i>"));
         assert!(out.contains("<tt>code</tt>"));
+        assert!(out.contains("<s>gone</s>"));
+        // Emphasis across a paragraph's lines, which run on as one.
+        assert_eq!(markdown_to_pango("**bold\nacross** lines\nof one paragraph"), "<b>bold across</b> lines of one paragraph");
     }
 
     #[test]
@@ -271,28 +435,36 @@ mod tests {
 
     #[test]
     fn markdown_lists_in_quotes() {
-        let out = markdown_to_pango("> Measures:\n> - Inventory dependencies.\n> - Prioritize firmware.\n> 1. First\n>\n> > Nested\n");
-        assert!(out.contains("<i>\u{2502} Measures:</i>"), "{out}");
-        assert!(out.contains("<i>\u{2502}  \u{2022} Inventory dependencies.</i>"), "{out}");
-        assert!(out.contains("<i>\u{2502}  \u{2022} Prioritize firmware.</i>"), "{out}");
-        assert!(out.contains("<i>\u{2502}  1. First</i>"), "{out}");
-        assert!(out.contains("<i>\u{2502} <i>\u{2502} Nested</i></i>"), "{out}");
+        let out = markdown_to_pango("> Measures:\n> - Inventory dependencies.\n> - Prioritize firmware.\n>\n> 1. First\n>\n> > Nested\n");
+        assert!(out.starts_with("<i>\u{2502} Measures:\n"), "{out}");
+        assert!(out.contains("\n\u{2502}   \u{2022} Inventory dependencies.\n\u{2502}   \u{2022} Prioritize firmware.\n"), "{out}");
+        assert!(out.contains("\n\u{2502}   1. First\n"), "{out}");
+        assert!(out.contains("<i>\u{2502} \u{2502} Nested\n</i></i>"), "{out}");
         assert!(!out.contains("- Inventory"), "the dash is a bullet: {out}");
     }
 
     #[test]
     fn invisible_characters_do_not_hide_markdown() {
-        let out = markdown_to_pango("\u{200c}> Hi,\n\u{200b}- item\n");
-        assert!(out.contains("<i>\u{2502} Hi,</i>"), "{out}");
+        let out = markdown_to_pango("\u{200c}> Hi,\n\n\u{200b}- item\n");
+        assert!(out.contains("<i>\u{2502} Hi,\n</i>"), "{out}");
         assert!(out.contains("\u{2022} item"), "{out}");
     }
 
     #[test]
     fn markdown_lists_and_code_fence() {
-        let out = markdown_to_pango("- one\n- two\n\n```\n**not bold**\n```\n");
-        assert!(out.contains("\u{2022} one"));
+        let out = markdown_to_pango("- one\n- two\n  - nested\n\n3. three\n4. four\n\n```\n**not bold**\n```\n");
+        assert!(out.starts_with("  \u{2022} one\n  \u{2022} two\n      \u{2022} nested\n"), "{out}");
+        assert!(out.contains("\n  3. three\n  4. four\n"), "numbered from its first: {out}");
         // Inside a fence, markdown is not applied.
         assert!(out.contains("<tt>**not bold**</tt>"));
+    }
+
+    #[test]
+    fn markdown_links_tables_and_tasks() {
+        let out = markdown_to_pango("A [link](https://example.com/?a=1&b=\"2\") here.\n\n| Name | Price |\n|---|---|\n| Plan | $89.99 |\n\n- [x] done\n- [ ] to do\n");
+        assert!(out.contains("<a href=\"https://example.com/?a=1&amp;b=&quot;2&quot;\">link</a>"), "{out}");
+        assert!(out.contains("<b>Name</b> \u{2502} <b>Price</b>\nPlan \u{2502} $89.99"), "{out}");
+        assert!(out.contains("\u{2611} done") && out.contains("\u{2610} to do"), "{out}");
     }
 
     #[test]
@@ -313,8 +485,10 @@ mod tests {
 
     #[test]
     fn generated_markup_parses_as_valid_pango() {
-        let md = "# H1\n## H2\n\n**bold** _italic_ `code` [link](url)\n\n- a\n- b\n\n1. one\n\n> quote\n> - item with **bold**\n> > nested\n> ## Heading\n\n```\nx & y < z\n```\n\n---\n";
-        let rendered = markdown_to_pango(md);
+        let md = "# H1\n## H2\n\n**bold** _italic_ `code` [link](url)\n\n- a\n- b\n  - [x] c\n\n1. one\n\n> quote\n> - item with **bold**\n> > nested\n> ## Heading\n\n```\nx & y < z\n```\n\n---\n\n| a | b |\n|---|---|\n| *c* | d |\n\n![alt](img.png) and a note[^1]\n\n[^1]: The note.\n";
+        // (Links are a label's own, not Pango's: left out to check the rest.)
+        let unlinked = |m: &str| Regex::new(r#"<a href="[^"]*">|</a>"#).unwrap().replace_all(m, "").to_string();
+        let rendered = unlinked(&markdown_to_pango(md));
         assert!(
             pango::parse_markup(&rendered, '\u{0}').is_ok(),
             "markdown produced invalid pango markup:\n{}",
@@ -331,6 +505,6 @@ mod tests {
 
         // Pathological input must still yield valid (escaped) markup.
         let nasty = "<b>unclosed **bold _italic `code and & < >";
-        assert!(pango::parse_markup(&markdown_to_pango(nasty), '\u{0}').is_ok());
+        assert!(pango::parse_markup(&unlinked(&markdown_to_pango(nasty)), '\u{0}').is_ok());
     }
 }

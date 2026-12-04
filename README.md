@@ -483,7 +483,9 @@ another program (after committing or switching branch in a terminal, say).
 ### Web Authoring
 
 - **Live Preview**: a side pane that renders Markdown and HTML as you type,
-  in the colours of the editor's colour scheme
+  in the colours of the editor's colour scheme. Markdown is read as
+  CommonMark (by pulldown-cmark), with GitHub's tables, strikethrough and
+  task lists, and footnotes; its links can be clicked
 - **Markup Menu**: wrap the selection in common HTML tags (bold, italic, code,
   anchor, paragraph, headings, lists, blockquote, preformatted), insert line
   breaks and horizontal rules, and close the current tag. In a Markdown

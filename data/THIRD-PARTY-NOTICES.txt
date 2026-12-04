@@ -68,6 +68,8 @@ library's authors give them. (Written by build-aux/third-party-notices.py.)
   pangocairo 0.20.10: MIT  <https://github.com/gtk-rs/gtk-rs-core>
   pangocairo-sys 0.20.10: MIT  <https://github.com/gtk-rs/gtk-rs-core>
   pin-project-lite 0.2.18: Apache-2.0 OR MIT  <https://github.com/taiki-e/pin-project-lite>
+  pulldown-cmark 0.13.6: MIT  <https://github.com/raphlinus/pulldown-cmark>
+  pulldown-cmark-escape 0.11.0: MIT  <https://github.com/raphlinus/pulldown-cmark>
   regex 1.13.2: MIT OR Apache-2.0  <https://github.com/rust-lang/regex>
   regex-automata 0.4.19: MIT OR Apache-2.0  <https://github.com/rust-lang/regex>
   regex-syntax 0.8.12: MIT OR Apache-2.0  <https://github.com/rust-lang/regex>
@@ -87,6 +89,7 @@ library's authors give them. (Written by build-aux/third-party-notices.py.)
   toml_datetime 0.6.11: MIT OR Apache-2.0  <https://github.com/toml-rs/toml>
   toml_edit 0.22.27: MIT OR Apache-2.0  <https://github.com/toml-rs/toml>
   toml_write 0.1.2: MIT OR Apache-2.0  <https://github.com/toml-rs/toml>
+  unicase 2.10.0: MIT OR Apache-2.0  <https://github.com/seanmonstar/unicase>
   utf8parse 0.2.2: Apache-2.0 OR MIT  <https://github.com/alacritty/vte>
   vte4 0.8.0: MIT  <https://gitlab.gnome.org/World/Rust/vte4-rs>
   vte4-sys 0.8.0: MIT  <https://gitlab.gnome.org/World/Rust/vte4-rs>
@@ -399,7 +402,7 @@ SOFTWARE.
 
 
 ------------------------------------------------------------------------
-Used by: bitflags 2.13.2 (LICENSE-APACHE), cfg-if 1.0.5 (LICENSE-APACHE), chardetng 1.0.0 (LICENSE-APACHE), core_detect 1.0.0 (LICENSE-APACHE), encoding_rs 0.8.44 (LICENSE-APACHE), equivalent 1.0.3 (LICENSE-APACHE), hashbrown 0.17.2 (LICENSE-APACHE), indexmap 2.14.2 (LICENSE-APACHE), io-lifetimes 2.0.4 (LICENSE-APACHE), log 0.4.35 (LICENSE-APACHE), num-traits 0.2.19 (LICENSE-APACHE), once_cell 1.21.4 (LICENSE-APACHE), regex 1.13.2 (LICENSE-APACHE), regex-automata 0.4.19 (LICENSE-APACHE), regex-syntax 0.8.12 (LICENSE-APACHE), scopeguard 1.2.0 (LICENSE-APACHE), smallvec 1.16.6 (LICENSE-APACHE)
+Used by: bitflags 2.13.2 (LICENSE-APACHE), cfg-if 1.0.5 (LICENSE-APACHE), chardetng 1.0.0 (LICENSE-APACHE), core_detect 1.0.0 (LICENSE-APACHE), encoding_rs 0.8.44 (LICENSE-APACHE), equivalent 1.0.3 (LICENSE-APACHE), hashbrown 0.17.2 (LICENSE-APACHE), indexmap 2.14.2 (LICENSE-APACHE), io-lifetimes 2.0.4 (LICENSE-APACHE), log 0.4.35 (LICENSE-APACHE), num-traits 0.2.19 (LICENSE-APACHE), once_cell 1.21.4 (LICENSE-APACHE), regex 1.13.2 (LICENSE-APACHE), regex-automata 0.4.19 (LICENSE-APACHE), regex-syntax 0.8.12 (LICENSE-APACHE), scopeguard 1.2.0 (LICENSE-APACHE), smallvec 1.16.6 (LICENSE-APACHE), unicase 2.10.0 (LICENSE-APACHE)
 ------------------------------------------------------------------------
 
                               Apache License
@@ -2999,6 +3002,33 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
 
 
 ------------------------------------------------------------------------
+Used by: pulldown-cmark 0.13.6 (LICENSE), pulldown-cmark-escape 0.11.0 (LICENSE)
+------------------------------------------------------------------------
+
+The MIT License
+
+Copyright 2015 Google Inc. All rights reserved.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+
+------------------------------------------------------------------------
 Used by: same-file 1.0.6 (LICENSE-MIT)
 ------------------------------------------------------------------------
 
@@ -3520,6 +3550,31 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
 
   This Source Code Form is "Incompatible With Secondary Licenses", as
   defined by the Mozilla Public License, v. 2.0.
+
+
+------------------------------------------------------------------------
+Used by: unicase 2.10.0 (LICENSE-MIT)
+------------------------------------------------------------------------
+
+Copyright (c) 2014-2026 Sean McArthur
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
 
 
 ------------------------------------------------------------------------
