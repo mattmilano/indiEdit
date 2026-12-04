@@ -42,6 +42,8 @@ impl TabView {
         notebook.set_show_border(false);
         notebook.set_vexpand(true);
         notebook.popup_enable();
+        // No tabs in focus mode.
+        notebook.set_show_tabs(!self.imp().focus_mode.get());
 
         notebook.connect_switch_page(glib::clone!(
             #[weak(rename_to = tab_view)]
@@ -189,6 +191,9 @@ impl TabView {
             notebook.set_current_page(Some(page_num));
 
             self.imp().editors.borrow_mut().push(editor.clone());
+            if self.imp().focus_mode.get() {
+                editor.set_focus_mode(true);
+            }
 
             // Mark this editor's own tab, which need not be the current one:
             // auto-save, for one, saves tabs in the background.
@@ -717,6 +722,8 @@ impl TabView {
             paned.set_orientation(orientation);
 
             let notebook = self.create_notebook();
+            // In focus mode, the document in front alone shows.
+            notebook.set_visible(!self.imp().focus_mode.get());
             paned.set_end_child(Some(&notebook));
             paned.set_position(paned.width() / 2);
 
@@ -754,7 +761,8 @@ impl TabView {
 
     pub fn focus_other_pane(&self) {
         let secondary = self.imp().secondary_notebook.borrow();
-        if secondary.is_none() {
+        // (In focus mode, the other pane is hidden.)
+        if secondary.is_none() || self.imp().focus_mode.get() {
             return;
         }
 
@@ -792,7 +800,7 @@ impl TabView {
 
     pub fn move_tab_to_other_pane(&self) {
         let secondary = self.imp().secondary_notebook.borrow();
-        if secondary.is_none() {
+        if secondary.is_none() || self.imp().focus_mode.get() {
             return;
         }
 
@@ -855,6 +863,23 @@ impl TabView {
             .flatten()
             .flat_map(|notebook| (0..notebook.n_pages()).filter_map(move |n| notebook.nth_page(Some(n))))
             .collect()
+    }
+
+    /// Focus mode: no tabs, the document in front alone (not the other
+    /// pane of a split), and every document shown for writing (see
+    /// EditorView::set_focus_mode), new ones too.
+    pub fn set_focus_mode(&self, on: bool) {
+        self.imp().focus_mode.set(on);
+        if let Some(notebook) = self.imp().primary_notebook.borrow().as_ref() {
+            notebook.set_show_tabs(!on);
+        }
+        if let Some(notebook) = self.imp().secondary_notebook.borrow().as_ref() {
+            notebook.set_show_tabs(!on);
+            notebook.set_visible(!on);
+        }
+        for editor in self.imp().editors.borrow().iter() {
+            editor.set_focus_mode(on);
+        }
     }
 
     pub fn update_font(&self, settings: &Settings) {
@@ -1008,6 +1033,8 @@ mod imp {
         pub default_folder: RefCell<Option<Box<dyn Fn() -> Option<PathBuf>>>>,
         pub current_changed: RefCell<Option<Box<dyn Fn(&EditorView)>>>,
         pub saved: RefCell<Option<Box<dyn Fn(&EditorView, &Path)>>>,
+        /// Whether focus mode is on.
+        pub focus_mode: std::cell::Cell<bool>,
     }
 
     impl Default for TabView {
@@ -1023,6 +1050,7 @@ mod imp {
                 default_folder: RefCell::new(None),
                 current_changed: RefCell::new(None),
                 saved: RefCell::new(None),
+                focus_mode: std::cell::Cell::new(false),
             }
         }
     }

@@ -539,6 +539,12 @@
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">Focus mode (Escape leaves)</property>
+                <property name="action-name">win.focus-mode</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Fold current block</property>
                 <property name="action-name">win.fold-current</property>
               </object>

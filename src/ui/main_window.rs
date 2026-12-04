@@ -65,6 +65,7 @@ impl MainWindow {
         window.wire_search_bar();
         window.setup_drag_and_drop();
         window.setup_function_keys();
+        window.setup_focus_mode_exits();
         window.restore_state(settings);
         window.restore_session(settings);
         // Unsaved work indiEdit's last run ended without asking about (a
@@ -108,6 +109,7 @@ impl MainWindow {
 
         let menubar = self.create_menu_bar();
         main_box.append(&menubar);
+        self.imp().menu_bar.replace(Some(menubar));
 
         let content_paned = gtk4::Paned::new(gtk4::Orientation::Horizontal);
         content_paned.set_vexpand(true);
@@ -803,6 +805,7 @@ impl MainWindow {
         let view_section = gio::Menu::new();
         view_section.append(Some("Show Sidebar"), Some("win.toggle-sidebar"));
         view_section.append(Some("Toggle Terminal"), Some("win.toggle-terminal"));
+        view_section.append(Some("Focus Mode"), Some("win.focus-mode"));
         view_section.append(Some("Split Horizontally"), Some("win.split-horizontal"));
         view_section.append(Some("Split Vertically"), Some("win.split-vertical"));
         menu.append_section(None, &view_section);
@@ -1028,6 +1031,7 @@ impl MainWindow {
         view_menu.append(Some("Show Sidebar"), Some("win.toggle-sidebar"));
         view_menu.append(Some("Toggle Terminal"), Some("win.toggle-terminal"));
         view_menu.append(Some("Toggle Preview"), Some("win.toggle-preview"));
+        view_menu.append(Some("Focus Mode"), Some("win.focus-mode"));
         view_menu.append(Some("Vi Mode"), Some("win.vim-mode"));
 
         let view_split = gio::Menu::new();
@@ -1605,6 +1609,11 @@ impl MainWindow {
             .activate(|win: &Self, _, _| win.toggle_preview())
             .build();
 
+        let action_focus_mode = gio::ActionEntry::builder("focus-mode")
+            .state(false.to_variant())
+            .activate(|win: &Self, _, _| win.set_focus_mode(!win.focus_mode()))
+            .build();
+
         // Markup (web authoring) actions.
         // Bold and italic: Markdown's (over any number of paragraphs) in a
         // Markdown document, HTML's elsewhere.
@@ -1748,6 +1757,7 @@ impl MainWindow {
             action_fold_current,
             action_unfold_all,
             action_toggle_preview,
+            action_focus_mode,
             action_markup_bold,
             action_markup_italic,
             action_markup_code,
@@ -2454,28 +2464,27 @@ impl MainWindow {
 
         // Tiled to half the screen, GTK keeps the size from before as the
         // default; the window is to open as it was, so it is the size now.
-        let (width, height) = if self.is_tiled() { (self.width(), self.height()) } else { self.default_size() };
-        settings.window_width = width;
-        settings.window_height = height;
-        settings.window_maximized = self.is_maximized();
+        // In focus mode, the window is remembered as it was before.
+        let focus = self.imp().focus.borrow().clone();
+        let geometry = focus.as_ref().map(|f| f.geometry).unwrap_or_else(|| self.geometry());
+        settings.window_width = geometry.width;
+        settings.window_height = geometry.height;
+        settings.window_maximized = geometry.maximized;
         self.remember_preview_width();
         if self.imp().preview_width.get() > 0 {
             settings.preview_width = self.imp().preview_width.get();
         }
-        // Where it was before being maximized, if it is.
-        if !self.is_maximized() {
-            if let Some((x, y)) = crate::ui::window_place::position(self.upcast_ref()) {
-                settings.window_x = Some(x);
-                settings.window_y = Some(y);
-            }
+        if let Some((x, y)) = geometry.position {
+            settings.window_x = Some(x);
+            settings.window_y = Some(y);
         }
 
         if let Some(sidebar) = self.imp().sidebar.borrow().as_ref() {
-            settings.sidebar_visible = sidebar.get_visible();
+            settings.sidebar_visible = focus.as_ref().map_or(sidebar.get_visible(), |f| f.sidebar);
         }
 
         if let Some(terminal) = self.imp().terminal.borrow().as_ref() {
-            settings.terminal_visible = terminal.is_visible();
+            settings.terminal_visible = focus.as_ref().map_or(terminal.is_visible(), |f| f.terminal);
         }
 
         if let Err(e) = settings.save() {
@@ -5122,6 +5131,22 @@ impl MainWindow {
     }
 
     #[cfg(test)]
+    /// Which of the header bar, menu bar, sidebar, terminal, status bar and
+    /// preview show, for tests.
+    #[cfg(test)]
+    pub(crate) fn panels_for_test(&self) -> [bool; 6] {
+        let imp = self.imp();
+        let shows = |w: Option<gtk4::Widget>| w.is_some_and(|w| w.is_visible());
+        [
+            shows(imp.header_bar.borrow().clone().map(|w| w.upcast())),
+            shows(imp.menu_bar.borrow().clone().map(|w| w.upcast())),
+            shows(imp.sidebar.borrow().clone().map(|w| w.upcast())),
+            shows(imp.terminal.borrow().clone().map(|w| w.upcast())),
+            shows(imp.status_bar.borrow().clone().map(|w| w.upcast())),
+            imp.preview_shown.get(),
+        ]
+    }
+
     pub(crate) fn status_bar_for_test(&self) -> StatusBar {
         self.imp().status_bar.borrow().clone().unwrap()
     }
@@ -5407,6 +5432,140 @@ impl MainWindow {
         if self.is_following(editor) {
             self.show_document_state(editor);
         }
+    }
+
+    /// The window's size, whether it is maximized, and where it is (unless
+    /// maximized), to open as it is next time.
+    fn geometry(&self) -> Geometry {
+        // Tiled to half the screen, GTK keeps the size from before as the
+        // default; the window is to open as it was, so it is the size now.
+        let (width, height) = if self.is_tiled() { (self.width(), self.height()) } else { self.default_size() };
+        let maximized = self.is_maximized();
+        // Where it was before being maximized, if it is.
+        let position = if maximized { None } else { crate::ui::window_place::position(self.upcast_ref()) };
+        Geometry { width, height, maximized, position }
+    }
+
+    /// Whether focus mode is on.
+    pub(crate) fn focus_mode(&self) -> bool {
+        self.imp().focus.borrow().is_some()
+    }
+
+    /// Focus mode, for writing: the window full screen with the document in
+    /// front alone, in a column of comfortable width (see
+    /// EditorView::set_focus_mode); no header bar, menu bar, tabs, sidebar,
+    /// terminal, preview or status bar. Leaving it (the same command, or
+    /// Escape) puts them all back as they were.
+    pub(crate) fn set_focus_mode(&self, on: bool) {
+        let imp = self.imp();
+        if self.focus_mode() == on {
+            return;
+        }
+        let header = imp.header_bar.borrow().clone();
+        let menu_bar = imp.menu_bar.borrow().clone();
+        let sidebar = imp.sidebar.borrow().clone();
+        let terminal = imp.terminal.borrow().clone();
+        let status_bar = imp.status_bar.borrow().clone();
+        if on {
+            let before = FocusRestore {
+                header: header.as_ref().is_some_and(|w| w.is_visible()),
+                menu_bar: menu_bar.as_ref().is_some_and(|w| w.is_visible()),
+                sidebar: sidebar.as_ref().is_some_and(|w| w.is_visible()),
+                terminal: terminal.as_ref().is_some_and(|w| w.is_visible()),
+                status_bar: status_bar.as_ref().is_some_and(|w| w.is_visible()),
+                preview: imp.preview_shown.get(),
+                fullscreen: self.is_fullscreen(),
+                geometry: self.geometry(),
+            };
+            imp.focus.replace(Some(before));
+            if let Some(w) = &header {
+                w.set_visible(false);
+            }
+            if let Some(w) = &menu_bar {
+                w.set_visible(false);
+            }
+            if let Some(w) = &sidebar {
+                w.set_visible(false);
+            }
+            if let Some(w) = &terminal {
+                w.set_visible(false);
+            }
+            if let Some(w) = &status_bar {
+                w.set_visible(false);
+            }
+            if before.preview {
+                self.toggle_preview();
+            }
+            if let Some(tab_view) = imp.tab_view.borrow().as_ref() {
+                tab_view.set_focus_mode(true);
+            }
+            self.fullscreen();
+        } else {
+            let Some(before) = imp.focus.take() else { return };
+            imp.focus_went_full_screen.set(false);
+            if !before.fullscreen {
+                self.unfullscreen();
+            }
+            if let Some(tab_view) = imp.tab_view.borrow().as_ref() {
+                tab_view.set_focus_mode(false);
+            }
+            if let Some(w) = &header {
+                w.set_visible(before.header);
+            }
+            if let Some(w) = &menu_bar {
+                w.set_visible(before.menu_bar);
+            }
+            if let Some(w) = &sidebar {
+                w.set_visible(before.sidebar || w.is_visible());
+            }
+            if let Some(w) = &terminal {
+                w.set_visible(before.terminal || w.is_visible());
+            }
+            if let Some(w) = &status_bar {
+                w.set_visible(before.status_bar);
+            }
+            if before.preview && !imp.preview_shown.get() {
+                self.toggle_preview();
+            }
+        }
+        if let Some(action) = self.lookup_action("focus-mode").and_downcast::<gio::SimpleAction>() {
+            action.set_state(&on.to_variant());
+        }
+        // Typing goes on where it was, and the cursor shows.
+        if let Some(view) = self.current_editor().and_then(|e| e.source_view()) {
+            view.grab_focus();
+            glib::idle_add_local_once(move || {
+                view.scroll_mark_onscreen(&view.buffer().get_insert());
+            });
+        }
+    }
+
+    /// Escape leaves focus mode, when nothing else takes it (Vi mode, the
+    /// search bar, a popup...); and so does the window's leaving full screen
+    /// some other way (the window manager's own command, say).
+    fn setup_focus_mode_exits(&self) {
+        let keys = gtk4::EventControllerKey::new();
+        keys.set_propagation_phase(gtk4::PropagationPhase::Bubble);
+        let window = self.downgrade();
+        keys.connect_key_pressed(move |_, key, _, state| {
+            let Some(window) = window.upgrade() else { return glib::Propagation::Proceed };
+            let plain = (state & gtk4::accelerator_get_default_mod_mask()).is_empty();
+            if key == gtk4::gdk::Key::Escape && plain && window.focus_mode() {
+                window.set_focus_mode(false);
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        self.add_controller(keys);
+        self.connect_fullscreened_notify(|window| {
+            let entered_full_screen = window.imp().focus.borrow().is_some_and(|f| !f.fullscreen);
+            if !window.is_fullscreen() && entered_full_screen && window.imp().focus_went_full_screen.replace(false) {
+                window.set_focus_mode(false);
+            } else if window.is_fullscreen() && entered_full_screen {
+                // Full screen as asked: leaving it from now on leaves focus mode.
+                window.imp().focus_went_full_screen.set(true);
+            }
+        });
     }
 
     fn toggle_sidebar(&self) {
@@ -6497,6 +6656,29 @@ fn same_file(a: &Path, b: &Path) -> bool {
         }
 }
 
+/// A window's size, whether it is maximized, and where it is.
+#[derive(Clone, Copy, Debug)]
+pub struct Geometry {
+    width: i32,
+    height: i32,
+    maximized: bool,
+    position: Option<(i32, i32)>,
+}
+
+/// How a window was before focus mode: what showed, and whether it was full
+/// screen already.
+#[derive(Clone, Copy, Debug)]
+pub struct FocusRestore {
+    header: bool,
+    menu_bar: bool,
+    sidebar: bool,
+    terminal: bool,
+    status_bar: bool,
+    preview: bool,
+    fullscreen: bool,
+    geometry: Geometry,
+}
+
 mod imp {
     use super::*;
     use glib::subclass::prelude::*;
@@ -6566,6 +6748,13 @@ mod imp {
         pub debug_after_build: std::cell::Cell<bool>,
         /// Watches the macros file, to list its macros when it changes.
         pub macros_monitor: RefCell<Option<gio::FileMonitor>>,
+        /// The menu bar, kept to hide in focus mode.
+        pub menu_bar: RefCell<Option<gtk4::PopoverMenuBar>>,
+        /// In focus mode: how the window was before.
+        pub focus: RefCell<Option<FocusRestore>>,
+        /// Set once focus mode has made the window full screen, so its
+        /// leaving full screen leaves focus mode.
+        pub focus_went_full_screen: std::cell::Cell<bool>,
     }
 
     #[glib::object_subclass]

@@ -29,6 +29,15 @@ A high-performance text editor for Linux, built with GTK4 and Rust.
   F9 or the button at its end of the header bar
 - **Compact Window**: Preferences ▸ Window can hide the header bar (the
   buttons above the menus), leaving the window your desktop's own title bar
+- **Focus Mode** (View ▸ Focus Mode, Ctrl+Alt+F): for writing. The window
+  goes full screen with the document alone: no header bar, menus, tabs,
+  sidebar, terminal, preview or status bar. The text sits in a column about
+  seventy characters wide in the middle of the screen, in your desktop's
+  font at the editor's size, with room between the lines, wrapped at words
+  and without line numbers or the current-line highlight. Find (Ctrl+F) and
+  the other shortcuts still work, and a new document opens the same way.
+  Escape (or Ctrl+Alt+F again) puts everything back as it was; in Vi mode,
+  Escape stays Vi's, so use Ctrl+Alt+F
 - **Terminal**: Built-in terminal emulator
 - **Global Search**: Search across all files with regular expression support
 - **Unsaved Work Kept Safe**: while a document has unsaved changes (an
@@ -823,6 +832,7 @@ In the find field, Up and Down recall previous searches.
 | F9 | Show or hide the sidebar |
 | F4 | Toggle terminal |
 | F7 | Toggle preview |
+| Ctrl+Alt+F | Focus mode (Escape leaves it) |
 | Ctrl+Shift+C | Copy as rich text (HTML) |
 | Ctrl+Alt+Right | Split horizontally |
 | Ctrl+Alt+Down | Split vertically |

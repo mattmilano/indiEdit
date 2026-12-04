@@ -146,6 +146,86 @@ fn widgets() {
     check_markdown_emphasis();
     check_drafts();
     check_copy_rich_text();
+    check_focus_mode();
+}
+
+/// Focus mode: everything but the text hidden, the text in a column in the
+/// middle, as wide as seventy characters; and all of it back as it was
+/// after, the settings changed meanwhile included.
+fn check_focus_mode() {
+    use sourceview5::prelude::ViewExt;
+    let app = crate::app::IndiEditApp::new("com.indomitusgroup.indiedit.focus");
+    app.set_flags(gtk4::gio::ApplicationFlags::NON_UNIQUE);
+    app.register(gtk4::gio::Cancellable::NONE).unwrap();
+    let settings = Settings {
+        session_restore: false,
+        show_header_bar: true,
+        sidebar_visible: true,
+        word_wrap: false,
+        show_line_numbers: true,
+        highlight_current_line: true,
+        ..Settings::default()
+    };
+    let window = super::main_window::MainWindow::new(&app, &settings);
+    window.set_default_size(1400, 700);
+    window.present();
+    let act = |name: &str| gtk4::prelude::ActionGroupExt::activate_action(&window, name, None);
+    let state = |name: &str| {
+        gtk4::prelude::ActionGroupExt::action_state(&window, name).and_then(|v| v.get::<bool>()).unwrap()
+    };
+    let editor = window.current_editor().unwrap();
+    editor.set_language("markdown");
+    editor.set_text("# A title\n\nSome words of an article, long enough to wrap when the column is narrow. ".repeat(5).as_str());
+    act("toggle-preview");
+    pump(200);
+    let view = editor.source_view().unwrap();
+    let gutter = |view: &sourceview5::View| sourceview5::prelude::ViewExt::gutter(view, gtk4::TextWindowType::Left).is_visible();
+    let before = window.panels_for_test();
+    assert_eq!(before, [true, true, true, false, true, true]);
+    let margins = (view.left_margin(), view.right_margin());
+
+    act("focus-mode");
+    pump(300);
+    assert!(state("focus-mode") && editor.focus_mode());
+    assert_eq!(window.panels_for_test(), [false; 6]);
+    let notebook = editor.ancestor(gtk4::Notebook::static_type()).and_downcast::<gtk4::Notebook>().unwrap();
+    assert!(!notebook.shows_tabs());
+    assert_eq!(view.wrap_mode(), gtk4::WrapMode::Word);
+    assert!(!gutter(&view) && !view.is_highlight_current_line() && !view.shows_right_margin());
+    assert!(view.pixels_inside_wrap() > 0 && view.pixels_below_lines() > 0);
+    // A column in the middle, narrower than the window.
+    let (left, right, width) = editor.focus_margins();
+    assert_eq!(left, right);
+    assert!(left > 100 && width - left - right > 300, "{left} {right} {width}");
+    assert!(view.has_focus());
+
+    // A new document, and settings changed meanwhile: shown for writing too.
+    act("new-file");
+    pump(200);
+    let new_doc = window.current_editor().unwrap();
+    assert!(new_doc.focus_mode() && !gutter(&new_doc.source_view().unwrap()));
+    editor.update_settings(&Settings { word_wrap: false, show_line_numbers: false, ..settings.clone() });
+    assert_eq!(view.wrap_mode(), gtk4::WrapMode::Word);
+    assert!(!gutter(&view));
+
+    act("focus-mode");
+    pump(300);
+    assert!(!state("focus-mode") && !editor.focus_mode() && !new_doc.focus_mode());
+    assert_eq!(window.panels_for_test(), before);
+    assert!(notebook.shows_tabs());
+    assert_eq!(view.wrap_mode(), gtk4::WrapMode::None);
+    assert!(gutter(&view) && view.is_highlight_current_line());
+    assert!(!view.shows_line_numbers()); // as the settings now have it
+    assert_eq!((view.left_margin(), view.right_margin()), margins);
+    assert_eq!((view.pixels_inside_wrap(), view.pixels_below_lines()), (0, 0));
+
+    // Closed in focus mode, the window is remembered as it was before it.
+    act("focus-mode");
+    pump(200);
+    editor.text_buffer().unwrap().set_modified(false);
+    window.close();
+    pump(200);
+    assert!(Settings::load().sidebar_visible);
 }
 
 /// Copy as Rich Text: Markdown as HTML for what takes rich text, and as
@@ -243,7 +323,6 @@ fn check_drafts() {
     let _ = window;
 
     // Saved: its draft goes. Typing on keeps the same one.
-    let notes = again.editors_for_test()[1].clone();
     again.focus_file_for_test(&notes_path);
     again.save_current_as(&notes_path);
     assert_eq!(drafts::load_all().len(), 1);

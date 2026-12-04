@@ -129,6 +129,7 @@ impl EditorView {
             font_family, settings.font_size
         );
         css_provider.load_from_string(&css);
+        self.imp().font_size.set(settings.font_size);
 
         source_view.style_context().add_provider(
             &css_provider,
@@ -2247,9 +2248,155 @@ impl EditorView {
             );
             css_provider.load_from_string(&css);
         }
+        self.imp().font_size.set(settings.font_size);
+        if self.imp().focus_mode.get() {
+            self.apply_focus_look();
+        }
+    }
+
+    /// Focus mode, for writing: the text alone, in a column of comfortable
+    /// width (about seventy characters) in the middle, in the desktop's
+    /// own font with room between the lines, wrapped at words; no line
+    /// numbers or anything else beside it (minimap, margin line), and the
+    /// line the cursor is on not highlighted. `on` false: the document as
+    /// before, as the preferences have it.
+    pub fn set_focus_mode(&self, on: bool) {
+        let imp = self.imp();
+        if imp.focus_mode.get() == on {
+            return;
+        }
+        let Some(view) = imp.source_view.borrow().clone() else { return };
+        imp.focus_mode.set(on);
+        if on {
+            imp.focus_saved.set(Some(FocusSaved::of(self, &view)));
+            let provider = gtk4::CssProvider::new();
+            #[allow(deprecated)]
+            view.style_context().add_provider(&provider, gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION + 1);
+            imp.focus_css.replace(Some(provider));
+            if !imp.focus_follows_width.get() {
+                // The column stays in the middle as the window's width changes.
+                imp.focus_follows_width.set(true);
+                let editor = self.downgrade();
+                view.hadjustment().unwrap().connect_page_size_notify(move |_| {
+                    let Some(editor) = editor.upgrade() else { return };
+                    if editor.imp().focus_mode.get() {
+                        // Not while the view is being laid out.
+                        glib::idle_add_local_once(move || editor.place_focus_column());
+                    }
+                });
+            }
+            self.apply_focus_look();
+        } else {
+            if let Some(provider) = imp.focus_css.take() {
+                #[allow(deprecated)]
+                view.style_context().remove_provider(&provider);
+            }
+            if let Some(saved) = imp.focus_saved.take() {
+                saved.restore(self, &view);
+            }
+            // The margin line, if the document has one.
+            self.apply_style();
+        }
+    }
+
+    /// Whether focus mode is on.
+    pub fn focus_mode(&self) -> bool {
+        self.imp().focus_mode.get()
+    }
+
+    /// The font focus mode writes in: the desktop's, as large as the
+    /// editor's.
+    fn focus_font(&self) -> pango::FontDescription {
+        let desktop = gtk4::Settings::default()
+            .and_then(|s| s.gtk_font_name())
+            .map(|name| pango::FontDescription::from_string(&name))
+            .and_then(|font| font.family())
+            .map(|family| family.to_string())
+            .filter(|family| !family.is_empty())
+            .unwrap_or_else(|| "Sans".to_string());
+        let mut font = pango::FontDescription::new();
+        font.set_family(&desktop);
+        font.set_size(self.imp().font_size.get().max(1) as i32 * pango::SCALE);
+        font
+    }
+
+    fn apply_focus_look(&self) {
+        let imp = self.imp();
+        let Some(view) = imp.source_view.borrow().clone() else { return };
+        let font = self.focus_font();
+        if let Some(provider) = imp.focus_css.borrow().as_ref() {
+            let family = font.family().unwrap_or_default().replace('\'', "\\'");
+            provider.load_from_string(&format!(
+                "textview {{ font-family: '{}'; font-size: {}pt; }}",
+                family,
+                font.size() / pango::SCALE
+            ));
+        }
+        view.set_wrap_mode(gtk4::WrapMode::Word);
+        view.set_highlight_current_line(false);
+        view.set_show_right_margin(false);
+        sourceview5::prelude::ViewExt::gutter(&view, gtk4::TextWindowType::Left).set_visible(false);
+        if let Some(minimap) = imp.minimap.borrow().as_ref() {
+            minimap.set_visible(false);
+        }
+        // Lines a third as far apart again as the font has them, about.
+        let line = self.focus_line_height(&view, &font);
+        let gap = (line / 3).max(2);
+        view.set_pixels_above_lines(0);
+        view.set_pixels_below_lines(gap);
+        view.set_pixels_inside_wrap(gap);
+        view.set_top_margin(line * 2);
+        view.set_bottom_margin(line * 2);
+        self.place_focus_column();
+    }
+
+    /// A line's height in `font`, in pixels.
+    fn focus_line_height(&self, view: &sourceview5::View, font: &pango::FontDescription) -> i32 {
+        let layout = view.create_pango_layout(Some("Ag"));
+        layout.set_font_description(Some(font));
+        layout.pixel_size().1.max(1)
+    }
+
+    /// How wide focus mode's column is: seventy characters of prose.
+    fn focus_column_width(&self, view: &sourceview5::View) -> i32 {
+        const PROSE: &str = "A line of ordinary prose, written to measure how wide seventy characters are. ";
+        let sample: String = PROSE.chars().cycle().take(70).collect();
+        let layout = view.create_pango_layout(Some(&sample));
+        layout.set_font_description(Some(&self.focus_font()));
+        layout.pixel_size().0
+    }
+
+    /// Put focus mode's column in the middle of the view, as wide as it can
+    /// be up to its width.
+    fn place_focus_column(&self) {
+        let Some(view) = self.imp().source_view.borrow().clone() else { return };
+        if !self.imp().focus_mode.get() {
+            return;
+        }
+        let width = view.hadjustment().map(|a| a.page_size() as i32).unwrap_or(0).max(view.width());
+        if width <= 0 {
+            return;
+        }
+        let side = ((width - self.focus_column_width(&view)) / 2).max(FOCUS_LEAST_MARGIN);
+        if view.left_margin() != side {
+            view.set_left_margin(side);
+        }
+        if view.right_margin() != side {
+            view.set_right_margin(side);
+        }
+    }
+
+    /// The margins either side of focus mode's column, for tests.
+    #[cfg(test)]
+    pub(crate) fn focus_margins(&self) -> (i32, i32, i32) {
+        let view = self.imp().source_view.borrow().clone().unwrap();
+        (view.left_margin(), view.right_margin(), view.width())
     }
 
     pub fn update_settings(&self, settings: &Settings) {
+        // In focus mode, the settings are put in place under it.
+        let focused = self.focus_mode();
+        self.set_focus_mode(false);
         if let Some(git) = self.git() {
             git.set_enabled(settings.git_changes);
         }
@@ -2304,6 +2451,7 @@ impl EditorView {
 
         // Update font
         self.update_font(settings);
+        self.set_focus_mode(focused);
     }
 
     pub fn connect_modified_changed<F: Fn(bool) + 'static>(&self, callback: F) {
@@ -2987,7 +3135,7 @@ impl EditorView {
             view.set_insert_spaces_instead_of_tabs(!use_tabs);
             view.set_tab_width(tab_width);
             view.set_indent_width(indent.map(|w| w as i32).unwrap_or(-1));
-            view.set_show_right_margin(margin.is_some());
+            view.set_show_right_margin(margin.is_some() && !self.imp().focus_mode.get());
             if let Some(column) = margin {
                 view.set_right_margin_position(column);
             }
@@ -3325,6 +3473,53 @@ fn scroll_to_cursor_when_ready(view: &sourceview5::View) {
     });
 }
 
+/// The least room either side of focus mode's column, in pixels.
+const FOCUS_LEAST_MARGIN: i32 = 24;
+
+/// How a document showed before focus mode, to show it so again.
+#[derive(Clone, Copy, Debug)]
+pub struct FocusSaved {
+    wrap: gtk4::WrapMode,
+    highlight_line: bool,
+    gutter: bool,
+    minimap: bool,
+    /// Left, right, top and bottom margins; room above and below lines,
+    /// and between a line's wrapped rows.
+    margins: [i32; 4],
+    spacing: [i32; 3],
+}
+
+impl FocusSaved {
+    fn of(editor: &EditorView, view: &sourceview5::View) -> Self {
+        FocusSaved {
+            wrap: view.wrap_mode(),
+            highlight_line: view.is_highlight_current_line(),
+            gutter: sourceview5::prelude::ViewExt::gutter(view, gtk4::TextWindowType::Left).is_visible(),
+            minimap: editor.imp().minimap.borrow().as_ref().is_some_and(|m| m.is_visible()),
+            margins: [view.left_margin(), view.right_margin(), view.top_margin(), view.bottom_margin()],
+            spacing: [view.pixels_above_lines(), view.pixels_below_lines(), view.pixels_inside_wrap()],
+        }
+    }
+
+    fn restore(&self, editor: &EditorView, view: &sourceview5::View) {
+        view.set_wrap_mode(self.wrap);
+        view.set_highlight_current_line(self.highlight_line);
+        sourceview5::prelude::ViewExt::gutter(view, gtk4::TextWindowType::Left).set_visible(self.gutter);
+        if let Some(minimap) = editor.imp().minimap.borrow().as_ref() {
+            minimap.set_visible(self.minimap);
+        }
+        let [left, right, top, bottom] = self.margins;
+        view.set_left_margin(left);
+        view.set_right_margin(right);
+        view.set_top_margin(top);
+        view.set_bottom_margin(bottom);
+        let [above, below, inside] = self.spacing;
+        view.set_pixels_above_lines(above);
+        view.set_pixels_below_lines(below);
+        view.set_pixels_inside_wrap(inside);
+    }
+}
+
 mod imp {
     use super::*;
     use glib::subclass::prelude::*;
@@ -3434,6 +3629,14 @@ mod imp {
         pub git: RefCell<Option<std::rc::Rc<super::super::git_view::GitGutter>>>,
         /// Parameter hints while a call is typed.
         pub signature_hints: RefCell<Option<std::rc::Rc<crate::lsp::signature::SignatureHints>>>,
+        /// The editor's font size (points).
+        pub font_size: Cell<u32>,
+        /// Focus mode: whether it is on, its font, how the view was before it,
+        /// and whether its column follows the view's width yet.
+        pub focus_mode: Cell<bool>,
+        pub focus_css: RefCell<Option<gtk4::CssProvider>>,
+        pub focus_saved: Cell<Option<super::FocusSaved>>,
+        pub focus_follows_width: Cell<bool>,
     }
 
     impl Default for EditorView {
@@ -3490,6 +3693,11 @@ mod imp {
                 active_snippets: RefCell::new(Vec::new()),
                 macro_typing: Cell::new(false),
                 macro_blocks_completion: Cell::new(false),
+                font_size: Cell::new(12),
+                focus_mode: Cell::new(false),
+                focus_css: RefCell::new(None),
+                focus_saved: Cell::new(None),
+                focus_follows_width: Cell::new(false),
             }
         }
     }

@@ -117,6 +117,8 @@ pub const DEFAULTS: &[(&str, &[&str])] = &[
 
     // Preview joins the F4/F9 panel-toggle family.
     ("win.toggle-preview", &["F7"]),
+    // Focus mode (F for focus; F11, full screen elsewhere, steps in when debugging).
+    ("win.focus-mode", &["<Control><Alt>f"]),
 
     // Markup (web authoring).
     ("win.markup-bold", &["<Control>b"]),
