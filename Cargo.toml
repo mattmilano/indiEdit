@@ -2,7 +2,7 @@
 name = "indiedit"
 version = "0.1.0"
 edition = "2021"
-authors = ["Matt Milano"]
+authors = ["Indomitus Group"]
 description = "A high-performance text editor for Linux"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/mattmilano/indiEdit"
