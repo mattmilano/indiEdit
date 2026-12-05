@@ -66,6 +66,7 @@ impl MainWindow {
         window.setup_drag_and_drop();
         window.setup_function_keys();
         window.setup_focus_mode_exits();
+        window.setup_completion_dismissal();
         window.restore_state(settings);
         window.restore_session(settings);
         // Unsaved work indiEdit's last run ended without asking about (a
@@ -5566,6 +5567,39 @@ impl MainWindow {
                 window.imp().focus_went_full_screen.set(true);
             }
         });
+    }
+
+    /// The completion list closes on a click anywhere in the window outside
+    /// it (in the text, the sidebar, a tab...), and when the window stops
+    /// being the one in use (a click in another application, say).
+    fn setup_completion_dismissal(&self) {
+        let click = gtk4::GestureClick::new();
+        click.set_button(0);
+        click.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        let window = self.downgrade();
+        click.connect_pressed(move |gesture, _, _, _| {
+            let Some(window) = window.upgrade() else { return };
+            // A click in the list itself (a popup of its own) chooses from it.
+            let surface = gesture.current_event().and_then(|event| event.surface());
+            if surface.is_some() && surface != window.native().and_then(|n| n.surface()) {
+                return;
+            }
+            window.hide_completions();
+        });
+        self.add_controller(click);
+        self.connect_is_active_notify(|window| {
+            if !window.is_active() {
+                window.hide_completions();
+            }
+        });
+    }
+
+    fn hide_completions(&self) {
+        if let Some(tab_view) = self.imp().tab_view.borrow().as_ref() {
+            for editor in tab_view.editors() {
+                editor.hide_completion();
+            }
+        }
     }
 
     fn toggle_sidebar(&self) {

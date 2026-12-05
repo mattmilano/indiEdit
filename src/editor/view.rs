@@ -201,6 +201,7 @@ impl EditorView {
         self.setup_lsp_marks(&source_view);
         self.setup_definition_click(&source_view);
         self.setup_context_menu(&source_view);
+        self.setup_completion_escape();
         // Ahead of the snippets' Tab handling, which would hide the key.
         self.setup_macro_recording(&source_view);
         self.setup_cursors(&source_view);
@@ -489,6 +490,57 @@ impl EditorView {
             glib::Propagation::Stop
         });
         source_view.add_controller(keys);
+    }
+
+    /// The completion list (words, snippets, a language server's
+    /// suggestions), while it shows.
+    fn completion_list(&self) -> Option<gtk4::Widget> {
+        let view = self.source_view()?;
+        let mut child = view.first_child();
+        while let Some(widget) = child {
+            if widget.type_().name() == "GtkSourceCompletionList" {
+                return widget.is_visible().then_some(widget);
+            }
+            child = widget.next_sibling();
+        }
+        None
+    }
+
+    /// Whether the completion list shows.
+    pub fn completion_showing(&self) -> bool {
+        self.completion_list().is_some()
+    }
+
+    /// Close the completion list, if it shows.
+    pub fn hide_completion(&self) {
+        if self.completion_showing() {
+            if let Some(view) = self.source_view() {
+                sourceview5::prelude::ViewExt::completion(&view).hide();
+            }
+        }
+    }
+
+    /// Escape closes the completion list, ahead of anything else it does
+    /// (leaving focus mode, say). In Vi mode it also goes on to Vim, which
+    /// leaves insert mode with it.
+    fn setup_completion_escape(&self) {
+        let keys = gtk4::EventControllerKey::new();
+        keys.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        let editor = self.downgrade();
+        keys.connect_key_pressed(move |_, key, _, state| {
+            let plain = (state & gtk4::accelerator_get_default_mod_mask()).is_empty();
+            let Some(editor) = editor.upgrade() else { return glib::Propagation::Proceed };
+            if key != gtk4::gdk::Key::Escape || !plain || !editor.completion_showing() {
+                return glib::Propagation::Proceed;
+            }
+            editor.hide_completion();
+            if editor.vim_mode() {
+                glib::Propagation::Proceed
+            } else {
+                glib::Propagation::Stop
+            }
+        });
+        self.add_controller(keys);
     }
 
     /// Open the text's menu pointing at (`x`, `y`) in the view: a misspelled

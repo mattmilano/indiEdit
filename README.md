@@ -101,8 +101,9 @@ break added on saving; see below.)
 ### Editing
 
 - **Word Completion**: suggests words from every open document as you type,
-  or on Ctrl+Space. Enter or Tab accepts a suggestion; Escape dismisses the
-  list.
+  or on Ctrl+Space. Enter or Tab accepts a suggestion, as does clicking it;
+  Escape, or a click anywhere else (in the text, the sidebar, another
+  application), dismisses the list.
 - **Closing Brackets and Quotes**: typing `(`, `[`, `{`, `"`, `'` or a
   backquote adds its closing one after the cursor, and typing that closing
   one steps over it. Preferences ▸ Editor chooses which do, or none. A quote
