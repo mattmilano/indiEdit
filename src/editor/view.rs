@@ -1586,10 +1586,17 @@ impl EditorView {
         });
         let buffer = source_view.buffer();
         let editor = self.downgrade();
-        buffer.connect_paste_done(move |_, _| {
+        buffer.connect_paste_done(move |buffer, _| {
             if let Some(editor) = editor.upgrade() {
                 editor.imp().pasting.set(false);
             }
+            // Up and Down go on from where the paste left the cursor. The
+            // view keeps the column they go to from before the paste (typing
+            // resets it; pasting doesn't), and resets it when the cursor is
+            // put somewhere: here, where it is.
+            let insert = buffer.iter_at_mark(&buffer.get_insert());
+            let bound = buffer.iter_at_mark(&buffer.selection_bound());
+            buffer.select_range(&insert, &bound);
         });
         let editor = self.downgrade();
         buffer.connect_insert_text(move |buffer, location, text| {

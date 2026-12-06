@@ -148,6 +148,43 @@ fn widgets() {
     check_copy_rich_text();
     check_focus_mode();
     check_text_menu_shortcuts();
+    check_down_after_paste();
+}
+
+/// Down after a paste goes straight down from where the paste left the
+/// cursor, as after typing, not back to the column from before the paste.
+fn check_down_after_paste() {
+    let app = crate::app::IndiEditApp::new("com.indomitusgroup.indiedit.pastecolumn");
+    app.set_flags(gtk4::gio::ApplicationFlags::NON_UNIQUE);
+    app.register(gtk4::gio::Cancellable::NONE).unwrap();
+    let window = super::main_window::MainWindow::new(&app, &Settings { session_restore: false, ..Settings::default() });
+    window.present();
+    let editor = window.current_editor().unwrap();
+    editor.set_text("app_1.13.1_amd64.deb\n\napp_1.13.1_x64-setup.exe\n");
+    let view = editor.source_view().unwrap();
+    let buffer = view.buffer();
+    let caret = || {
+        let at = buffer.iter_at_mark(&buffer.get_insert());
+        (at.line(), at.line_offset())
+    };
+    view.grab_focus();
+    pump(200);
+    // After "1.13.1": take "3.1" off as Backspace does (which sets the
+    // column Up and Down keep), and paste "4.0" in its place.
+    buffer.place_cursor(&buffer.iter_at_line_offset(0, 10).unwrap());
+    for _ in 0..3 {
+        view.emit_by_name::<()>("backspace", &[]);
+    }
+    assert_eq!(caret(), (0, 7));
+    gtk4::prelude::WidgetExt::clipboard(&view).set_text("4.0");
+    pump(100);
+    editor.paste();
+    assert!(pump_until(|| editor.text().starts_with("app_1.14.0_"), 2000));
+    assert_eq!(caret(), (0, 10));
+    view.emit_by_name::<()>("move-cursor", &[&gtk4::MovementStep::DisplayLines, &2i32, &false]);
+    assert_eq!(caret(), (2, 10), "straight down from after the paste");
+    buffer.set_modified(false);
+    window.close();
 }
 
 /// The text's right-click menu: indiEdit's own, its commands showing the
