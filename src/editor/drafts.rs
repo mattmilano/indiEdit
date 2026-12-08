@@ -25,6 +25,12 @@ pub struct Draft {
     pub cursor: i32,
     /// When it was written (seconds since 1970), to give them back in order.
     pub written: u64,
+    /// The hash of the file the changes were made to (see `disk`), so a file
+    /// changed by another program since (a `git pull` before the restart)
+    /// is noticed rather than silently reverted. None for drafts from
+    /// before this was kept, and for untitled documents.
+    #[serde(default)]
+    pub base: Option<u64>,
 }
 
 /// Where drafts are kept.
@@ -120,6 +126,7 @@ mod tests {
             text: format!("text of {id}"),
             cursor: 3,
             written,
+            base: None,
         };
         for d in [draft("b", 20), draft("a", 10)] {
             std::fs::write(dir.join(format!("{}.json", d.id)), serde_json::to_string(&d).unwrap()).unwrap();

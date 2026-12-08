@@ -157,6 +157,7 @@ fn widgets() {
     check_preview_links();
     check_project_approval();
     super::remote_tests::check_remote_safety();
+    check_draft_after_outside_change();
 }
 
 /// File dialogs start in the folder a file was last opened from, never in a
@@ -529,6 +530,68 @@ fn check_project_approval() {
     assert_eq!(build(), "make");
     window.close();
     pump(100);
+}
+
+/// A crash draft restored after another program changed the file (a git
+/// pull before the restart) doesn't silently revert that change: the
+/// document says the file changed, and auto-save leaves it alone.
+fn check_draft_after_outside_change() {
+    let tree = TempTree::new(&[]);
+    tree.write("notes.md", "line one\n");
+    let path = tree.path().join("notes.md");
+    let tabs = TabView::new(&Settings::default());
+    let window = gtk4::Window::new();
+    window.set_child(Some(&tabs));
+    window.present();
+    let base = crate::editor::disk::content_hash(b"line one\n");
+    let draft = crate::editor::drafts::Draft {
+        id: crate::editor::drafts::new_id(),
+        path: Some(path.clone()),
+        language: None,
+        text: "line one\nmine\n".into(),
+        cursor: 0,
+        written: crate::editor::drafts::now(),
+        base: Some(base),
+    };
+    // Meanwhile, another program changed the file.
+    tree.write("notes.md", "line one\npulled\n");
+    tabs.open_file(&path);
+    let editor = tabs.current_editor().unwrap();
+    editor.restore_draft(&draft);
+    pump(100);
+    assert_eq!(editor.text(), "line one\nmine\n", "the draft is given back");
+    assert!(editor.changed_on_disk(), "the other program's change went unnoticed");
+    assert!(editor.banner_text().unwrap_or_default().contains("changed by another program"), "{:?}", editor.banner_text());
+    assert_eq!(tabs.auto_save(), 0);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "line one\npulled\n", "auto-save reverted it");
+    // Unchanged since: nothing to say.
+    tree.write("other.md", "same\n");
+    tabs.open_file(&tree.path().join("other.md"));
+    let other = tabs.current_editor().unwrap();
+    other.restore_draft(&crate::editor::drafts::Draft {
+        path: Some(tree.path().join("other.md")),
+        text: "same\nmore\n".into(),
+        base: Some(crate::editor::disk::content_hash(b"same\n")),
+        ..draft.clone()
+    });
+    pump(50);
+    assert!(!other.changed_on_disk());
+    assert_eq!(other.banner_text(), None);
+    // A draft written as one types records the file it was made to.
+    use std::sync::atomic::Ordering;
+    crate::editor::drafts::TESTING.store(true, Ordering::Relaxed);
+    tree.write("typed.md", "start\n");
+    tabs.open_file(&tree.path().join("typed.md"));
+    let typed = tabs.current_editor().unwrap();
+    type_at_end(&typed, "more\n");
+    typed.write_draft();
+    let kept = crate::editor::drafts::load_all();
+    crate::editor::drafts::TESTING.store(false, Ordering::Relaxed);
+    let mine = kept.iter().find(|d| d.path.as_deref() == Some(tree.path().join("typed.md").as_path())).expect("a draft");
+    assert_eq!(mine.base, Some(crate::editor::disk::content_hash(b"start\n")));
+    typed.forget_draft();
+    window.close();
+    pump(50);
 }
 
 /// Down after a paste goes straight down from where the paste left the

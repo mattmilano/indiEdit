@@ -1532,6 +1532,7 @@ impl EditorView {
             text: self.text(),
             cursor: self.text_buffer().map(|b| b.cursor_position()).unwrap_or(0),
             written: super::drafts::now(),
+            base: self.imp().disk_state.get().map(|state| state.hash),
         };
         if let Err(e) = super::drafts::save(&draft) {
             log::warn!("Could not keep a draft of unsaved changes: {}", e);
@@ -1565,6 +1566,16 @@ impl EditorView {
         buffer.place_cursor(&buffer.iter_at_offset(draft.cursor));
         if let Some(view) = self.source_view() {
             view.scroll_to_mark(&buffer.get_insert(), 0.1, false, 0.0, 0.0);
+        }
+        // The file was changed by another program after the changes were
+        // made (a git pull before the restart): those changes were made to
+        // the file as it was, so say so, as for any change on disk, and
+        // keep auto-save from writing over the other program's version.
+        if let (Some(base), Some(now)) = (draft.base, self.imp().disk_state.get()) {
+            if now.hash != base {
+                self.imp().disk_state.set(Some(DiskState { stamp: None, hash: base }));
+                self.check_disk();
+            }
         }
     }
 

@@ -125,13 +125,13 @@ jobs:
       contents: write
     steps:
       - name: Fetch the packages
-        uses: actions/download-artifact@v6
+        uses: actions/download-artifact@v7
         with:
           name: indiedit-packages
           path: dist
 
       - name: Fetch the release notes
-        uses: actions/download-artifact@v6
+        uses: actions/download-artifact@v7
         with:
           name: release-notes
           path: notes
