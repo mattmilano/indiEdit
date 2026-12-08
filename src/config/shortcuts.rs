@@ -227,7 +227,7 @@ impl Shortcuts {
             std::fs::create_dir_all(dir)?;
         }
         let text = toml::to_string(&self.changed).map_err(std::io::Error::other)?;
-        std::fs::write(path, format!("{}{}", HEADER, text))
+        super::write_file(&path, &format!("{}{}", HEADER, text))
     }
 
     /// The shortcuts `action` has: those the user gave it before its usual

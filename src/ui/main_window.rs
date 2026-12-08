@@ -3417,27 +3417,9 @@ impl MainWindow {
             let window = self.clone();
             let reload_list = reload_list.clone();
             save_btn.connect_clicked(move |_| {
-                let name = name_entry.text().to_string();
-                let name = name.trim();
-                if name.is_empty() {
-                    window.show_message("Save Text Factory", "Please enter a name for the factory.");
-                    return;
-                }
-                let dir = Self::factories_dir();
-                if let Err(e) = std::fs::create_dir_all(&dir) {
-                    window.show_message("Save failed", &e.to_string());
-                    return;
-                }
-                let path = dir.join(format!("{}.json", name));
-                match serde_json::to_string_pretty(&*steps.borrow()) {
-                    Ok(json) => {
-                        if let Err(e) = std::fs::write(&path, json) {
-                            window.show_message("Save failed", &e.to_string());
-                        } else {
-                            reload_list();
-                        }
-                    }
-                    Err(e) => window.show_message("Save failed", &e.to_string()),
+                match tx::save_factory(&Self::factories_dir(), &name_entry.text(), &steps.borrow()) {
+                    Ok(_) => reload_list(),
+                    Err(e) => window.show_message("Save Text Factory", &e),
                 }
             });
         }
@@ -6700,7 +6682,7 @@ impl MainWindow {
             if let Some(parent) = path.parent() {
                 let _ = std::fs::create_dir_all(parent);
             }
-            if let Err(e) = std::fs::write(&path, LANGUAGE_SERVERS_TEMPLATE) {
+            if let Err(e) = crate::config::write_file(&path, LANGUAGE_SERVERS_TEMPLATE) {
                 self.show_message("Could Not Create the File", &format!("{}: {}", path.display(), e));
                 return;
             }
@@ -7436,7 +7418,7 @@ fn recent_filters() -> Vec<String> {
     std::fs::read_to_string(filters_file()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
 }
 
-fn remember_filter(line: &str) {
+pub(crate) fn remember_filter(line: &str) {
     let mut recent = recent_filters();
     recent.retain(|l| l != line);
     recent.insert(0, line.to_string());
@@ -7446,7 +7428,7 @@ fn remember_filter(line: &str) {
         let _ = std::fs::create_dir_all(parent);
     }
     if let Ok(text) = serde_json::to_string_pretty(&recent) {
-        let _ = std::fs::write(file, text);
+        let _ = crate::config::write_file(&file, &text);
     }
 }
 

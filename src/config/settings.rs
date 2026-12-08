@@ -198,7 +198,7 @@ impl Settings {
             fs::create_dir_all(parent)?;
         }
         let content = toml::to_string_pretty(self)?;
-        fs::write(&path, content)?;
+        super::write_file(&path, &content)?;
         Ok(())
     }
 

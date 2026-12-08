@@ -650,6 +650,26 @@ pub fn apply_step(id: &str, text: &str) -> String {
 }
 
 /// Apply an ordered chain of factory steps to `text`.
+/// Save a Text Factory's `steps` as `name` in the folder `dir`, returning
+/// the file. The name is the file's, so it may not reach another folder
+/// (`/`, or a leading `.` as in `../settings`) or be a hidden file.
+pub fn save_factory(dir: &std::path::Path, name: &str, steps: &[String]) -> Result<std::path::PathBuf, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("Please enter a name for the factory.".into());
+    }
+    if name.contains('/') || name.starts_with('.') || name.chars().any(char::is_control) || name.len() > 200 {
+        return Err(format!(
+            "\u{201c}{}\u{201d} can't be a factory's name: it is used as a file name, so it can't contain \u{201c}/\u{201d} or start with a dot.",
+            name.escape_debug()
+        ));
+    }
+    let path = dir.join(format!("{name}.json"));
+    let json = serde_json::to_string_pretty(steps).map_err(|e| e.to_string())?;
+    crate::config::write_file(&path, &json).map_err(|e| e.to_string())?;
+    Ok(path)
+}
+
 pub fn apply_factory(steps: &[String], text: &str) -> String {
     steps
         .iter()
@@ -662,6 +682,22 @@ pub fn apply_factory(steps: &[String], text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// A factory's name is its file's, kept in the factories folder.
+    #[test]
+    fn factory_names_stay_in_their_folder() {
+        let tree = crate::ui::test_support::TempTree::new(&[]);
+        let dir = tree.path().join("config/factories");
+        let steps = vec!["trim".to_string()];
+        let elsewhere = tree.path().join("elsewhere").to_string_lossy().into_owned();
+        for bad in ["../settings", "../../x", &elsewhere, "a/b", ".hidden", "..", "", "  ", "a\nb"] {
+            assert!(save_factory(&dir, bad, &steps).is_err(), "{bad:?} accepted");
+        }
+        assert_eq!(std::fs::read_dir(tree.path()).unwrap().count(), 0, "nothing was written");
+        let saved = save_factory(&dir, " Clean Up ", &steps).unwrap();
+        assert_eq!(saved, dir.join("Clean Up.json"));
+        assert_eq!(serde_json::from_str::<Vec<String>>(&std::fs::read_to_string(saved).unwrap()).unwrap(), steps);
+    }
+
     use super::*;
 
     #[test]

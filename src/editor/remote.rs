@@ -218,7 +218,7 @@ pub fn remember_location(uri: &str) {
         let _ = std::fs::create_dir_all(parent);
     }
     if let Ok(text) = serde_json::to_string_pretty(&recent) {
-        let _ = std::fs::write(file, text);
+        let _ = crate::config::write_file(&file, &text);
     }
 }
 
@@ -337,10 +337,27 @@ fn write_copy(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::DirBuilder::new().recursive(true).mode(0o700).create(parent)?;
     }
-    let mut file = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(path)?;
-    file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-    file.write_all(contents)?;
-    file.sync_all()
+    // Written beside it and renamed over it, so that a failure part way
+    // (a full disk) leaves the old copy, which synced.json describes,
+    // rather than half a copy that would look like unsent changes.
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let part = path.with_file_name(format!(".{name}.indiedit-part"));
+    let _ = std::fs::remove_file(&part);
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&part)
+        .and_then(|mut file| {
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+            file.write_all(contents)?;
+            file.sync_all()
+        })
+        .and_then(|_| std::fs::rename(&part, path));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    written
 }
 
 /// `uri` without a password written into it (`sftp://me:secret@host/x` is
@@ -531,6 +548,66 @@ fn take_servers(editor: &super::EditorView) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A copy written when the disk fills part way is the old copy still,
+    /// whole, not the start of the new one. Measured in a child process
+    /// whose files may not grow past a limit, as a full disk stops them.
+    #[test]
+    fn a_failed_copy_keeps_the_old_one() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::process::CommandExt;
+        let root = std::env::temp_dir().join(format!("indiedit-remote-full-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        use_cache_root(root.clone());
+        let copy = root.join("sftp/host/notes.md");
+        write_copy(&copy, b"the old copy\n").unwrap();
+
+        let write = |size: usize| {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child
+                .args(["--exact", "editor::remote::tests::limited_copy_writer", "--nocapture", "--test-threads=1"])
+                .env("INDIEDIT_LIMITED_ROOT", &root)
+                .env("INDIEDIT_LIMITED_COPY", &copy)
+                .env("INDIEDIT_LIMITED_SIZE", size.to_string());
+            // SAFETY: only async-signal-safe calls between fork and exec.
+            unsafe {
+                child.pre_exec(|| {
+                    libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
+                    let limit = libc::rlimit { rlim_cur: 4096, rlim_max: 4096 };
+                    libc::setrlimit(libc::RLIMIT_FSIZE, &limit);
+                    Ok(())
+                });
+            }
+            let out = String::from_utf8_lossy(&child.output().unwrap().stdout).to_string();
+            assert!(out.contains("copy writer ran"), "the child test didn't run: {out}");
+            out.contains("write: ok")
+        };
+        assert!(!write(100_000), "past the limit, the write fails");
+        assert_eq!(std::fs::read(&copy).unwrap(), b"the old copy\n");
+        assert_eq!(std::fs::read_dir(copy.parent().unwrap()).unwrap().count(), 1, "nothing left beside it");
+        assert!(write(100), "within it, it is written");
+        assert_eq!(std::fs::read(&copy).unwrap(), vec![b'n'; 100]);
+        assert_eq!(std::fs::metadata(&copy).unwrap().permissions().mode() & 0o777, 0o600);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The child's half of [`a_failed_copy_keeps_the_old_one`].
+    #[test]
+    fn limited_copy_writer() {
+        let (Ok(root), Ok(copy), Ok(size)) = (
+            std::env::var("INDIEDIT_LIMITED_ROOT"),
+            std::env::var("INDIEDIT_LIMITED_COPY"),
+            std::env::var("INDIEDIT_LIMITED_SIZE"),
+        ) else {
+            return;
+        };
+        println!("copy writer ran");
+        use_cache_root(PathBuf::from(root));
+        match write_copy(Path::new(&copy), &vec![b'n'; size.parse().unwrap()]) {
+            Ok(()) => println!("write: ok"),
+            Err(e) => println!("write: failed: {e}"),
+        }
+    }
 
     #[test]
     fn passwords_are_never_kept() {

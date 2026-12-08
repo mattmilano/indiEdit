@@ -51,7 +51,7 @@ impl BuildCommands {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        fs::write(path, toml::to_string_pretty(self)?)?;
+        super::write_file(path, &toml::to_string_pretty(self)?)?;
         Ok(())
     }
 

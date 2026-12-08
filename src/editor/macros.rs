@@ -97,7 +97,7 @@ impl Library {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        std::fs::write(path, self.to_toml())
+        crate::config::write_file(path, &self.to_toml())
     }
 
     /// The file's text: each step on a line of its own, as the header

@@ -271,7 +271,7 @@ impl LaunchSettings {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        std::fs::write(path, toml::to_string_pretty(self).map_err(std::io::Error::other)?)
+        crate::config::write_file(&path, &toml::to_string_pretty(self).map_err(std::io::Error::other)?)
     }
 
     pub fn get(&self, root: &Path) -> Option<Launch> {

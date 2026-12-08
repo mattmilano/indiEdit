@@ -194,7 +194,7 @@ impl State {
         if let Some(folder) = file.parent() {
             let _ = std::fs::create_dir_all(folder);
         }
-        let written = serde_json::to_string_pretty(self).map_err(|e| e.to_string()).and_then(|text| std::fs::write(&file, text).map_err(|e| e.to_string()));
+        let written = serde_json::to_string_pretty(self).map_err(|e| e.to_string()).and_then(|text| crate::config::write_file(&file, &text).map_err(|e| e.to_string()));
         if let Err(e) = written {
             log::warn!("Could not save {}: {}", file.display(), e);
         }

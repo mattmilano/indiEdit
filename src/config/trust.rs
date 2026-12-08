@@ -28,7 +28,7 @@ fn save(folders: &[PathBuf]) {
     }
     match serde_json::to_string_pretty(folders) {
         Ok(text) => {
-            if let Err(e) = std::fs::write(&path, text) {
+            if let Err(e) = super::write_file(&path, &text) {
                 log::warn!("Could not save {}: {}", path.display(), e);
             }
         }

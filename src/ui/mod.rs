@@ -39,6 +39,8 @@ mod debug_tests;
 mod script_tests;
 
 pub use main_window::MainWindow;
+#[cfg(test)]
+pub(crate) use main_window::remember_filter;
 pub use sidebar::Sidebar;
 pub use tabs::TabView;
 pub use terminal::TerminalPanel;

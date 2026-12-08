@@ -86,7 +86,7 @@ impl Project {
             fs::create_dir_all(parent)?;
         }
         let body = toml::to_string_pretty(self).map_err(std::io::Error::other)?;
-        fs::write(&self.file, format!("{}{}", HEADER, body))?;
+        super::write_file(&self.file, &format!("{}{}", HEADER, body))?;
         // Written by indiEdit, from what the user chose: its commands are theirs.
         self.approve();
         Ok(())
@@ -125,7 +125,7 @@ impl Project {
         }
         match serde_json::to_string_pretty(&all) {
             Ok(text) => {
-                if let Err(e) = fs::write(&path, text) {
+                if let Err(e) = super::write_file(&path, &text) {
                     log::warn!("Could not save {}: {}", path.display(), e);
                 }
             }
@@ -358,7 +358,7 @@ impl RecentProjects {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        fs::write(path, serde_json::to_string_pretty(self).map_err(std::io::Error::other)?)
+        super::write_file(&path, &serde_json::to_string_pretty(self).map_err(std::io::Error::other)?)
     }
 
     /// Put `file` first.
