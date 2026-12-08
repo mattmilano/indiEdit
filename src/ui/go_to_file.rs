@@ -32,17 +32,9 @@ pub fn list_files(root: &Path) -> Vec<String> {
 }
 
 fn git_files(root: &Path) -> Option<Vec<String>> {
-    let output = std::process::Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(["ls-files", "--cached", "--others", "--exclude-standard", "-z"])
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let text = String::from_utf8_lossy(&output.stdout);
+    // Through the same guarded git as everything else (see git::HARDENING).
+    let output = crate::editor::git::list_files(root)?;
+    let text = String::from_utf8_lossy(&output);
     Some(
         text.split('\0')
             .filter(|f| !f.is_empty())

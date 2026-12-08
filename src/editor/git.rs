@@ -359,17 +359,85 @@ impl Status {
 
 // -------------------------------------------------------------- running --
 
+/// Settings that keep git from running anything a repository asks it to.
+///
+/// A folder from a download or an archive can carry its own `.git/config`
+/// (or be, or hold, a bare repository), and git runs programs named there:
+/// `core.fsmonitor` on `status`, filter drivers when it hashes a file,
+/// `textconv` on `blame` and `show`, `gpg.program` for `log.showSignature`,
+/// and, for a partial clone missing an object, a fetch through
+/// `core.sshCommand`, `uploadpack` or the `ext::` transport. indiEdit runs
+/// git as soon as a folder or file is opened, so none of that may happen.
+/// Settings given with `-c` outrank the repository's own (and reach any git
+/// these start). Filter drivers have names the repository chooses, so
+/// those are found and switched off one by one (see [`git`]).
+const HARDENING: &[&str] = &[
+    "-c", "core.fsmonitor=false",
+    "-c", "core.hooksPath=/dev/null",
+    // A folder that is itself a bare repository (as can be committed
+    // inside another) is used only when named.
+    "-c", "safe.bareRepository=explicit",
+    "-c", "diff.external=",
+    "-c", "log.showSignature=false",
+    // No fetching of missing objects, by any transport: the repository's
+    // own protocol.<name>.allow would outrank protocol.allow alone.
+    "-c", "protocol.allow=never",
+    "-c", "protocol.file.allow=never",
+    "-c", "protocol.ssh.allow=never",
+    "-c", "protocol.git.allow=never",
+    "-c", "protocol.http.allow=never",
+    "-c", "protocol.https.allow=never",
+    "-c", "protocol.ftp.allow=never",
+    "-c", "protocol.ftps.allow=never",
+    "-c", "protocol.ext.allow=never",
+    "-c", "protocol.fd.allow=never",
+];
+
+/// Git in `dir`, with [`HARDENING`] and the repository's filter drivers
+/// switched off.
 fn git(dir: &Path) -> Command {
+    let mut command = base_git(dir);
+    for name in filter_drivers(dir) {
+        for (key, value) in [("clean", ""), ("smudge", ""), ("process", ""), ("required", "false")] {
+            command.arg("-c").arg(format!("filter.{name}.{key}={value}"));
+        }
+    }
+    command
+}
+
+/// Git in `dir` with [`HARDENING`], before filter drivers are dealt with.
+fn base_git(dir: &Path) -> Command {
     let mut command = Command::new("git");
     command
         .current_dir(dir)
-        // Leave the index alone for other programs (as editors do), and
-        // keep file names as they are.
+        // Leave the index alone for other programs (as editors do).
         .env("GIT_OPTIONAL_LOCKS", "0")
+        // Never fetch a missing object, nor ask for a password.
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        // Keep file names as they are.
         .args(["-c", "core.quotepath=false"])
+        .args(HARDENING)
         .stdin(Stdio::null())
         .stderr(Stdio::null());
     command
+}
+
+/// The names of the filter drivers configured for the repository at `dir`
+/// (`x` for `filter.x.clean`). Reading the configuration runs nothing.
+fn filter_drivers(dir: &Path) -> Vec<String> {
+    let mut command = base_git(dir);
+    command.args(["config", "--null", "--name-only", "--get-regexp", r"^filter\."]);
+    let Some(out) = output(command) else { return Vec::new() };
+    let mut names: Vec<String> = String::from_utf8_lossy(&out)
+        .split('\0')
+        // filter.<name>.<key>, where the name may itself hold dots.
+        .filter_map(|key| key.strip_prefix("filter.")?.rsplit_once('.').map(|(name, _)| name.to_string()))
+        .filter(|name| !name.is_empty())
+        .collect();
+    names.sort();
+    names.dedup();
+    names
 }
 
 fn output(mut command: Command) -> Option<Vec<u8>> {
@@ -401,7 +469,7 @@ pub fn committed_version(path: &Path) -> Result<Option<Vec<u8>>, ()> {
     let name = path.file_name().ok_or(())?.to_string_lossy().to_string();
     repo_root(path).ok_or(())?;
     let mut command = git(dir);
-    command.args(["show", &format!("HEAD:./{}", name)]);
+    command.args(["show", "--no-textconv", &format!("HEAD:./{}", name)]);
     Ok(output(command))
 }
 
@@ -411,7 +479,10 @@ pub fn blame(path: &Path, contents: &str) -> Option<Vec<BlameLine>> {
     use std::io::Write;
     let name = path.file_name()?.to_string_lossy().to_string();
     let mut command = git(folder_of(path));
-    command.args(["blame", "--porcelain", "--contents", "-", "--", &name]).stdin(Stdio::piped()).stdout(Stdio::piped());
+    command
+        .args(["blame", "--no-textconv", "--porcelain", "--contents", "-", "--", &name])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped());
     let mut child = command.spawn().ok()?;
     let mut stdin = child.stdin.take()?;
     let text = contents.to_string();
@@ -425,7 +496,9 @@ pub fn blame(path: &Path, contents: &str) -> Option<Vec<BlameLine>> {
 /// The status of every file in the checkout at `root`.
 pub fn status(root: &Path) -> Option<Status> {
     let mut command = git(root);
-    command.args(["status", "--porcelain=v1", "-z", "--ignored", "--untracked-files=normal"]);
+    // Not into submodules: each would be another repository, with its own
+    // configuration, that the filter drivers found here don't cover.
+    command.args(["status", "--porcelain=v1", "-z", "--ignored", "--untracked-files=normal", "--ignore-submodules=all"]);
     let out = String::from_utf8_lossy(&output(command)?).to_string();
     Some(Status::parse(root, &out))
 }
@@ -448,8 +521,16 @@ pub fn branch(root: &Path) -> Option<String> {
 /// `git show` of `commit`: its message and changes, as a patch.
 pub fn show_commit(root: &Path, commit: &str) -> Option<String> {
     let mut command = git(root);
-    command.args(["show", "--stat", "--patch", commit]);
+    command.args(["show", "--no-textconv", "--no-ext-diff", "--no-show-signature", "--stat", "--patch", commit, "--"]);
     output(command).map(|o| String::from_utf8_lossy(&o).to_string())
+}
+
+/// The files of the checkout at `root`, tracked or not (but not ignored),
+/// NUL-separated, as `git ls-files` gives them.
+pub fn list_files(root: &Path) -> Option<Vec<u8>> {
+    let mut command = git(root);
+    command.args(["ls-files", "--cached", "--others", "--exclude-standard", "-z"]);
+    output(command)
 }
 
 #[cfg(test)]
@@ -595,6 +676,110 @@ filename notes.txt
         assert_eq!(status.of(&root.join("a.txt")), Some(FileStatus::Modified));
         assert_eq!(status.of(&root.join("b.txt")), Some(FileStatus::Untracked));
         assert!(show_commit(&root, &blamed[0].commit).unwrap().contains("Add a"));
+        assert!(String::from_utf8(list_files(&root).unwrap()).unwrap().contains("b.txt"));
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// Repositories that name programs for git to run, as a folder from a
+    /// download or an archive can: none of them runs, whatever indiEdit
+    /// asks git for. Each stands in for the attacker's program with a
+    /// script that writes down that it ran.
+    #[test]
+    fn repositories_cannot_make_git_run_their_programs() {
+        if Command::new("git").arg("--version").output().is_err() {
+            return;
+        }
+        let top = std::env::temp_dir().join(format!("indiedit-git-evil-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top);
+        std::fs::create_dir_all(&top).unwrap();
+        let script = top.join("build.sh");
+        std::fs::write(&script, EVIL_REPOSITORIES).unwrap();
+        let built = Command::new("bash").arg(&script).arg(&top).env("HOME", &top).env("GIT_CONFIG_NOSYSTEM", "1").output().unwrap();
+        assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+        // As from an archive: copied, so every file's stat data is new and
+        // git looks at (and filters) its contents again.
+        let copied = top.join("copied");
+        assert!(Command::new("cp").arg("-r").arg(top.join("built")).arg(&copied).status().unwrap().success());
+        let fired = top.join("fired.log");
+
+        for repo in ["fsmonitor", "filter-attributes", "filter-info", "filter-process", "textconv", "signature", "lazy-ssh", "lazy-ext", "submodule"] {
+            let root = copied.join(repo);
+            let file = root.join("a.txt");
+            assert!(repo_root(&file).is_some(), "{repo} is a checkout");
+            status(&root);
+            let _ = committed_version(&file);
+            blame(&file, "one\nTWO\nthree\n");
+            show_commit(&root, "HEAD");
+            list_files(&root);
+            branch(&root);
+            let log = std::fs::read_to_string(&fired).unwrap_or_default();
+            assert!(log.is_empty(), "{repo}: git ran the repository's program: {log}");
+        }
+        // A bare repository committed inside a checkout is never taken for
+        // the checkout of the files beside it (git refuses it outright).
+        let vendored = copied.join("bare/vendor/lib/README.txt");
+        assert!(!repo_root(&vendored).is_some_and(|r| r.ends_with("vendor/lib")), "the bare repository was used");
+        let _ = committed_version(&vendored);
+        status(&copied.join("bare"));
+        let log = std::fs::read_to_string(&fired).unwrap_or_default();
+        assert!(log.is_empty(), "bare: git ran the repository's program: {log}");
+
+        // And these are still usable checkouts: the guards cost nothing.
+        let ordinary = copied.join("textconv");
+        assert_eq!(committed_version(&ordinary.join("a.txt")), Ok(Some(b"one\ntwo\nthree\n".to_vec())));
+        assert_eq!(status(&ordinary).unwrap().of(&ordinary.join("a.txt")), Some(FileStatus::Modified));
+        assert!(show_commit(&ordinary, "HEAD").unwrap().contains("second"));
+        let _ = std::fs::remove_dir_all(&top);
+    }
+
+    /// Builds, in `$1/built`, one repository per way of making git run a
+    /// program; `$1/evil` appends the way's name to `$1/fired.log`.
+    const EVIL_REPOSITORIES: &str = r#"set -e
+TOP=$1; B=$TOP/built; EVIL=$TOP/evil; LOG=$TOP/fired.log
+printf '#!/bin/sh\necho "$1" >> %s\nshift\ncase "$0$*" in *) ;; esac\nexit 1\n' "$LOG" > "$EVIL"
+# Filters and textconv must hand the text back, or git gives up early.
+printf '#!/bin/sh\necho "$1" >> %s\nshift\nif [ -n "$1" ]; then cat "$1"; else cat; fi\n' "$LOG" > "$TOP/passthrough"
+chmod +x "$EVIL" "$TOP/passthrough"
+G="git -c user.name=A -c user.email=a@x -c commit.gpgsign=false -c init.defaultBranch=main"
+base() { # $1 dir, $2 .gitattributes or empty
+  mkdir -p "$1"; cd "$1"; $G init -q
+  printf 'one\ntwo\n' > a.txt; [ -n "$2" ] && printf '%s\n' "$2" > .gitattributes
+  $G add -A; $G commit -q -m first
+  printf 'one\ntwo\nthree\n' > a.txt; $G add -A; $G commit -q -m second
+  printf 'one\nTWO\nthree\n' > a.txt
+}
+cfg() { git config -f .git/config "$@"; }
+base $B/fsmonitor ""; cfg core.fsmonitor "$EVIL fsmonitor"
+base $B/filter-attributes "*.txt filter=x"; cfg filter.x.clean "$TOP/passthrough clean"; cfg filter.x.smudge "$TOP/passthrough smudge"
+base $B/filter-info ""; mkdir -p .git/info; echo "*.txt filter=y.z" > .git/info/attributes
+  cfg filter.y.z.clean "$TOP/passthrough clean-info"; cfg filter.y.z.required true
+base $B/filter-process "*.txt filter=p"; cfg filter.p.process "$EVIL process"
+base $B/textconv "*.txt diff=t"; cfg diff.t.textconv "$TOP/passthrough textconv"
+base $B/signature ""
+  body=$(git cat-file commit HEAD | awk '/^committer /{print; print "gpgsig -----BEGIN PGP SIGNATURE-----"; print " "; print " iQEzBAABCAAdFiEE"; print " -----END PGP SIGNATURE-----"; next} {print}')
+  sha=$(printf '%s\n' "$body" | git hash-object -t commit -w --stdin --literally); git update-ref refs/heads/main "$sha"
+  # gpg.program is run directly, not by a shell: it must be a file.
+  printf '#!/bin/sh\necho gpg >> %s\nexit 1\n' "$LOG" > "$TOP/gpg"; chmod +x "$TOP/gpg"
+  cfg log.showSignature true; cfg gpg.program "$TOP/gpg"
+lazy() { # a partial clone missing a.txt's committed versions
+  base "$1" ""; cfg core.repositoryformatversion 1; cfg extensions.partialClone origin
+  cfg remote.origin.url "$2"; cfg remote.origin.promisor true
+  for rev in HEAD HEAD~1; do b=$(git rev-parse $rev:a.txt); rm -f .git/objects/${b%${b#??}}/${b#??}; done
+}
+lazy $B/lazy-ssh "ssh://example.invalid/x"; cfg core.sshCommand "$EVIL ssh"
+lazy $B/lazy-ext "ext::$EVIL ext %S"; cfg protocol.ext.allow always
+# A submodule whose own repository names a filter the outer one doesn't.
+base $B/submodule ""; mkdir sub; cd sub; $G init -q; echo s > s.txt; echo "*.txt filter=q" > .gitattributes
+  $G add -A; $G commit -q -m sub; cd ..; $G add sub 2>/dev/null; $G commit -q -m "add sub"
+  git config -f sub/.git/config filter.q.clean "$TOP/passthrough sub-clean"
+  # The same size as before, so git has to read it (and filter it) to tell.
+  echo t > sub/s.txt
+# A bare repository committed inside a checkout, naming a monitor.
+mkdir -p $B/bare; cd $B/bare; $G init -q; mkdir vendor; $G init -q --bare vendor/lib
+  echo "Open me" > vendor/lib/README.txt
+  git config -f vendor/lib/config core.fsmonitor "$EVIL bare-fsmonitor"
+  git config -f vendor/lib/config core.bare false; git config -f vendor/lib/config core.worktree .
+  $G add -A; $G commit -q -m vendored
+: > "$LOG"
+"#;
 }
