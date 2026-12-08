@@ -748,7 +748,9 @@ command can have several: its + button adds another, and clicking one of
 its shortcuts takes that one away. If another command has that shortcut,
 indiEdit says which and offers to reassign it. A plain letter needs Ctrl,
 Alt or Super with it, so typing keeps working; function keys can be used
-alone. Each command's undo button, or Reset All Shortcuts, gives back the
+alone. Ctrl+Shift+U is no command's either: it is how you type a character
+by its number (Ctrl+Shift+U, then 2014, then Space types an em dash), so
+indiEdit leaves it to your input method. Each command's undo button, or Reset All Shortcuts, gives back the
 usual ones. Changes apply at once and are kept in
 `~/.config/indiedit/shortcuts.toml`; the menus (the text's right-click menu
 too), Help ▸ Keyboard Shortcuts, tooltips and the command palette show the
@@ -858,7 +860,6 @@ In the find field, Up and Down recall previous searches.
 ### Text
 | Shortcut | Action |
 |----------|--------|
-| Ctrl+Shift+U | UPPERCASE |
 | Ctrl+Shift+L | lowercase |
 | Ctrl+Shift+T | Title Case |
 | Ctrl+Alt+S | Sort lines |

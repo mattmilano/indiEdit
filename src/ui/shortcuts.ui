@@ -433,12 +433,6 @@
             <property name="title" translatable="yes">Text</property>
             <child>
               <object class="GtkShortcutsShortcut">
-                <property name="title" translatable="yes">UPPERCASE</property>
-                <property name="action-name">win.text-uppercase</property>
-              </object>
-            </child>
-            <child>
-              <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">lowercase</property>
                 <property name="action-name">win.text-lowercase</property>
               </object>

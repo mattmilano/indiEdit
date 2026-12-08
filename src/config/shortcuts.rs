@@ -79,7 +79,8 @@ pub const DEFAULTS: &[(&str, &[&str])] = &[
 
     // Text transformations. Case changes get Control+Shift; the option
     // dialogs and less frequent cleanups get Control+Alt.
-    ("win.text-uppercase", &["<Control><Shift>u"]),
+    // UPPERCASE has none: Ctrl+Shift+U, the obvious one, types characters
+    // by number (see RESERVED).
     ("win.text-lowercase", &["<Control><Shift>l"]),
     ("win.text-title-case", &["<Control><Shift>t"]),
     ("win.text-sort-dialog", &["<Control><Alt>s"]),
@@ -135,6 +136,19 @@ thread_local! {
 /// Give the scripts' and plugins' shortcuts (replacing those given before).
 pub fn set_requested(requested: BTreeMap<String, Vec<String>>) {
     REQUESTED.with(|r| *r.borrow_mut() = requested);
+}
+
+/// Keys that type rather than command, which no command may take, with why.
+/// A shortcut is seen before the text does, so given to a command it would
+/// never reach the input method.
+pub const RESERVED: &[(&str, &str)] = &[(
+    "<Control><Shift>u",
+    "Ctrl+Shift+U types a character by its number (Ctrl+Shift+U, 2014, Space types \u{2014}), so it stays free for that.",
+)];
+
+/// Why `accel` can't be a shortcut, if it's one of the [`RESERVED`] keys.
+pub fn reserved(accel: &str) -> Option<&'static str> {
+    RESERVED.iter().find(|(keys, _)| same_keys(keys, accel)).map(|(_, why)| *why)
 }
 
 /// An action's shortcuts before the user changes them.
@@ -217,13 +231,20 @@ impl Shortcuts {
     }
 
     /// The shortcuts `action` has: those the user gave it before its usual
-    /// ones, if it keeps any, as a menu shows only a command's first.
+    /// ones, if it keeps any, as a menu shows only a command's first. Never a
+    /// [`RESERVED`] key, whoever asked for it: a plugin, or a list saved when
+    /// UPPERCASE still had Ctrl+Shift+U.
     pub fn for_action(&self, action: &str) -> Vec<String> {
-        let Some(changed) = self.changed.get(action) else { return default_for(action) };
         let usual = default_for(action);
-        let (kept, own): (Vec<String>, Vec<String>) =
-            changed.iter().cloned().partition(|a| usual.iter().any(|u| same_keys(u, a)));
-        own.into_iter().chain(kept).collect()
+        let accels: Vec<String> = match self.changed.get(action) {
+            None => usual,
+            Some(changed) => {
+                let (kept, own): (Vec<String>, Vec<String>) =
+                    changed.iter().cloned().partition(|a| usual.iter().any(|u| same_keys(u, a)));
+                own.into_iter().chain(kept).collect()
+            }
+        };
+        accels.into_iter().filter(|a| reserved(a).is_none()).collect()
     }
 
     /// Whether the user changed `action`'s shortcuts.
@@ -305,6 +326,31 @@ mod tests {
             }
         }
         assert_eq!(DEFAULTS.iter().filter(|(a, _)| *a == "win.save-file").count(), 1);
+    }
+
+    #[test]
+    fn keys_that_type_are_no_ones_shortcut() {
+        assert!(reserved("<Control><Shift>u").is_some());
+        assert!(reserved("<Shift><Control>U").is_some(), "however it's written");
+        assert!(reserved("<Control>u").is_none());
+        assert!(reserved("<Control><Alt><Shift>u").is_none());
+        // Not a default...
+        for (action, accels) in DEFAULTS {
+            for accel in *accels {
+                assert!(reserved(accel).is_none(), "{action} has {accel}");
+            }
+        }
+        let mut shortcuts = Shortcuts::default();
+        assert_eq!(shortcuts.users_of("<Control><Shift>u", ""), Vec::<String>::new());
+        // ...nor kept from a list saved when UPPERCASE still had it, though
+        // the shortcut added beside it is...
+        shortcuts.changed.insert("win.text-uppercase".into(), vec!["<Control><Shift>u".into(), "<Control><Alt><Shift>u".into()]);
+        assert_eq!(shortcuts.for_action("win.text-uppercase"), ["<Control><Alt><Shift>u"]);
+        assert_eq!(shortcuts.users_of("<Shift><Control>u", ""), Vec::<String>::new());
+        // ...nor a plugin's.
+        set_requested(BTreeMap::from([("win.script-0".to_string(), vec!["<Control><Shift>u".to_string(), "F9".to_string()])]));
+        assert_eq!(Shortcuts::default().for_action("win.script-0"), ["F9"]);
+        set_requested(BTreeMap::new());
     }
 
     #[test]

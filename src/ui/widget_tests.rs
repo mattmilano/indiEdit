@@ -1307,6 +1307,13 @@ fn check_custom_shortcuts() {
     // Keys that type are refused, so typing keeps working.
     assert!(matches!(read_key(Key::a, M::empty(), false), Pressed::Refused(_)));
     assert!(matches!(read_key(Key::A, M::SHIFT_MASK, false), Pressed::Refused(_)));
+    // As is Ctrl+Shift+U, which types characters by number, saying so.
+    match read_key(Key::U, ctrl | M::SHIFT_MASK, false) {
+        Pressed::Refused(why) => assert!(why.contains("types a character by its number"), "{why}"),
+        other => panic!("Ctrl+Shift+U was taken: {other:?}"),
+    }
+    // Ctrl+Alt+Shift+U is fine.
+    assert!(matches!(read_key(Key::U, ctrl | M::SHIFT_MASK | M::ALT_MASK, false), Pressed::Shortcut(_)));
 
     Shortcuts::default().save().unwrap();
     let app = crate::app::IndiEditApp::new("com.indomitusgroup.indiedit.shortcutstest");

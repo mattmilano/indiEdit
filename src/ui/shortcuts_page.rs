@@ -85,7 +85,11 @@ pub(crate) fn read_key(key: gdk::Key, mods: gdk::ModifierType, modifier_only: bo
     if !gtk4::accelerator_valid(key, mods) {
         return Pressed::Refused("That key cannot be a shortcut.");
     }
-    Pressed::Shortcut(gtk4::accelerator_name(key, mods).to_string())
+    let accel = gtk4::accelerator_name(key, mods).to_string();
+    if let Some(why) = crate::config::shortcuts::reserved(&accel) {
+        return Pressed::Refused(why);
+    }
+    Pressed::Shortcut(accel)
 }
 
 /// How `accels` look on the keyboard ("Ctrl+S"), each.
