@@ -485,7 +485,10 @@ another program (after committing or switching branch in a terminal, say).
   editor stays responsive. A script that fails changes nothing; what it
   said is shown in the Output tab. Scripts run on saving (linters, uploads,
   notifications) report in the status bar or the Output tab rather than
-  change the document.
+  change the document. Python started with `-m`, `-c` or on standard
+  input (as in `python3 -m json.tool`) is given `PYTHONSAFEPATH=1`, so it
+  does not import modules from the document's folder, which may be someone
+  else's (Python 3.11 or later; older versions ignore it).
 - **Plugins**: a folder in `~/.config/indiedit/plugins` (Tools ▸ Open
   Plugins Folder opens it, with a README the first time) with a
   `plugin.toml` naming its commands, so a set of them can be shared, or

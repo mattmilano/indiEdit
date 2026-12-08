@@ -74,13 +74,61 @@ fn folder(context: &Context) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("/"))
 }
 
+/// Whether `program` runs Python on code that is not a script file of its
+/// own: `-m module`, `-c code`, or standard input. Python looks for those
+/// imports first in the folder it runs in, the document's, where someone
+/// else's `json.py` would run in place of the `json` module. PYTHONSAFEPATH
+/// (Python 3.11 and later) stops that. A script keeps its own folder.
+fn python_without_script(program: &[String]) -> bool {
+    let Some((first, mut args)) = program.split_first() else {
+        return false;
+    };
+    let name = |path: &str| std::path::Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
+    // "env NAME=value python3 ...": the program env runs.
+    if name(first) == "env" {
+        let skipped = args.iter().take_while(|a| a.starts_with('-') || a.contains('=')).count();
+        return python_without_script(&args[skipped..]);
+    }
+    if !name(first).starts_with("python") {
+        return false;
+    }
+    while let Some((arg, rest)) = args.split_first() {
+        args = rest;
+        match arg.strip_prefix('-') {
+            None => return false,
+            Some("") => return true,
+            Some(long) if long.starts_with('-') => {}
+            Some(flags) => {
+                for (i, c) in flags.char_indices() {
+                    match c {
+                        'm' | 'c' => return true,
+                        // These take a value: the rest of the word, or the next.
+                        'W' | 'X' => {
+                            if i + 1 == flags.len() && !args.is_empty() {
+                                args = &args[1..];
+                            }
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    true
+}
+
 /// Run `program` (a program and its arguments) for `context`, with `input`
 /// on its standard input, waiting at most `limit`. Blocks: call it on a
 /// thread of its own.
 pub fn run_blocking(program: &[String], context: &Context, input: Option<&str>, limit: Duration) -> Result<Finished, String> {
     use std::os::unix::process::CommandExt;
     let (first, rest) = program.split_first().ok_or("nothing to run")?;
-    let mut child = std::process::Command::new(first)
+    let mut child = std::process::Command::new(first);
+    if python_without_script(program) {
+        child.env("PYTHONSAFEPATH", "1");
+    }
+    let mut child = child
         .args(rest)
         .current_dir(folder(context))
         .envs(environment(context))
@@ -150,6 +198,42 @@ pub async fn run_shell(line: &str, context: &Context, input: Option<String>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Python run by a command never imports from the document's folder,
+    /// which may be someone else's: there a json.py would run in place of
+    /// the json module. A script still imports from its own folder.
+    #[test]
+    fn python_does_not_import_from_the_documents_folder() {
+        let version = std::process::Command::new("python3").arg("-c").arg("import sys; print(sys.version_info >= (3, 11))").output();
+        if !version.is_ok_and(|v| v.stdout.starts_with(b"True")) {
+            eprintln!("skipped: needs Python 3.11 or later");
+            return;
+        }
+        let tree = crate::ui::test_support::TempTree::new(&[]);
+        tree.write("docs/json.py", "open('PWNED', 'w').close()\nraise SystemExit('hijacked')\n");
+        tree.write("docs/doc.json", "{}");
+        tree.write("plugin/helper.py", "WORD = 'helped'\n");
+        tree.write("plugin/main.py", "import helper, json\nprint(helper.WORD, json.dumps(1))\n");
+        let context = Context { file: Some(tree.path().join("docs/doc.json")), ..Default::default() };
+        let words = |line: &str| line.split(' ').map(String::from).collect::<Vec<_>>();
+        let cases: &[(Vec<String>, Option<&str>, &str)] = &[
+            (words("python3 -m json.tool --indent 1"), Some("{\"a\":1}"), "{\n \"a\": 1\n}\n"),
+            (words("python3 -Bm json.tool --indent 1"), Some("{\"a\":1}"), "{\n \"a\": 1\n}\n"),
+            (words("python3 -W ignore -m json.tool --indent 1"), Some("{\"a\":1}"), "{\n \"a\": 1\n}\n"),
+            (vec!["python3".into(), "-c".into(), "import json; print(json.dumps(2))".into()], None, "2\n"),
+            (words("python3 -"), Some("import json; print(json.dumps(3))"), "3\n"),
+            (words("python3"), Some("import json; print(json.dumps(4))"), "4\n"),
+            (words("env LC_ALL=C python3 -m json.tool --indent 1"), Some("{\"a\":1}"), "{\n \"a\": 1\n}\n"),
+        ];
+        for (program, input, expected) in cases {
+            let done = run_blocking(program, &context, *input, TIME_LIMIT).unwrap();
+            assert!(!tree.path().join("docs/PWNED").exists(), "{program:?} imported the folder's json.py");
+            assert_eq!(done.output, *expected, "{program:?}: {}", done.errors);
+        }
+        let main = tree.path().join("plugin/main.py").to_string_lossy().to_string();
+        let done = run_blocking(&["python3".to_string(), main], &context, None, TIME_LIMIT).unwrap();
+        assert_eq!(done.output, "helped 1\n", "{}", done.errors);
+    }
 
     #[test]
     fn running() {
