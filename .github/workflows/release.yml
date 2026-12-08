@@ -34,7 +34,7 @@ jobs:
     timeout-minutes: 60
     steps:
       - name: Check out
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           # With the tags: a build of the version's own tag gets the plain
           # version in its file names (see build-aux/package.sh).
@@ -73,7 +73,7 @@ jobs:
           cat SHA256SUMS
 
       - name: Keep the packages with the run
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: indiedit-packages
           path: dist/
