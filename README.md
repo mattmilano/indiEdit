@@ -962,6 +962,16 @@ publishing it, point indiEdit at it:
 INDIEDIT_UPDATE_URL=http://localhost:8000/latest.json indiedit
 ```
 
+## Security
+
+Opening a file or folder, from anywhere, doesn't run anything that came
+with it: git is kept from running a repository's programs, language
+servers that run project code wait until you trust the folder, and a
+project file from elsewhere asks before its commands are used. Saves
+that fail leave the file as it was. [docs/SECURITY.md](docs/SECURITY.md)
+says what is protected and what isn't, and how to report a problem;
+[docs/AUDIT-2026-12.md](docs/AUDIT-2026-12.md) is the audit behind it.
+
 ## Supporting indiEdit
 
 indiEdit is free, with nothing held back. Help ▸ Support indiEdit opens a

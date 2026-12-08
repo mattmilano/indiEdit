@@ -90,7 +90,7 @@ library's authors give them. (Written by build-aux/third-party-notices.py.)
   scopeguard 1.2.0: MIT OR Apache-2.0  <https://github.com/bluss/scopeguard>
   serde 1.0.229: MIT OR Apache-2.0  <https://github.com/serde-rs/serde>
   serde_core 1.0.229: MIT OR Apache-2.0  <https://github.com/serde-rs/serde>
-  serde_json 1.0.154: MIT OR Apache-2.0  <https://github.com/serde-rs/json>
+  serde_json 1.0.157: MIT OR Apache-2.0  <https://github.com/serde-rs/json>
   serde_spanned 0.6.9: MIT OR Apache-2.0  <https://github.com/toml-rs/toml>
   simdutf8 0.1.5: MIT OR Apache-2.0  <https://github.com/rusticstuff/simdutf8>
   slab 0.4.12: MIT  <https://github.com/tokio-rs/slab>
@@ -737,7 +737,7 @@ library.
 
 
 ------------------------------------------------------------------------
-Used by: cairo-rs 0.20.12 (LICENSE), cairo-sys-rs 0.20.10 (LICENSE), gdk-pixbuf 0.20.10 (LICENSE), gdk-pixbuf-sys 0.20.10 (LICENSE), gdk4 0.9.6 (LICENSE), gdk4-sys 0.9.6 (LICENSE), gio 0.20.12 (LICENSE), gio-sys 0.20.10 (LICENSE), glib 0.20.12 (LICENSE), glib-sys 0.20.10 (LICENSE), gobject-sys 0.20.10 (LICENSE), graphene-rs 0.20.10 (LICENSE), graphene-sys 0.20.10 (LICENSE), gsk4 0.9.6 (LICENSE), gsk4-sys 0.9.6 (LICENSE), gtk4 0.9.7 (LICENSE), gtk4-sys 0.9.6 (LICENSE), io-lifetimes 2.0.4 (LICENSE-MIT), itoa 1.0.19 (LICENSE-MIT), once_cell 1.21.4 (LICENSE-MIT), pango 0.20.12 (LICENSE), pango-sys 0.20.10 (LICENSE), pangocairo 0.20.10 (LICENSE), pangocairo-sys 0.20.10 (LICENSE), pin-project-lite 0.2.18 (LICENSE-MIT), serde 1.0.229 (LICENSE-MIT), serde_core 1.0.229 (LICENSE-MIT), serde_json 1.0.154 (LICENSE-MIT), sourceview5 0.9.1 (LICENSE), sourceview5-sys 0.9.0 (as sourceview5's LICENSE), utf8-zero 0.8.1 (LICENSE-MIT), vte4 0.8.0 (LICENSE), vte4-sys 0.8.0 (LICENSE), winnow 0.7.15 (LICENSE-MIT), zmij 1.0.23 (LICENSE-MIT)
+Used by: cairo-rs 0.20.12 (LICENSE), cairo-sys-rs 0.20.10 (LICENSE), gdk-pixbuf 0.20.10 (LICENSE), gdk-pixbuf-sys 0.20.10 (LICENSE), gdk4 0.9.6 (LICENSE), gdk4-sys 0.9.6 (LICENSE), gio 0.20.12 (LICENSE), gio-sys 0.20.10 (LICENSE), glib 0.20.12 (LICENSE), glib-sys 0.20.10 (LICENSE), gobject-sys 0.20.10 (LICENSE), graphene-rs 0.20.10 (LICENSE), graphene-sys 0.20.10 (LICENSE), gsk4 0.9.6 (LICENSE), gsk4-sys 0.9.6 (LICENSE), gtk4 0.9.7 (LICENSE), gtk4-sys 0.9.6 (LICENSE), io-lifetimes 2.0.4 (LICENSE-MIT), itoa 1.0.19 (LICENSE-MIT), once_cell 1.21.4 (LICENSE-MIT), pango 0.20.12 (LICENSE), pango-sys 0.20.10 (LICENSE), pangocairo 0.20.10 (LICENSE), pangocairo-sys 0.20.10 (LICENSE), pin-project-lite 0.2.18 (LICENSE-MIT), serde 1.0.229 (LICENSE-MIT), serde_core 1.0.229 (LICENSE-MIT), serde_json 1.0.157 (LICENSE-MIT), sourceview5 0.9.1 (LICENSE), sourceview5-sys 0.9.0 (as sourceview5's LICENSE), utf8-zero 0.8.1 (LICENSE-MIT), vte4 0.8.0 (LICENSE), vte4-sys 0.8.0 (LICENSE), winnow 0.7.15 (LICENSE-MIT), zmij 1.0.23 (LICENSE-MIT)
 ------------------------------------------------------------------------
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
@@ -1611,7 +1611,7 @@ DEALINGS IN THE SOFTWARE.
 
 
 ------------------------------------------------------------------------
-Used by: field-offset 0.3.6 (LICENSE-APACHE), itoa 1.0.19 (LICENSE-APACHE), libc 0.2.191 (LICENSE-APACHE), pin-project-lite 0.2.18 (LICENSE-APACHE), serde 1.0.229 (LICENSE-APACHE), serde_core 1.0.229 (LICENSE-APACHE), serde_json 1.0.154 (LICENSE-APACHE), simdutf8 0.1.5 (LICENSE-Apache), utf8-zero 0.8.1 (LICENSE-APACHE), utf8parse 0.2.2 (LICENSE-APACHE)
+Used by: field-offset 0.3.6 (LICENSE-APACHE), itoa 1.0.19 (LICENSE-APACHE), libc 0.2.191 (LICENSE-APACHE), pin-project-lite 0.2.18 (LICENSE-APACHE), serde 1.0.229 (LICENSE-APACHE), serde_core 1.0.229 (LICENSE-APACHE), serde_json 1.0.157 (LICENSE-APACHE), simdutf8 0.1.5 (LICENSE-Apache), utf8-zero 0.8.1 (LICENSE-APACHE), utf8parse 0.2.2 (LICENSE-APACHE)
 ------------------------------------------------------------------------
 
                                  Apache License
