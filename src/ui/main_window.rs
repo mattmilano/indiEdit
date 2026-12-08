@@ -2477,7 +2477,7 @@ impl MainWindow {
     }
 
     /// The document open for `path`, without opening it.
-    fn open_editor_for(&self, path: &Path) -> Option<EditorView> {
+    pub(crate) fn open_editor_for(&self, path: &Path) -> Option<EditorView> {
         let tabs = self.imp().tab_view.borrow().clone()?;
         tabs.open_files().into_iter().find(|(p, _)| same_file(p, path)).map(|(_, e)| e)
     }
@@ -4866,9 +4866,9 @@ impl MainWindow {
             .await;
             let Some(window) = window.upgrade() else { return };
             match result {
-                Ok(Some(copy)) => {
+                Ok(Some(fetched)) => {
                     remote::remember_location(&file.parent().map(|p| p.uri().to_string()).unwrap_or_else(|| uri.clone()));
-                    window.open_copy(&copy, &uri);
+                    window.open_fetched(&fetched, &uri);
                 }
                 Ok(None) => {
                     remote::remember_location(&uri);
@@ -4880,6 +4880,17 @@ impl MainWindow {
     }
 
     /// Open the copy at `copy` of the document at `uri`.
+    /// Open what was fetched for `uri`; a copy kept from before, holding
+    /// changes the server never got, says so and offers to send them.
+    pub(crate) fn open_fetched(&self, fetched: &crate::editor::remote::Fetched, uri: &str) {
+        self.open_copy(fetched.path(), uri);
+        if let crate::editor::remote::Fetched::Unsent(copy) = fetched {
+            if let Some(editor) = self.open_editor_for(copy) {
+                crate::editor::remote::offer_unsent(&editor);
+            }
+        }
+    }
+
     pub(crate) fn open_copy(&self, copy: &Path, uri: &str) {
         let Some(tab_view) = self.imp().tab_view.borrow().clone() else { return };
         tab_view.open_file(copy);

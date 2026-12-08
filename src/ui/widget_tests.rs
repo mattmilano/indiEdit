@@ -156,6 +156,7 @@ fn widgets() {
     super::lsp_tests::check_folder_trust();
     check_preview_links();
     check_project_approval();
+    super::remote_tests::check_remote_safety();
 }
 
 /// File dialogs start in the folder a file was last opened from, never in a

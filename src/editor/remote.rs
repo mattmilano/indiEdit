@@ -67,8 +67,9 @@ pub fn cache_path(uri: &str) -> Option<PathBuf> {
     let (user, host, port) = (parsed.userinfo(), parsed.host(), parsed.port());
     let authority = {
         let mut a = String::new();
-        if let Some(user) = user {
-            a.push_str(&user);
+        // The user's name, never a password written into the address.
+        if let Some(user) = user.as_deref().and_then(|u| u.split(':').next()).filter(|u| !u.is_empty()) {
+            a.push_str(user);
             a.push('@');
         }
         match host.as_deref() {
@@ -85,6 +86,10 @@ pub fn cache_path(uri: &str) -> Option<PathBuf> {
             a.replace('/', "_")
         }
     };
+    // A server named "." or ".." would climb out of its scheme's folder.
+    if authority == "." || authority == ".." {
+        return None;
+    }
     let mut path = cache_root().join(parsed.scheme().as_str()).join(authority);
     for part in parsed.path().split('/').filter(|p| !p.is_empty() && *p != "." && *p != "..") {
         path.push(part);
@@ -203,6 +208,7 @@ pub fn recent_locations() -> Vec<String> {
 
 /// Put `uri` first among the recent locations.
 pub fn remember_location(uri: &str) {
+    let uri = &without_password(uri);
     let mut recent = recent_locations();
     recent.retain(|u| u != uri);
     recent.insert(0, uri.to_string());
@@ -269,20 +275,124 @@ pub async fn is_folder(file: &gio::File) -> Result<bool, glib::Error> {
     Ok(info.file_type() == gio::FileType::Directory)
 }
 
-/// Copy the document at `file` into the cache, returning the copy's path.
-pub async fn fetch(file: &gio::File) -> Result<PathBuf, glib::Error> {
-    let uri = file.uri().to_string();
+/// A document copied from its server, or kept from before.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Fetched {
+    /// A fresh copy of the server's version.
+    Fresh(PathBuf),
+    /// The copy here holds changes saved but never sent to the server (the
+    /// sending failed, and indiEdit was closed since): it is kept, not
+    /// replaced by the server's version.
+    Unsent(PathBuf),
+}
+
+impl Fetched {
+    pub fn path(&self) -> &Path {
+        match self {
+            Fetched::Fresh(path) | Fetched::Unsent(path) => path,
+        }
+    }
+}
+
+/// Copy the document at `file` into the cache, unless the copy there has
+/// changes the server never got (see [`Fetched::Unsent`]).
+pub async fn fetch(file: &gio::File) -> Result<Fetched, glib::Error> {
+    fetch_keeping(file, true).await
+}
+
+/// [`fetch`], or with `keep_unsent` false, the server's version in place of
+/// any copy here (the user chose it over theirs).
+async fn fetch_keeping(file: &gio::File, keep_unsent: bool) -> Result<Fetched, glib::Error> {
+    let uri = without_password(&file.uri());
     let path = cache_path(&uri).ok_or_else(|| glib::Error::new(gio::IOErrorEnum::InvalidFilename, &format!("{} is not a location indiEdit can open", uri)))?;
     let (contents, etag) = file.load_contents_future().await?;
-    let write = || -> std::io::Result<()> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
+    let etag = etag.map(|e| e.to_string()).filter(|e| !e.is_empty());
+    if let Some(here) = std::fs::read(&path).ok().filter(|_| keep_unsent) {
+        let unsent = match synced().get(&key(&path)) {
+            // Changed here since the server last had it.
+            Some(known) => known.hash != hash(&here),
+            // A copy from before this was kept: unsent if it differs.
+            None => here != contents.as_ref(),
+        };
+        if unsent {
+            let known = synced().get(&key(&path)).cloned();
+            remember(&path, Remote { uri, etag: known.and_then(|k| k.etag) });
+            return Ok(Fetched::Unsent(path));
         }
-        std::fs::write(&path, &contents)
-    };
-    write().map_err(|e| glib::Error::new(gio::IOErrorEnum::Failed, &format!("The copy could not be kept: {}", e)))?;
-    remember(&path, Remote { uri, etag: etag.map(|e| e.to_string()) });
-    Ok(path)
+    }
+    write_copy(&path, &contents).map_err(|e| glib::Error::new(gio::IOErrorEnum::Failed, &format!("The copy could not be kept: {}", e)))?;
+    record_synced(&path, &uri, etag.clone(), &contents);
+    remember(&path, Remote { uri, etag });
+    Ok(Fetched::Fresh(path))
+}
+
+/// Write a copy of a server's file, readable by the user alone, in folders
+/// only the user can enter (a copy of a private file stays private).
+fn write_copy(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+    let root = cache_root();
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&root)?;
+    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700))?;
+    if let Some(parent) = path.parent() {
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(parent)?;
+    }
+    let mut file = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(path)?;
+    file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    file.write_all(contents)?;
+    file.sync_all()
+}
+
+/// `uri` without a password written into it (`sftp://me:secret@host/x` is
+/// `sftp://me@host/x`): GVfs keeps the connection, and nothing indiEdit
+/// writes down should hold the password.
+pub fn without_password(uri: &str) -> String {
+    let Some((scheme, rest)) = uri.split_once("://") else { return uri.to_string() };
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, tail) = rest.split_at(end);
+    match authority.rsplit_once('@') {
+        Some((userinfo, host)) if userinfo.contains(':') => {
+            let user = userinfo.split(':').next().unwrap_or("");
+            format!("{scheme}://{user}@{host}{tail}")
+        }
+        _ => uri.to_string(),
+    }
+}
+
+/// What the server had, as far as indiEdit knows, for a copy: so changes
+/// saved here but never sent are known for what they are after a restart.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+struct Synced {
+    uri: String,
+    etag: Option<String>,
+    hash: u64,
+}
+
+fn hash(bytes: &[u8]) -> u64 {
+    super::disk::content_hash(bytes)
+}
+
+fn key(path: &Path) -> String {
+    path.to_string_lossy().to_string()
+}
+
+fn synced_file() -> PathBuf {
+    cache_root().join("synced.json")
+}
+
+fn synced() -> HashMap<String, Synced> {
+    std::fs::read_to_string(synced_file()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+/// Note that the server has `contents` for the copy at `path`.
+fn record_synced(path: &Path, uri: &str, etag: Option<String>, contents: &[u8]) {
+    let mut all = synced();
+    all.insert(key(path), Synced { uri: without_password(uri), etag, hash: hash(contents) });
+    if let Ok(text) = serde_json::to_vec_pretty(&all) {
+        if let Err(e) = write_copy(&synced_file(), &text) {
+            log::warn!("Could not note what was sent: {}", e);
+        }
+    }
 }
 
 /// Why sending a document back failed.
@@ -306,6 +416,8 @@ pub async fn send(path: &Path, overwrite: bool) -> Result<(), SendError> {
     {
         Ok((_, new_etag)) => {
             let etag = Some(new_etag.to_string()).filter(|e| !e.is_empty());
+            let sent = std::fs::read(path).unwrap_or_default();
+            record_synced(path, &remote.uri, etag.clone(), &sent);
             remember(path, Remote { uri: remote.uri, etag });
             Ok(())
         }
@@ -373,6 +485,27 @@ fn send_and_report(editor: &super::EditorView, path: &Path, overwrite: bool, rem
     });
 }
 
+/// Say that `editor`'s document holds changes saved here but never sent to
+/// its server, offering to send them or to take the server's version.
+pub fn offer_unsent(editor: &super::EditorView) {
+    let Some(path) = editor.file_path() else { return };
+    let Some(remote) = lookup(&path) else { return };
+    let what = describe(&remote.uri);
+    let send_path = path.clone();
+    let send: super::view::BannerAction = (
+        "Send Them".to_string(),
+        Box::new(move |editor: &super::EditorView| send_and_report(editor, &send_path, false, remote.clone())),
+    );
+    let theirs: super::view::BannerAction = (
+        "Use the Server\u{2019}s".to_string(),
+        Box::new(|editor: &super::EditorView| take_servers(editor)),
+    );
+    editor.show_banner(
+        &format!("Changes to {what} were saved on this computer but never sent to the server. They are kept here."),
+        vec![send, theirs],
+    );
+}
+
 /// Put the server's version of `editor`'s document in place of the copy
 /// being edited (whose changes are dropped).
 fn take_servers(editor: &super::EditorView) {
@@ -381,7 +514,7 @@ fn take_servers(editor: &super::EditorView) {
     let target = editor.downgrade();
     glib::MainContext::default().spawn_local(async move {
         let file = gio::File::for_uri(&remote.uri);
-        let result = fetch(&file).await;
+        let result = fetch_keeping(&file, false).await;
         let Some(editor) = target.upgrade() else { return };
         match result {
             Ok(_) => {
@@ -398,6 +531,26 @@ fn take_servers(editor: &super::EditorView) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn passwords_are_never_kept() {
+        let root = std::env::temp_dir().join("indiedit-remote-passwords");
+        use_cache_root(root.clone());
+        let copy = cache_path("sftp://alice:s3cret@host:2222/home/alice/x.txt").unwrap();
+        assert!(!copy.to_string_lossy().contains("s3cret"), "{}", copy.display());
+        assert_eq!(copy, root.join("sftp/alice@host:2222/home/alice/x.txt"));
+        assert_eq!(without_password("ftp://alice:s3cret@host/a/b?c#d"), "ftp://alice@host/a/b?c#d");
+        assert_eq!(without_password("sftp://alice@host/x"), "sftp://alice@host/x");
+        assert_eq!(without_password("dav://host/x:y@z"), "dav://host/x:y@z", "only the part before the path");
+    }
+
+    #[test]
+    fn a_server_named_dot_dot_stays_inside() {
+        use_cache_root(std::env::temp_dir().join("indiedit-remote-dots"));
+        assert_eq!(cache_path("sftp://../x"), None);
+        assert_eq!(cache_path("sftp://./x"), None);
+        assert_eq!(cache_path("sftp://%2e%2e/x"), None);
+    }
 
     #[test]
     fn cache_paths() {

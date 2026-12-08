@@ -13,7 +13,11 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 fn fetch(uri: &str) -> PathBuf {
-    let result: Rc<RefCell<Option<Result<PathBuf, glib::Error>>>> = Rc::default();
+    fetched(uri).path().to_path_buf()
+}
+
+fn fetched(uri: &str) -> remote::Fetched {
+    let result: Rc<RefCell<Option<Result<remote::Fetched, glib::Error>>>> = Rc::default();
     let slot = result.clone();
     let file = gio::File::for_uri(uri);
     glib::MainContext::default().spawn_local(async move {
@@ -22,6 +26,71 @@ fn fetch(uri: &str) -> PathBuf {
     assert!(pump_until(|| result.borrow().is_some(), 5000));
     let fetched = result.borrow_mut().take().unwrap();
     fetched.expect("fetched")
+}
+
+fn send(copy: &std::path::Path) {
+    let done: Rc<RefCell<Option<bool>>> = Rc::default();
+    let slot = done.clone();
+    let copy = copy.to_path_buf();
+    glib::MainContext::default().spawn_local(async move {
+        slot.replace(Some(remote::send(&copy, false).await.is_ok()));
+    });
+    assert!(pump_until(|| done.borrow().is_some(), 5000));
+    assert_eq!(*done.borrow(), Some(true), "not sent");
+}
+
+/// A copy of a server's file is the user's alone, and changes saved here
+/// that never reached the server survive a restart rather than being
+/// replaced by the server's version.
+pub(super) fn check_remote_safety() {
+    use std::os::unix::fs::PermissionsExt;
+    let tree = TempTree::new(&[]);
+    remote::use_cache_root(tree.path().join("cache"));
+    let server = tree.path().join("server");
+    std::fs::create_dir_all(&server).unwrap();
+    std::fs::write(server.join("private.txt"), "server v1\n").unwrap();
+    std::fs::set_permissions(server.join("private.txt"), std::fs::Permissions::from_mode(0o600)).unwrap();
+    let uri = gio::File::for_path(server.join("private.txt")).uri().to_string();
+    let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+
+    let copy = match fetched(&uri) {
+        remote::Fetched::Fresh(copy) => copy,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(mode(&copy), 0o600, "the copy can be read by others");
+    for folder in copy.ancestors().skip(1).take_while(|f| f.starts_with(tree.path().join("cache"))) {
+        assert_eq!(mode(folder), 0o700, "{} can be entered by others", folder.display());
+    }
+    assert_eq!(mode(&tree.path().join("cache/synced.json")), 0o600);
+
+    // Saved here, never sent (the sending failed; indiEdit closed since).
+    std::fs::write(&copy, "MY UNSENT WORK\n").unwrap();
+    let kept = fetched(&uri);
+    assert_eq!(kept, remote::Fetched::Unsent(copy.clone()), "the server's version replaced the user's");
+    assert_eq!(std::fs::read_to_string(&copy).unwrap(), "MY UNSENT WORK\n");
+    // Opened again: kept, and said so, with a way to send it.
+    let app = crate::app::IndiEditApp::new("com.indomitusgroup.indiedit.remotesafety");
+    app.set_flags(gio::ApplicationFlags::NON_UNIQUE);
+    app.register(gio::Cancellable::NONE).unwrap();
+    let window = MainWindow::new(&app, &Settings { session_restore: false, ..Settings::default() });
+    window.present();
+    // (As open_location does after fetching: a file:// "server" isn't
+    // fetched by it.)
+    window.open_fetched(&kept, &uri);
+    assert!(pump_until(|| window.open_editor_for(&copy).is_some_and(|e| e.banner_text().is_some()), 5000));
+    let editor = window.open_editor_for(&copy).unwrap();
+    assert_eq!(editor.text(), "MY UNSENT WORK\n");
+    assert!(editor.banner_text().unwrap().contains("never sent to the server"), "{:?}", editor.banner_text());
+    press(&editor, "Send Them");
+    assert!(pump_until(|| std::fs::read_to_string(server.join("private.txt")).unwrap() == "MY UNSENT WORK\n", 5000), "not sent");
+    // Sent: the next fetch is the server's again.
+    std::fs::write(server.join("private.txt"), "server v2\n").unwrap();
+    window.close();
+    pump(100);
+    let again = fetched(&uri);
+    assert_eq!(again, remote::Fetched::Fresh(copy.clone()));
+    assert_eq!(std::fs::read_to_string(&copy).unwrap(), "server v2\n");
+    let _ = send;
 }
 
 fn press(editor: &crate::editor::EditorView, label: &str) {
