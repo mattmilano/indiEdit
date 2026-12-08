@@ -445,10 +445,10 @@ impl Manager {
         }
     }
 
-    /// Make a `WorkspaceEdit` a server sent. Without a window to open files
-    /// in, only open documents can be changed.
-    pub fn apply_workspace_edit(&self, encoding: Encoding, edit: &Value) -> bool {
-        let changes = super::actions::WorkspaceChanges::from_edit(edit, encoding);
+    /// Make a `WorkspaceEdit` a server working on `root` sent. Without a
+    /// window to open files in, only open documents can be changed.
+    pub fn apply_workspace_edit(&self, encoding: Encoding, edit: &Value, root: &Path) -> bool {
+        let changes = super::actions::WorkspaceChanges::from_edit(edit, encoding, root);
         let skipped = changes.skipped;
         let applier = self.edit_applier.borrow().clone();
         let made = match applier {
@@ -552,7 +552,7 @@ impl Manager {
         });
         let weak = manager.clone();
         client.connect_apply_edit(move |client, edit| {
-            weak.upgrade().is_some_and(|m| m.apply_workspace_edit(client.capabilities().encoding, edit))
+            weak.upgrade().is_some_and(|m| m.apply_workspace_edit(client.capabilities().encoding, edit, &client.root))
         });
         let weak = manager.clone();
         client.connect_show_document(move |client, params| {

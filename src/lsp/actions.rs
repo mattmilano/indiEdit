@@ -28,19 +28,35 @@ pub struct Place {
 /// The changes a rename or quick fix makes, by file.
 #[derive(Debug, Default)]
 pub struct WorkspaceChanges {
-    /// Files to create first (empty), and whether to empty existing ones.
-    pub creates: Vec<(PathBuf, bool)>,
+    /// Files to create first, empty.
+    pub creates: Vec<PathBuf>,
     pub files: Vec<(PathBuf, Vec<TextEdit>)>,
-    /// Changes indiEdit cannot make, such as renaming files.
+    /// Changes indiEdit cannot or will not make: renaming files, emptying
+    /// one that exists, or anything outside the server's folder.
     pub skipped: usize,
     pub encoding: Encoding,
 }
 
 impl WorkspaceChanges {
-    /// The changes of a server's `WorkspaceEdit`.
-    pub fn from_edit(edit: &serde_json::Value, encoding: Encoding) -> Self {
-        let (files, skipped) = protocol::parse_workspace_edit(edit);
-        WorkspaceChanges { creates: protocol::workspace_edit_creates(edit), files, skipped, encoding }
+    /// The changes of a server's `WorkspaceEdit`, for the server working on
+    /// the folder `root`. A server, perhaps reading a stranger's project,
+    /// changes nothing outside that folder, and never empties a file.
+    pub fn from_edit(edit: &serde_json::Value, encoding: Encoding, root: &Path) -> Self {
+        let (mut files, mut skipped) = protocol::parse_workspace_edit(edit);
+        let mut creates = Vec::new();
+        for (path, overwrite) in protocol::workspace_edit_creates(edit) {
+            if !inside(&path, root) || (overwrite && path.symlink_metadata().is_ok()) {
+                // Nor its edits, which expected an empty file.
+                files.retain(|(p, _)| *p != path);
+                skipped += 1;
+            } else {
+                creates.push(path);
+            }
+        }
+        let before = files.len();
+        files.retain(|(path, _)| inside(path, root));
+        skipped += before - files.len();
+        WorkspaceChanges { creates, files, skipped, encoding }
     }
 
     pub fn edit_count(&self) -> usize {
@@ -167,7 +183,30 @@ pub async fn rename(editor: &EditorView, new_name: &str) -> Result<WorkspaceChan
     if result.is_null() {
         return Err("There is nothing to rename here".to_string());
     }
-    Ok(WorkspaceChanges::from_edit(&result, doc.encoding()))
+    Ok(WorkspaceChanges::from_edit(&result, doc.encoding(), &doc.client.root))
+}
+
+/// Whether `path` is in the folder `root`, once links and `..` are
+/// followed. A path that does not exist yet is judged by the nearest folder
+/// above it that does; a link that leads nowhere is never inside.
+fn inside(path: &Path, root: &Path) -> bool {
+    let Ok(root) = root.canonicalize() else { return false };
+    if !path.is_absolute() || path.components().any(|c| c == std::path::Component::ParentDir) {
+        return false;
+    }
+    let mut existing = path;
+    loop {
+        if let Ok(real) = existing.canonicalize() {
+            return real.starts_with(&root);
+        }
+        if existing.symlink_metadata().is_ok() {
+            return false;
+        }
+        match existing.parent() {
+            Some(parent) => existing = parent,
+            None => return false,
+        }
+    }
 }
 
 /// Make `changes`, each file's in the editor `open` gives for it (opening
@@ -175,12 +214,14 @@ pub async fn rename(editor: &EditorView, new_name: &str) -> Result<WorkspaceChan
 /// files that could not be opened.
 pub fn apply(changes: &WorkspaceChanges, open: impl Fn(&Path) -> Option<EditorView>) -> Vec<PathBuf> {
     let mut failed = Vec::new();
-    for (path, overwrite) in &changes.creates {
-        // An existing file is emptied only if the server says to.
-        let created = match path.exists() {
-            false => path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::write(path, "")),
-            true if *overwrite => std::fs::write(path, ""),
-            true => Ok(()),
+    for path in &changes.creates {
+        // A file already there is left as it is; a new one is made without
+        // following a link of the same name.
+        let created = match path.symlink_metadata() {
+            Ok(_) => Ok(()),
+            Err(_) => path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| {
+                std::fs::OpenOptions::new().write(true).create_new(true).open(path).map(drop)
+            }),
         };
         if created.is_err() {
             failed.push(path.clone());
@@ -288,7 +329,7 @@ pub async fn run_code_action(
         return Err(format!("{} gave nothing to do for \u{201c}{}\u{201d}", doc.client.server.name, action.title));
     }
     if let Some(edit) = &action.edit {
-        let changes = WorkspaceChanges::from_edit(edit, doc.encoding());
+        let changes = WorkspaceChanges::from_edit(edit, doc.encoding(), &doc.client.root);
         let failed = apply(&changes);
         if !failed.is_empty() {
             let names: Vec<String> = failed.iter().map(|p| p.display().to_string()).collect();
@@ -430,4 +471,72 @@ pub async fn document_symbols(editor: &EditorView) -> Result<(Vec<OutlineSymbol>
     let doc = server_for(editor, Feature::DocumentSymbols)?;
     let result = doc.client.call("textDocument/documentSymbol", json!({ "textDocument": doc.identifier() })).await?;
     Ok((protocol::parse_document_symbols(&result), doc.client.server.name.clone(), doc.encoding()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::test_support::TempTree;
+    use protocol::path_to_uri as uri;
+
+    /// A server's edit reaches nothing outside its folder, however the path
+    /// is spelled, and never empties a file. Measured on disk.
+    #[test]
+    fn servers_change_only_their_own_folder() {
+        let tree = TempTree::new(&[]);
+        tree.write("project/a.c", "int a;\n");
+        tree.write("outside.txt", "mine\n");
+        let root = tree.path().join("project");
+        let outside = tree.path().join("outside.txt");
+        std::os::unix::fs::symlink(&outside, root.join("link.txt")).unwrap();
+        std::os::unix::fs::symlink(tree.path().join("made-by-server.txt"), root.join("dangling.txt")).unwrap();
+
+        let edit = |path: &Path| json!({
+            "textDocument": { "uri": uri(path), "version": null },
+            "edits": [{ "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 0 } }, "newText": "x" }],
+        });
+        let create = |path: &Path, overwrite: bool| json!({ "kind": "create", "uri": uri(path), "options": { "overwrite": overwrite } });
+        let sneaky = PathBuf::from(format!("{}/../outside.txt", root.display()));
+        let escaping = PathBuf::from(format!("{}/missing/../../escaped.c", root.display()));
+        let changes = WorkspaceChanges::from_edit(
+            &json!({ "documentChanges": [
+                edit(&root.join("a.c")),
+                edit(&outside),
+                edit(&sneaky),
+                edit(&root.join("link.txt")),
+                create(&root.join("new/b.c"), false),
+                edit(&root.join("new/b.c")),
+                create(&root.join("a.c"), true),
+                create(&tree.path().join("elsewhere.c"), false),
+                create(&root.join("dangling.txt"), false),
+                create(&escaping, false),
+            ] }),
+            Encoding::Utf16,
+            &root,
+        );
+        let files: Vec<&PathBuf> = changes.files.iter().map(|(path, _)| path).collect();
+        assert_eq!(files, [&root.join("new/b.c")], "a.c's edit went with its refused overwrite");
+        assert_eq!(changes.creates, [root.join("new/b.c")]);
+        assert_eq!(changes.skipped, 7);
+
+        let failed = apply(&changes, |_| None);
+        assert_eq!(failed, [root.join("new/b.c")], "no editor to open it in");
+        assert_eq!(std::fs::read_to_string(root.join("new/b.c")).unwrap(), "");
+        assert_eq!(std::fs::read_to_string(root.join("a.c")).unwrap(), "int a;\n");
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "mine\n");
+        assert!(!tree.path().join("elsewhere.c").exists());
+        assert!(!tree.path().join("escaped.c").exists());
+        assert!(!tree.path().join("made-by-server.txt").exists());
+
+        // Making files never follows a link, nor empties one already there.
+        let direct = WorkspaceChanges {
+            creates: vec![root.join("dangling.txt"), root.join("a.c")],
+            files: Vec::new(),
+            skipped: 0,
+            encoding: Encoding::Utf16,
+        };
+        apply(&direct, |_| None);
+        assert!(!tree.path().join("made-by-server.txt").exists());
+        assert_eq!(std::fs::read_to_string(root.join("a.c")).unwrap(), "int a;\n");
+    }
 }

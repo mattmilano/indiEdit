@@ -613,7 +613,7 @@ pub(super) fn check_language_server_code_actions() {
 
     // A server's edit to a file not open fails without a window to open it.
     let elsewhere = json!({ "changes": { uri(&project.file("closed.c")): [] } });
-    assert!(!manager().apply_workspace_edit(crate::lsp::protocol::Encoding::Utf16, &elsewhere));
+    assert!(!manager().apply_workspace_edit(crate::lsp::protocol::Encoding::Utf16, &elsewhere, &project.file("")));
 
     // An edit that creates a file, then writes in it (as "add a test" does).
     let new_file = project.file("tests/new_test.c");
@@ -622,7 +622,7 @@ pub(super) fn check_language_server_code_actions() {
         { "textDocument": { "uri": uri(&new_file), "version": null }, "edits": [
             { "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 0, "character": 0 } }, "newText": "int t;\n" }] },
     ] });
-    let changes = actions::WorkspaceChanges::from_edit(&creating, crate::lsp::protocol::Encoding::Utf16);
+    let changes = actions::WorkspaceChanges::from_edit(&creating, crate::lsp::protocol::Encoding::Utf16, &project.file(""));
     let opened: Rc<RefCell<Option<EditorView>>> = Rc::default();
     let failed = actions::apply(&changes, |p| {
         let editor = EditorView::new(&Settings::default());
