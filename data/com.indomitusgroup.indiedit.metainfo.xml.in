@@ -51,6 +51,16 @@
     <color type="primary" scheme_preference="dark">#1a5fb4</color>
   </branding>
   <releases>
+    <release version="0.6.0" date="2026-12-08">
+      <description>
+        <p>Each release is now built and published on GitHub, and its packages are named as Indomitus Group's other applications' are.</p>
+        <ul>
+          <li>indiEdit_0.6.0_amd64.deb for Debian, Ubuntu and Linux Mint</li>
+          <li>indiEdit-0.6.0-1.x86_64.rpm for Fedora and openSUSE</li>
+          <li>indiEdit_0.6.0_amd64.AppImage for most other distributions</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.5.5" date="2026-12-08">
       <description>
         <p>Help ▸ Support indiEdit opens a page where you can donate to indiEdit's development.</p>

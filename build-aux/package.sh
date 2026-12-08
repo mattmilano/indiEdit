@@ -25,10 +25,16 @@
 # build on the oldest system they are to run on: Ubuntu 24.04 is the oldest
 # with GTK 4.14, which indiEdit needs.
 #
-# The version is Meson's project version. Built from any commit other than
-# that version's tag (v0.1.0, say), the commit's time and hash are added, as
-# in 0.1.0+git202612020047.2a34cab, so a newer build upgrades an older one.
-# Set DEB_VERSION to choose the .deb's version yourself.
+# The version is Meson's project version, and the packages are named for it
+# as Indomitus Group's others are:
+#
+#   indiEdit_0.6.0_amd64.deb  indiEdit-0.6.0-1.x86_64.rpm  indiEdit_0.6.0_amd64.AppImage
+#
+# Built from any commit other than that version's tag (v0.6.0, say), the
+# version inside the .deb and .rpm also has the commit's time and hash, as in
+# 0.6.0+git202612080441.ce840f5, so a newer build upgrades an older one; the
+# file names stay the same. Set DEB_VERSION to choose the .deb's version
+# yourself.
 set -euo pipefail
 umask 022
 export LC_ALL=C
@@ -205,7 +211,7 @@ Description: ${summary,}
 $(sed 's/^/ /' <<<"$description")
 EOF
     (cd "$deb_root" && find usr -type f -print0 | sort -z | xargs -0 md5sum) > "$deb_root/DEBIAN/md5sums"
-    local deb=$out/indiedit_${version}_${arch}.deb
+    local deb=$out/indiEdit_${DEB_VERSION:-$base_version}_${arch}.deb
     dpkg-deb --root-owner-group -Zxz --build "$deb_root" "$deb"
     built+=("$deb  (install: sudo apt install $deb)")
 }
@@ -249,8 +255,12 @@ EOF
     rpmbuild -bb --quiet --define "_topdir $top" "$top/SPECS/indiedit.spec"
     local rpm
     rpm=$(find "$top/RPMS" -name '*.rpm' | head -n 1)
-    cp "$rpm" "$out/"
-    built+=("$out/$(basename "$rpm")  (install: sudo dnf install $out/$(basename "$rpm"))")
+    # rpmbuild names it indiedit-VERSION-RELEASE.ARCH.rpm.
+    local rpm_arch=${rpm%.rpm}
+    rpm_arch=${rpm_arch##*.}
+    local name=indiEdit-$base_version-1.$rpm_arch.rpm
+    cp "$rpm" "$out/$name"
+    built+=("$out/$name  (install: sudo dnf install $out/$name)")
 }
 
 # ------------------------------------------------------------ AppImage --
@@ -386,7 +396,7 @@ EOF
     )
     local image
     image=$(find "$work" -maxdepth 1 -name '*.AppImage' | head -n 1)
-    local name=indiEdit-$version-x86_64.AppImage
+    local name=indiEdit_${base_version}_amd64.AppImage
     mv "$image" "$out/$name"
     built+=("$out/$name  (run: chmod +x it, then open it)")
 }

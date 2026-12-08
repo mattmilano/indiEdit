@@ -72,7 +72,7 @@ pub fn license_text() -> String {
 }
 
 /// indiEdit's version, with the Git commit it was built from when known:
-/// "0.5.5 (0e4cd3e)".
+/// "0.6.0 (0e4cd3e)".
 pub fn version() -> String {
     match option_env!("INDIEDIT_COMMIT").filter(|c| !c.is_empty()) {
         Some(commit) => format!("{} ({})", env!("CARGO_PKG_VERSION"), commit),

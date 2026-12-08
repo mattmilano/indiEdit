@@ -669,12 +669,19 @@ and, if there are newer commits, says so and asks whether to build anyway:
 is needed to build an older commit when not run from a terminal);
 `--no-fetch` skips the check, for building offline.
 
+They are named for the version in `meson.build`, as in
+`indiEdit_0.6.0_amd64.deb`, `indiEdit-0.6.0-1.x86_64.rpm` and
+`indiEdit_0.6.0_amd64.AppImage`. Built from a commit other than the
+version's tag, the version inside the `.deb` and `.rpm` also has the
+commit's time and hash (`0.6.0+git202612080441.ce840f5`), so installing a
+newer build upgrades an older one, though the file names are the same.
+
 Then, on the machine they are for:
 
 ```bash
-sudo apt install ./dist/indiedit_VERSION_amd64.deb          # Debian, Ubuntu, Mint
-sudo dnf install ./dist/indiedit-VERSION.x86_64.rpm         # Fedora
-chmod +x dist/indiEdit-VERSION-x86_64.AppImage && dist/indiEdit-VERSION-x86_64.AppImage
+sudo apt install ./dist/indiEdit_VERSION_amd64.deb          # Debian, Ubuntu, Mint
+sudo dnf install ./dist/indiEdit-VERSION-1.x86_64.rpm       # Fedora
+chmod +x dist/indiEdit_VERSION_amd64.AppImage && dist/indiEdit_VERSION_amd64.AppImage
 ```
 
 The `.deb` and `.rpm` name the libraries they need, so the package manager
@@ -705,8 +712,8 @@ the version's notes from `data/com.indomitusgroup.indiedit.metainfo.xml.in`
 2. Commit and push, then tag that commit and push the tag:
 
    ```bash
-   git tag v0.5.5
-   git push origin v0.5.5
+   git tag v0.6.0
+   git push origin v0.6.0
    ```
 
 The build takes a quarter of an hour or so; follow it in the repository's
