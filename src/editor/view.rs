@@ -1985,6 +1985,23 @@ impl EditorView {
         self.show_banner(message, vec![dismiss_action()]);
     }
 
+    /// Say that `server` waits for `root` to be trusted, offering to trust
+    /// it (see `config::trust`).
+    pub fn offer_folder_trust(&self, root: &Path, server: &str) {
+        let trust = root.to_path_buf();
+        let decline = root.to_path_buf();
+        self.show_banner(
+            &format!(
+                "{server} isn't started for {}, because it can run code from the folder. Trust the folder if you know where it came from.",
+                root.display()
+            ),
+            vec![
+                ("Trust Folder".to_string(), Box::new(move |_: &EditorView| crate::lsp::manager().trust_folder(&trust))),
+                ("Not Now".to_string(), Box::new(move |_: &EditorView| crate::lsp::manager().decline_folder(&decline))),
+            ],
+        );
+    }
+
     /// Whether the document's file has gone since it was opened or saved
     /// (deleted, or moved away by another program). Saving now would bring
     /// it back.

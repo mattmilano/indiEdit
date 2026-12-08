@@ -153,6 +153,7 @@ fn widgets() {
     check_support_page();
     check_update_check();
     check_auto_save_safety();
+    super::lsp_tests::check_folder_trust();
 }
 
 /// File dialogs start in the folder a file was last opened from, never in a

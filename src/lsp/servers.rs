@@ -99,6 +99,36 @@ pub(crate) fn unknown_builtin_languages() -> Vec<&'static str> {
         .collect()
 }
 
+/// Servers known not to run a project's own code when they start on it:
+/// they read the code without building, evaluating or importing it (the
+/// audit of December 2026 measured clangd and pyright doing so; the others
+/// only parse). Every other server, and any command the user configures,
+/// starts only in a folder the user trusts (see `config::trust`), as many
+/// run build scripts, build files or plugins from the project.
+const READS_WITHOUT_RUNNING: &[&str] = &[
+    "clangd",
+    "pyright-langserver",
+    "basedpyright-langserver",
+    "bash-language-server",
+    "intelephense",
+    "vscode-html-language-server",
+    "vscode-css-language-server",
+    "vscode-json-language-server",
+    "yaml-language-server",
+    "taplo",
+    "texlab",
+    "marksman",
+    "cmake-language-server",
+    "docker-langserver",
+];
+
+/// Whether `server` may run code from the project it serves, and so waits
+/// for the user to trust the project's folder.
+pub fn runs_project_code(server: &Server) -> bool {
+    let program = server.command.first().map(|c| Path::new(c).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default());
+    !program.is_some_and(|p| READS_WITHOUT_RUNNING.contains(&p.as_str()))
+}
+
 /// A server to start for a document.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Server {

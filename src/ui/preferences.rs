@@ -583,6 +583,7 @@ impl PreferencesDialog {
         Self::build_saving_section(&page, settings);
         Self::build_session_section(&page, settings);
         Self::build_updates_section(&page, settings);
+        Self::build_trust_section(&page);
 
         scrolled.set_child(Some(&page));
 
@@ -708,6 +709,59 @@ impl PreferencesDialog {
         about.add_css_class("dim-label");
         content.append(&about);
 
+        frame.set_child(Some(&content));
+        page.append(&frame);
+    }
+
+    /// The folders whose code-running language servers may start (see
+    /// `config::trust`), each with a button to stop trusting it.
+    fn build_trust_section(page: &gtk4::Box) {
+        let frame = gtk4::Frame::new(Some("Trusted Folders"));
+        let content = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+        content.set_margin_all(12);
+        let about = gtk4::Label::new(Some(
+            "Language servers that can run a project's own code (rust-analyzer running build scripts, for one) \
+             start only in these folders and the folders inside them. A document elsewhere offers to add its folder.",
+        ));
+        about.set_wrap(true);
+        about.set_xalign(0.0);
+        about.set_max_width_chars(60);
+        about.add_css_class("dim-label");
+        content.append(&about);
+        let list = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
+        content.append(&list);
+        fn fill(list: &gtk4::Box) {
+            while let Some(child) = list.first_child() {
+                list.remove(&child);
+            }
+            let folders = crate::config::trust::trusted();
+            if folders.is_empty() {
+                let none = gtk4::Label::new(Some("None yet."));
+                none.set_xalign(0.0);
+                list.append(&none);
+            }
+            for folder in folders {
+                let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+                let name = gtk4::Label::new(Some(&folder.display().to_string()));
+                name.set_xalign(0.0);
+                name.set_hexpand(true);
+                name.set_ellipsize(gtk4::pango::EllipsizeMode::Middle);
+                name.set_tooltip_text(Some(&folder.display().to_string()));
+                let forget = gtk4::Button::with_label("Forget");
+                let refill = list.clone();
+                forget.connect_clicked(move |_| {
+                    crate::config::trust::forget(&folder);
+                    fill(&refill);
+                });
+                row.append(&name);
+                row.append(&forget);
+                list.append(&row);
+            }
+        }
+        fill(&list);
+        // Folders trusted while the window is open show when it's next shown.
+        let refill = list.clone();
+        list.connect_map(move |_| fill(&refill));
         frame.set_child(Some(&content));
         page.append(&frame);
     }

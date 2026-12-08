@@ -71,6 +71,11 @@ pub struct Manager {
     edit_applier: RefCell<Option<EditApplier>>,
     /// Opens a file at a position; the window opens it in a tab.
     document_opener: RefCell<Option<DocumentOpener>>,
+    /// Documents whose server waits for their folder to be trusted, with
+    /// the folder (see `config::trust`).
+    waiting: RefCell<Vec<(gtk4::glib::WeakRef<EditorView>, PathBuf)>>,
+    /// Folders the user said "Not Now" to this session: not asked again.
+    declined: RefCell<Vec<PathBuf>>,
 }
 
 /// Opens a file, at a position (in the given encoding) if there is one,
@@ -107,7 +112,51 @@ impl Manager {
             fixed_search_path: Cell::new(false),
             edit_applier: RefCell::new(None),
             document_opener: RefCell::new(None),
+            waiting: RefCell::new(Vec::new()),
+            declined: RefCell::new(Vec::new()),
         }
+    }
+
+    /// The user trusts `folder`: start the servers waiting for it.
+    pub fn trust_folder(&self, folder: &std::path::Path) {
+        crate::config::trust::trust(folder);
+        self.declined.borrow_mut().retain(|d| !crate::config::trust::is_trusted(d));
+        let waiting: Vec<EditorView> = self
+            .waiting
+            .borrow()
+            .iter()
+            .filter(|(_, root)| crate::config::trust::is_trusted(root))
+            .filter_map(|(editor, _)| editor.upgrade())
+            .collect();
+        self.waiting.borrow_mut().retain(|(e, root)| e.upgrade().is_some() && !crate::config::trust::is_trusted(root));
+        for editor in waiting {
+            editor.hide_banner();
+            self.attach(&editor);
+        }
+    }
+
+    /// The user said "Not Now" to trusting `folder`: don't ask again until
+    /// indiEdit starts again (its documents still say why their server
+    /// waits).
+    pub fn decline_folder(&self, folder: &std::path::Path) {
+        if !self.declined.borrow().iter().any(|d| d == folder) {
+            self.declined.borrow_mut().push(folder.to_path_buf());
+        }
+        let waiting: Vec<EditorView> = self
+            .waiting
+            .borrow()
+            .iter()
+            .filter(|(_, root)| root == folder)
+            .filter_map(|(editor, _)| editor.upgrade())
+            .collect();
+        for editor in waiting {
+            editor.hide_banner();
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn forget_declined_for_test(&self) {
+        self.declined.borrow_mut().clear();
     }
 
     /// Look for servers only in `dirs`, ignoring the user's
@@ -192,6 +241,18 @@ impl Manager {
             }
         };
         let root = servers::project_root(&path, &server.root_markers);
+        // A server that can run the project's code starts only in a folder
+        // the user trusts: the folder may have come from anywhere.
+        if servers::runs_project_code(&server) && !crate::config::trust::is_trusted(&root) {
+            editor.set_lsp_note(Some(format!("{} waits until you trust this folder", server.name)));
+            self.waiting.borrow_mut().retain(|(e, _)| e.upgrade().is_some_and(|e| &e != editor));
+            self.waiting.borrow_mut().push((editor.downgrade(), root.clone()));
+            if !self.declined.borrow().contains(&root) {
+                editor.offer_folder_trust(&root, &server.name);
+            }
+            self.changed();
+            return;
+        }
         let client = match self.client_for(&server, &root) {
             Ok(client) => client,
             Err(e) => {

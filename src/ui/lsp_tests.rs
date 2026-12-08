@@ -962,3 +962,71 @@ pub(super) fn check_problems_panel() {
     assert_eq!(panel.summary_text(), "No problems found by the language servers");
     assert!(panel.is_empty());
 }
+
+/// A server that can run a project's code (here the fake server, installed
+/// as rust-analyzer) waits until the user trusts the project's folder; one
+/// that only reads code (clangd) doesn't.
+pub(super) fn check_folder_trust() {
+    let python = std::process::Command::new("python3").arg("--version").output();
+    if !python.map(|o| o.status.success()).unwrap_or(false) {
+        return;
+    }
+    let tree = TempTree::new(&[]);
+    crate::config::use_config_dir(tree.path().join("config"));
+    for name in ["rust-analyzer", "clangd"] {
+        tree.write(&format!("bin/{name}"), FAKE_SERVER);
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(tree.path().join(format!("bin/{name}")), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    manager().use_servers_in(vec![tree.path().join("bin")]);
+    tree.write("downloaded/Cargo.toml", "[package]\nname = \"x\"\n");
+    tree.write("downloaded/src/main.rs", "fn main() {}\n");
+    tree.write("downloaded/lib.c", "int x;\n");
+    let started = || std::fs::read_to_string(tree.path().join("bin/log.jsonl")).unwrap_or_default().contains("\"initialize\"");
+
+    let editor = EditorView::new(&Settings::default());
+    editor.load_file(&tree.path().join("downloaded/src/main.rs")).unwrap();
+    manager().attach(&editor);
+    super::widget_tests::pump(500);
+    assert!(!started(), "rust-analyzer started in a folder nobody trusted");
+    let banner = editor.banner_text().unwrap_or_default();
+    assert!(banner.contains("rust-analyzer isn't started for") && banner.contains("downloaded"), "{banner}");
+    assert_eq!(editor.lsp_note().as_deref(), Some("rust-analyzer waits until you trust this folder"));
+
+    // Not Now: not asked again, and still not started.
+    let buttons = editor.banner_buttons();
+    let label = |b: &gtk4::Button| b.label().map(|l| l.to_string()).unwrap_or_default();
+    assert_eq!(buttons.iter().map(label).collect::<Vec<_>>(), ["Trust Folder", "Not Now"]);
+    buttons[1].emit_clicked();
+    manager().attach(&editor);
+    super::widget_tests::pump(300);
+    assert_eq!(editor.banner_text(), None, "asked again after Not Now");
+    assert!(!started());
+
+    // A server that only reads code starts at once, trusted or not.
+    let c = EditorView::new(&Settings::default());
+    c.load_file(&tree.path().join("downloaded/lib.c")).unwrap();
+    manager().attach(&c);
+    assert!(pump_until(started, 5000), "clangd didn't start");
+    manager().detach(&c);
+    manager().stop_all();
+    let _ = std::fs::remove_file(tree.path().join("bin/log.jsonl"));
+
+    // Trust Folder: it starts, and the folder is remembered.
+    manager().detach(&editor);
+    let fresh = EditorView::new(&Settings::default());
+    fresh.load_file(&tree.path().join("downloaded/src/main.rs")).unwrap();
+    super::widget_tests::pump(50);
+    // (Asked again in a new session: forget this one's "Not Now".)
+    manager().forget_declined_for_test();
+    manager().attach(&fresh);
+    let buttons = fresh.banner_buttons();
+    buttons[0].emit_clicked();
+    assert!(pump_until(started, 5000), "trusting the folder didn't start the server");
+    assert!(crate::config::trust::is_trusted(&tree.path().join("downloaded")));
+    assert_eq!(fresh.banner_text(), None);
+    manager().detach(&fresh);
+    manager().detach(&editor);
+    manager().stop_all();
+    manager().use_servers_in(Vec::new());
+}
