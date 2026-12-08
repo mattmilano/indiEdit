@@ -893,7 +893,8 @@ and Ctrl+[) replace the shortcuts above that use the same keys.
 
 ## License
 
-GPL-3.0-or-later
+GPL-3.0-or-later: the GNU General Public License, version 3 or (at your
+option) any later version. Its text is in [`COPYING`](COPYING).
 
 indiEdit is built with open-source libraries under their own licenses
 (MIT, Apache-2.0, MPL-2.0 and others). Their notices are in About ▸ License
