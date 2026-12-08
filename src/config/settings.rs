@@ -139,18 +139,30 @@ impl Default for Settings {
     }
 }
 
-/// A configuration folder for tests, so they never touch the real one.
+/// A configuration folder for tests, so they never touch the real one:
+/// each test thread's own (tests run side by side, and one switching the
+/// folder mustn't move another's), and for other threads the first one set.
 #[cfg(test)]
 static TEST_CONFIG_DIR: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
 
-/// Keep the configuration in `dir` from now on (for tests).
+#[cfg(test)]
+thread_local! {
+    static THREAD_CONFIG_DIR: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Keep this test thread's configuration in `dir` from now on.
 #[cfg(test)]
 pub fn use_config_dir(dir: PathBuf) {
-    TEST_CONFIG_DIR.lock().unwrap_or_else(|e| e.into_inner()).replace(dir);
+    TEST_CONFIG_DIR.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(|| dir.clone());
+    THREAD_CONFIG_DIR.with(|d| d.replace(Some(dir)));
 }
 
 impl Settings {
     pub fn config_dir() -> PathBuf {
+        #[cfg(test)]
+        if let Some(dir) = THREAD_CONFIG_DIR.with(|d| d.borrow().clone()) {
+            return dir;
+        }
         #[cfg(test)]
         if let Some(dir) = TEST_CONFIG_DIR.lock().unwrap_or_else(|e| e.into_inner()).clone() {
             return dir;

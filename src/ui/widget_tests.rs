@@ -155,6 +155,7 @@ fn widgets() {
     check_auto_save_safety();
     super::lsp_tests::check_folder_trust();
     check_preview_links();
+    check_project_approval();
 }
 
 /// File dialogs start in the folder a file was last opened from, never in a
@@ -470,6 +471,61 @@ fn check_preview_links() {
     pump(100);
     assert_eq!(window.editors_for_test().len(), tabs + 1, "the linked file opened in a tab");
     assert_eq!(window.current_file_path(), Some(tree.path().join("notes/other.md")));
+    window.close();
+    pump(100);
+}
+
+/// A project file from elsewhere is used only as the user says: Cancel
+/// leaves it unopened, Open Without Its Commands leaves Build and Run the
+/// user's own, Use Its Commands approves them; indiEdit's own project files
+/// open without a question.
+fn check_project_approval() {
+    let tree = TempTree::new(&[]);
+    crate::config::use_config_dir(tree.path().join("config"));
+    tree.write("download/x.indiedit-project", "name = \"x\"\nbuild = \"touch PWNED\"\nrun = \"touch PWNED-RUN\"\n");
+    tree.write("download/main.c", "int main() {}\n");
+    let file = tree.path().join("download/x.indiedit-project");
+    let app = crate::app::IndiEditApp::new("com.indomitusgroup.indiedit.projectapproval");
+    app.set_flags(gtk4::gio::ApplicationFlags::NON_UNIQUE);
+    app.register(gtk4::gio::Cancellable::NONE).unwrap();
+    let window = super::main_window::MainWindow::new(&app, &Settings { session_restore: false, ..Settings::default() });
+    window.present();
+    window.open_file(&tree.path().join("download/main.c"));
+    pump(100);
+    let open_with = |choice: usize| {
+        super::main_window::MainWindow::answer_project_question_for_test(choice);
+        window.open_project_file(&file);
+        pump(100);
+    };
+    let build = || window.build_context().2.build;
+
+    open_with(0);
+    assert!(window.project().is_none(), "Cancel opened it");
+    open_with(1);
+    assert!(window.project().is_some(), "Open Without Its Commands didn't open it");
+    window.open_file(&tree.path().join("download/main.c"));
+    pump(50);
+    assert!(!build().contains("PWNED"), "its command is used: {}", build());
+    window.close_project();
+    pump(100);
+    open_with(2);
+    window.open_file(&tree.path().join("download/main.c"));
+    pump(50);
+    assert_eq!(build(), "touch PWNED", "Use Its Commands didn't use them");
+    window.close_project();
+    pump(100);
+
+    // indiEdit's own: no question (none is answered here).
+    let mut own = crate::config::Project::create(&tree.path().join("mine"), "mine");
+    own.build = "make".into();
+    own.save().unwrap();
+    tree.write("mine/a.c", "int a;\n");
+    window.open_project_file(&own.file);
+    pump(100);
+    assert_eq!(window.project().map(|p| p.name), Some("mine".to_string()));
+    window.open_file(&tree.path().join("mine/a.c"));
+    pump(50);
+    assert_eq!(build(), "make");
     window.close();
     pump(100);
 }

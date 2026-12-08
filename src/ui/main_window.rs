@@ -457,7 +457,8 @@ impl MainWindow {
         let document = self.current_file_path();
         // The open project's commands, run in its folder, for its documents.
         if let Some(project) = self.project_for(document.as_deref()) {
-            if let Some(commands) = project.commands() {
+            // Only commands the user approved (see Project::approved).
+            if let Some(commands) = project.approved_commands() {
                 return (project.root(), document, commands);
             }
         }
@@ -5116,6 +5117,7 @@ impl MainWindow {
             return;
         }
         match Project::load(file) {
+            Ok(project) if project.needs_approval() => self.ask_about_project(project),
             Ok(project) => self.switch_to(Some(project)),
             Err(e) => {
                 if !file.exists() {
@@ -5127,6 +5129,62 @@ impl MainWindow {
                 self.show_message("Open Project", &format!("{} could not be opened: {}", file.display(), e));
             }
         }
+    }
+
+    /// Ask before using a project file indiEdit didn't write: it names
+    /// commands Build and Run would run, or a folder other than its own,
+    /// and could have come from anywhere.
+    fn ask_about_project(&self, project: Project) {
+        let mut detail = format!("It covers the folder {}.", project.root().display());
+        if !project.build.trim().is_empty() {
+            detail.push_str(&format!("\n\nBuild runs:\n{}", project.build.trim()));
+        }
+        if !project.run.trim().is_empty() {
+            detail.push_str(&format!("\n\nRun runs:\n{}", project.run.trim()));
+        }
+        detail.push_str("\n\nUse its commands only if you trust where the file came from.");
+        let title = format!("Use the Commands in \u{201c}{}\u{201d}?", project_display_name(&project));
+        let window = self.downgrade();
+        let answer = move |choice: usize| {
+            let Some(window) = window.upgrade() else { return };
+            match choice {
+                // Use its commands.
+                2 => {
+                    project.approve();
+                    window.switch_to(Some(project.clone()));
+                }
+                // Open it, with the user's own commands for Build and Run.
+                1 => {
+                    window.switch_to(Some(project.clone()));
+                    window.notice("Opened the project without its commands: Build and Run use your own");
+                }
+                _ => {}
+            }
+        };
+        #[cfg(test)]
+        if let Some(choice) = PROJECT_ANSWER.with(|a| a.take()) {
+            answer(choice);
+            return;
+        }
+        let dialog = gtk4::AlertDialog::builder()
+            .modal(true)
+            .message(title)
+            .detail(detail)
+            .buttons(["Cancel", "Open Without Its Commands", "Use Its Commands"])
+            .cancel_button(0)
+            .default_button(1)
+            .build();
+        dialog.choose(Some(self), gio::Cancellable::NONE, move |result| {
+            if let Ok(choice) = result {
+                answer(choice as usize);
+            }
+        });
+    }
+
+    /// How the next project question is answered, for tests.
+    #[cfg(test)]
+    pub(crate) fn answer_project_question_for_test(choice: usize) {
+        PROJECT_ANSWER.with(|a| a.set(Some(choice)));
     }
 
     pub(crate) fn close_project(&self) {
@@ -7042,6 +7100,16 @@ thread_local! {
     static SHOWN_FOLDERS: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
     static OPENED_PAGES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     static UPDATE_URL: RefCell<String> = const { RefCell::new(String::new()) };
+    static PROJECT_ANSWER: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// A project's name, or its file's.
+fn project_display_name(project: &Project) -> String {
+    if project.name.trim().is_empty() {
+        project.file.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()
+    } else {
+        project.name.clone()
+    }
 }
 
 /// The strip under the menus offering a newer version, and the version it
