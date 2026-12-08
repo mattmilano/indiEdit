@@ -1,0 +1,96 @@
+name: Release
+
+# Pushing a version tag builds indiEdit's packages and publishes them as that
+# version's release on GitHub:
+#
+#   git tag v0.5.5 && git push origin v0.5.5
+#
+# The tag must be the version in meson.build (and Cargo.toml), with a "v".
+# The release notes are that version's notes in the AppStream metadata
+# (data/com.indomitusgroup.indiedit.metainfo.xml.in).
+#
+# Run by hand instead (Actions > Release > Run workflow), it builds the
+# packages from the branch chosen and keeps them with the run, under
+# Artifacts, publishing nothing: a trial build.
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+
+jobs:
+  packages:
+    name: Build and publish the packages
+    # The oldest Ubuntu with GTK 4.14, which indiEdit needs: the packages need
+    # the libraries of the system that built them, so built here they run on
+    # Ubuntu 24.04, Linux Mint 22, Debian 13, Fedora 40 and newer.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+        with:
+          # With the tags: a build of the version's own tag gets the plain
+          # version in its file names (see build-aux/package.sh).
+          fetch-depth: 0
+
+      - name: Check the tag is the version
+        if: github.ref_type == 'tag'
+        run: |
+          version=$(sed -n "s/^ *version: *'\([^']*\)'.*/\1/p" meson.build | head -n 1)
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME, but meson.build says $version. Set the version in meson.build and Cargo.toml, commit, and tag that commit v<version>."
+            exit 1
+          fi
+
+      - name: Install the build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgtk-4-dev libgtksourceview-5-dev libvte-2.91-gtk4-dev \
+            meson gettext desktop-file-utils pkg-config curl dpkg-dev rpm
+
+      - name: Install Rust
+        # Ubuntu's own Rust is too old for indiEdit's libraries.
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc --version
+
+      - name: Build the packages
+        run: build-aux/package.sh --no-fetch --as-is --out dist
+
+      - name: Checksums
+        run: |
+          cd dist
+          sha256sum -- * > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Keep the packages with the run
+        uses: actions/upload-artifact@v4
+        with:
+          name: indiedit-packages
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Publish the release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$GITHUB_REF_NAME
+          python3 build-aux/release-notes.py "${tag#v}" > "$RUNNER_TEMP/notes.md"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            # Run again: the release is there, so its files are replaced.
+            gh release upload "$tag" dist/* --clobber
+          else
+            gh release create "$tag" dist/* --verify-tag \
+              --title "indiEdit ${tag#v}" --notes-file "$RUNNER_TEMP/notes.md"
+          fi

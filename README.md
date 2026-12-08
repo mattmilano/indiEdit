@@ -693,6 +693,28 @@ everything newer. A container works for that, or a CI service such as
 GitHub Actions, but neither is needed. `build-aux/build-deb.sh` still builds
 the `.deb` alone.
 
+### Releases
+
+Pushing a version tag has GitHub build the three packages, on Ubuntu 24.04,
+and publish them as that version's release, with a `SHA256SUMS` file and
+the version's notes from `data/com.indomitusgroup.indiedit.metainfo.xml.in`
+(`.github/workflows/release.yml`):
+
+1. Set the version in `meson.build` and `Cargo.toml`, and add a `<release>`
+   with its notes to the metainfo file.
+2. Commit and push, then tag that commit and push the tag:
+
+   ```bash
+   git tag v0.5.5
+   git push origin v0.5.5
+   ```
+
+The build takes a quarter of an hour or so; follow it in the repository's
+Actions tab. A tag that isn't the version in `meson.build` stops it before
+anything is built. Running the Release workflow by hand (Actions ▸ Release
+▸ Run workflow) builds the packages without publishing anything: they are
+kept with the run, under Artifacts, for two weeks.
+
 ## Flatpak
 
 ```bash
