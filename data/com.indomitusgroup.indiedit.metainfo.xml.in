@@ -51,6 +51,22 @@
     <color type="primary" scheme_preference="dark">#1a5fb4</color>
   </branding>
   <releases>
+    <release version="0.6.3" date="2026-12-08">
+      <description>
+        <p>A security release. Opening a file or folder from anywhere (a download, an archive, someone else's repository) no longer runs anything that came with it, and a save that fails part way leaves the file as it was.</p>
+        <ul>
+          <li>Git no longer runs programs a downloaded folder names.</li>
+          <li>A save stopped by a full disk no longer destroys the file, and indiEdit's own settings are written the same way.</li>
+          <li>Language servers that run a project's code (Rust, Java, Go and others) ask before starting in a folder you haven't trusted. Preferences ▸ Files lists trusted folders.</li>
+          <li>A project file from elsewhere asks before its Build and Run commands are used.</li>
+          <li>Changes to a remote file that couldn't be sent are kept, and offered to send next time. Cached copies are private to you, and passwords are never stored.</li>
+          <li>Markdown preview links open only web pages, mail and files.</li>
+          <li>Odd file names can no longer become part of a Build or Run command. Run now uses /bin/sh, as Build does.</li>
+          <li>Very long lines and deeply nested Markdown no longer freeze the editor.</li>
+        </ul>
+        <p>The details are in docs/SECURITY.md.</p>
+      </description>
+    </release>
     <release version="0.6.2" date="2026-12-08">
       <description>
         <p>Ctrl+Shift+U types a character by its number again (Ctrl+Shift+U, 2014, Space types an em dash), instead of turning the whole document into capitals. UPPERCASE no longer has a shortcut of its own; Preferences ▸ Shortcuts can give it one.</p>
