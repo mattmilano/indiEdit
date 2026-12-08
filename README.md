@@ -673,10 +673,10 @@ is needed to build an older commit when not run from a terminal);
 `--no-fetch` skips the check, for building offline.
 
 They are named for the version in `meson.build`, as in
-`indiEdit_0.6.1_amd64.deb`, `indiEdit-0.6.1-1.x86_64.rpm` and
-`indiEdit_0.6.1_amd64.AppImage`. Built from a commit other than the
+`indiEdit_0.6.2_amd64.deb`, `indiEdit-0.6.2-1.x86_64.rpm` and
+`indiEdit_0.6.2_amd64.AppImage`. Built from a commit other than the
 version's tag, the version inside the `.deb` and `.rpm` also has the
-commit's time and hash (`0.6.1+git202612080441.ce840f5`), so installing a
+commit's time and hash (`0.6.2+git202612080441.ce840f5`), so installing a
 newer build upgrades an older one, though the file names are the same.
 
 Then, on the machine they are for:
@@ -715,8 +715,8 @@ the version's notes from `data/com.indomitusgroup.indiedit.metainfo.xml.in`
 2. Commit and push, then tag that commit and push the tag:
 
    ```bash
-   git tag v0.6.1
-   git push origin v0.6.1
+   git tag v0.6.2
+   git push origin v0.6.2
    ```
 
 3. Put the release's files in `downloads.indomitusgroup.com/indiedit/`: the
@@ -924,7 +924,7 @@ form all of Indomitus Group's applications use:
 
 ```json
 {
-  "version": "0.6.1",
+  "version": "0.6.2",
   "url": "https://www.indomitusgroup.com/indiedit#download",
   "notes": "What's new, in a sentence or two."
 }
@@ -939,7 +939,7 @@ check off.
 
 Nothing is downloaded or installed by itself; a `.deb` or `.rpm` is updated
 by installing the new one. Nothing about you or your documents is sent: the
-request names only indiEdit and its version (`indiEdit/0.6.1`), and the
+request names only indiEdit and its version (`indiEdit/0.6.2`), and the
 server sees what any web page sees, the computer's network address. The
 certificate is checked against the system's own, and a proxy set in
 `HTTPS_PROXY` is used. This and opening files on servers are the only times

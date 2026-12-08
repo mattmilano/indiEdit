@@ -3,7 +3,7 @@ name: Release
 # Pushing a version tag builds indiEdit's packages and publishes them as that
 # version's release on GitHub:
 #
-#   git tag v0.6.1 && git push origin v0.6.1
+#   git tag v0.6.2 && git push origin v0.6.2
 #
 # The tag must be the version in meson.build (and Cargo.toml), with a "v".
 # The release notes are that version's notes in the AppStream metadata

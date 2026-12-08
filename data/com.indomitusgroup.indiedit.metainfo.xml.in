@@ -51,6 +51,11 @@
     <color type="primary" scheme_preference="dark">#1a5fb4</color>
   </branding>
   <releases>
+    <release version="0.6.2" date="2026-12-08">
+      <description>
+        <p>Ctrl+Shift+U types a character by its number again (Ctrl+Shift+U, 2014, Space types an em dash), instead of turning the whole document into capitals. UPPERCASE no longer has a shortcut of its own; Preferences ▸ Shortcuts can give it one.</p>
+      </description>
+    </release>
     <release version="0.6.1" date="2026-12-08">
       <description>
         <p>indiEdit now tells you when a new version is out. Once a day it looks, and Help ▸ Check for Updates looks whenever you ask; a newer version is offered with a link to its download page. Nothing is downloaded or installed by itself, nothing about you is sent, and Preferences turns the daily check off.</p>
