@@ -170,9 +170,14 @@ fn looks_like_address(chunk: &str) -> bool {
         || chunk.contains("->")
 }
 
+/// The longest run of letters checked as a word. No real word is longer,
+/// and a long line of unbroken letters (a minified file, a data dump) would
+/// otherwise be one enormous "misspelled word" to underline on every redraw.
+const LONGEST_WORD: usize = 60;
+
 fn worth_checking(word: &str) -> bool {
     let letters = word.chars().filter(|c| c.is_alphabetic()).count();
-    if letters < 2 || word.chars().any(|c| c.is_numeric() || c == '_') {
+    if letters < 2 || letters > LONGEST_WORD || word.chars().any(|c| c.is_numeric() || c == '_') {
         return false;
     }
     let mut chars = word.chars().filter(|c| c.is_alphabetic());
@@ -263,6 +268,17 @@ mod tests {
         // Positions are in characters.
         let found = words("\u{e9}t\u{e9} wrod");
         assert_eq!((found[1].start, found[1].end, found[1].text.as_str()), (4, 8, "wrod"));
+    }
+
+    #[test]
+    fn enormous_words_are_not_checked() {
+        let long = "x".repeat(LONGEST_WORD + 1);
+        assert_eq!(texts(&format!("a wrold {long} here")), ["wrold", "here"]);
+        assert_eq!(texts(&"q".repeat(LONGEST_WORD)).len(), 1, "the longest still is");
+        // A megabyte of letters in one line splits into no words at once.
+        let start = std::time::Instant::now();
+        assert!(words(&"z".repeat(1_000_000)).is_empty());
+        assert!(start.elapsed() < std::time::Duration::from_secs(2));
     }
 
     #[test]

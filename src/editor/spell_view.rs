@@ -82,6 +82,12 @@ fn accept_word(word: &str, keep: bool) {
 /// The tag on misspelled words.
 pub const MISSPELLED: &str = "misspelled";
 
+/// Lines longer than this many characters aren't spell-checked: no prose
+/// paragraph is that long, and checking (and underlining) the hundreds of
+/// thousands of "words" in a megabyte line of data or minified code froze
+/// the window on every redraw.
+const LONGEST_CHECKED_LINE: i32 = 20_000;
+
 /// Underline the misspelled words `view` shows with a wavy red line, bolder
 /// than Pango's (whose thickness comes from the font: a hairline). Drawn
 /// with the text, in buffer coordinates.
@@ -92,6 +98,22 @@ pub fn draw_underlines(view: &gtk4::TextView, snapshot: &gtk4::Snapshot) {
     let (mut at, _) = view.line_at_y(visible.y());
     let (mut last, _) = view.line_at_y(visible.y() + visible.height());
     last.forward_to_line_end();
+    // Only what shows is measured: one wrapped line can be megabytes long,
+    // and each character measured on every redraw froze the window.
+    let first_shown = view.iter_at_location(visible.x(), visible.y()).unwrap_or(at);
+    let last_shown = view
+        .iter_at_location(visible.x() + visible.width(), visible.y() + visible.height())
+        .map(|mut i| {
+            i.forward_to_line_end();
+            i
+        })
+        .unwrap_or(last);
+    if first_shown > at {
+        at = first_shown;
+    }
+    if last_shown < last {
+        last = last_shown;
+    }
     if !at.has_tag(&tag) && !at.forward_to_tag_toggle(Some(&tag)) {
         return;
     }
@@ -105,7 +127,8 @@ pub fn draw_underlines(view: &gtk4::TextView, snapshot: &gtk4::Snapshot) {
         // A run per display line the word is on (one, but for wrapping).
         let mut run: Option<(f32, f32, f32)> = None;
         let mut iter = start;
-        while iter < at {
+        let stop = if at < last { at } else { last };
+        while iter < stop {
             let rect = view.iter_location(&iter);
             let bottom = (rect.y() + rect.height()) as f32;
             let (x, right) = (rect.x() as f32, (rect.x() + rect.width()) as f32);
@@ -352,6 +375,9 @@ impl SpellView {
             if !line_end.ends_line() {
                 line_end.forward_to_line_end();
             }
+            if line_end.line_offset() > LONGEST_CHECKED_LINE {
+                continue;
+            }
             let text = buffer.text(&line_start, &line_end, false);
             self.mark_words(source_buffer, &speller, line_start.offset(), spelling::words(&text));
         }
@@ -370,6 +396,13 @@ impl SpellView {
         // is one line), from a space to a space so no word or web address
         // is read in part.
         let spot = buffer.iter_at_offset(at);
+        let mut line_end = spot;
+        if !line_end.ends_line() {
+            line_end.forward_to_line_end();
+        }
+        if line_end.line_offset() > LONGEST_CHECKED_LINE {
+            return;
+        }
         let mut start = spot;
         start.backward_chars(NEAR as i32 * 2);
         if start.line() != spot.line() {

@@ -2136,6 +2136,16 @@ fn check_spelling() {
         editor
     };
     let words = |editor: &EditorView| editor.spell_view().unwrap().misspelled();
+    // A line far longer than any paragraph (data, minified code) isn't
+    // checked: its hundreds of thousands of "words" froze the window.
+    let huge = format!("Short lne.\n{}\n", "qwrtz ".repeat(50_000));
+    let started = std::time::Instant::now();
+    let long = open(&huge, None);
+    pump(300);
+    long.spell_view().unwrap().recheck();
+    assert!(started.elapsed() < Duration::from_secs(20), "checking a huge line took {:?}", started.elapsed());
+    assert_eq!(words(&long), ["lne"], "the huge line was checked, or the short one wasn't");
+    column.remove(&long);
     let prose = open("This sentense has a mistake.\nAnother lne here, see https://exmaple.org.\n", None);
     let code = open("// a commnet here\nint badnamee = 0; /* anothr */ char *s = \"strng\";\n", Some("c"));
     let markdown = open("Some wrods with `codde` inline.\n\n```\nblokc of code\n```\n", Some("markdown"));
