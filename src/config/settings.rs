@@ -139,12 +139,12 @@ impl Default for Settings {
     }
 }
 
-/// A configuration folder for tests, so they never touch the real one:
-/// each test thread's own (tests run side by side, and one switching the
-/// folder mustn't move another's), and for threads that set none a folder of
-/// this run's that no test looks into.
 #[cfg(test)]
 thread_local! {
+    /// A configuration folder for tests, so they never touch the real one:
+    /// each test thread's own (tests run side by side, and one switching the
+    /// folder mustn't move another's), and for threads that set none a
+    /// folder of this run's that no test looks into.
     static THREAD_CONFIG_DIR: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
 }
 

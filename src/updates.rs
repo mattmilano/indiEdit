@@ -115,11 +115,20 @@ pub fn fetch(url: &str) -> Result<Latest, String> {
         .build();
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .tls_config(tls)
+        // Over HTTPS only, every hop of a redirect included; plain HTTP
+        // only to this computer (to try a latest.json out), and from there
+        // no redirects at all.
+        .https_only(!is_loopback(url))
+        .max_redirects(if is_loopback(url) { 0 } else { 3 })
         .timeout_global(Some(TIME_ALLOWED))
         .user_agent(format!("indiEdit/{}", current_version()))
         .build()
         .into();
     let mut response = agent.get(url).call().map_err(describe)?;
+    // (Only from this computer, where redirects aren't followed.)
+    if response.status().is_redirection() {
+        return Err("The address sends the request on elsewhere, which isn't followed from this computer.".to_string());
+    }
     let text = response.body_mut().with_config().limit(MOST_BYTES).read_to_string().map_err(describe)?;
     let latest: Latest = serde_json::from_str(&text)
         .map_err(|e| format!("The server's answer isn't the version information expected ({e})."))?;
@@ -129,9 +138,20 @@ pub fn fetch(url: &str) -> Result<Latest, String> {
     Ok(latest)
 }
 
+/// Whether `url` is on this computer (http://127.0.0.1, localhost, [::1]).
+fn is_loopback(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("http://") else { return false };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = host.rsplit_once('@').map_or(host, |(_, h)| h);
+    let host = if host.starts_with('[') { host.split(']').next().unwrap_or("").trim_start_matches('[') } else { host.split(':').next().unwrap_or("") };
+    host == "localhost" || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
 /// What went wrong, as a sentence.
 fn describe(error: ureq::Error) -> String {
     match error {
+        ureq::Error::RequireHttpsOnly(_) => "The version information isn't offered over a secure connection (HTTPS).".to_string(),
+        ureq::Error::TooManyRedirects => "The server sent the request on elsewhere too many times.".to_string(),
         ureq::Error::StatusCode(404) => "The server has no version information for indiEdit.".to_string(),
         ureq::Error::StatusCode(code) => format!("The server answered with error {code}."),
         ureq::Error::Timeout(_) => "The server didn't answer in time.".to_string(),
@@ -292,6 +312,18 @@ mod tests {
         // Only the version is needed.
         let l: Latest = serde_json::from_str(r#"{"version": "0.7.0"}"#).unwrap();
         assert_eq!((l.url.as_str(), l.notes.as_str()), ("", ""));
+    }
+
+    #[test]
+    fn only_https_leaves_this_computer() {
+        assert_eq!(fetch("http://example.invalid/latest.json").unwrap_err(), "The version information isn't offered over a secure connection (HTTPS).");
+        assert!(is_loopback("http://127.0.0.1:8000/x") && is_loopback("http://localhost/x") && is_loopback("http://[::1]:80/x"));
+        assert!(!is_loopback("http://127.0.0.1.example.com/x") && !is_loopback("https://127.0.0.1/x") && !is_loopback("http://10.0.0.1/x"));
+        assert!(!is_loopback("http://localhost@evil.example/x"), "a user name isn't the host");
+        // A redirect from this computer (to plain HTTP elsewhere) isn't followed.
+        let (url, server) = serve_once("302 Found\r\nLocation: http://example.invalid/latest.json", "");
+        assert_eq!(fetch(&url).unwrap_err(), "The address sends the request on elsewhere, which isn't followed from this computer.");
+        server.join().unwrap();
     }
 
     #[test]

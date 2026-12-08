@@ -20,20 +20,26 @@ on:
     tags: ['v*']
   workflow_dispatch:
 
+# Nothing may write to the repository unless a job below says so.
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-${{ github.ref }}
 
 jobs:
   packages:
-    name: Build and publish the packages
+    name: Build the packages
     # The oldest Ubuntu with GTK 4.14, which indiEdit needs: the packages need
     # the libraries of the system that built them, so built here they run on
     # Ubuntu 24.04, Linux Mint 22, Debian 13, Fedora 40 and newer.
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    # Building runs code from a couple of hundred crates (build scripts,
+    # procedural macros), so this job can only read: no token that can
+    # change the repository or its releases is anywhere it can reach.
+    permissions:
+      contents: read
     steps:
       - name: Check out
         uses: actions/checkout@v5
@@ -41,6 +47,15 @@ jobs:
           # With the tags: a build of the version's own tag gets the plain
           # version in its file names (see build-aux/package.sh).
           fetch-depth: 0
+          # Don't leave the token in .git/config for the build to find.
+          persist-credentials: false
+
+      - name: Check no token was left for the build
+        run: |
+          if git config --get-regexp '^http\..*\.extraheader' >/dev/null; then
+            echo "::error::A GitHub token is in .git/config, where the build could read it."
+            exit 1
+          fi
 
       - name: Check the tag is the version
         if: github.ref_type == 'tag'
@@ -74,11 +89,13 @@ jobs:
           sha256sum -- * > SHA256SUMS
           cat SHA256SUMS
 
-      - name: latest.json
+      - name: latest.json and the release notes
         run: |
           version=$(sed -n "s/^ *version: *'\([^']*\)'.*/\1/p" meson.build | head -n 1)
           python3 build-aux/release-notes.py --latest-json "$version" > dist/latest.json
           cat dist/latest.json
+          mkdir -p notes
+          python3 build-aux/release-notes.py "$version" > notes/notes.md
 
       - name: Keep the packages with the run
         uses: actions/upload-artifact@v6
@@ -88,17 +105,53 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-      - name: Publish the release
-        if: github.ref_type == 'tag'
+      - name: Keep the release notes with the run
+        uses: actions/upload-artifact@v6
+        with:
+          name: release-notes
+          path: notes/
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    name: Publish the release
+    needs: packages
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # The only job that may write, and it runs nothing from the build:
+    # it takes the finished packages and hands them to GitHub. Run by hand,
+    # it does everything but that last step.
+    permissions:
+      contents: write
+    steps:
+      - name: Fetch the packages
+        uses: actions/download-artifact@v6
+        with:
+          name: indiedit-packages
+          path: dist
+
+      - name: Fetch the release notes
+        uses: actions/download-artifact@v6
+        with:
+          name: release-notes
+          path: notes
+
+      - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          IS_TAG: ${{ github.ref_type == 'tag' }}
         run: |
-          tag=$GITHUB_REF_NAME
-          python3 build-aux/release-notes.py "${tag#v}" > "$RUNNER_TEMP/notes.md"
-          if gh release view "$tag" >/dev/null 2>&1; then
+          ls -l dist
+          if [ "$IS_TAG" != true ]; then
+            echo "A trial run: nothing is published."
+            exit 0
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
             # Run again: the release is there, so its files are replaced.
-            gh release upload "$tag" dist/* --clobber
+            gh release upload "$TAG" dist/* --clobber
           else
-            gh release create "$tag" dist/* --verify-tag \
-              --title "indiEdit ${tag#v}" --notes-file "$RUNNER_TEMP/notes.md"
+            gh release create "$TAG" dist/* --verify-tag \
+              --title "indiEdit ${TAG#v}" --notes-file notes/notes.md
           fi
