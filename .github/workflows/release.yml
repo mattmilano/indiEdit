@@ -73,7 +73,7 @@ jobs:
           cat SHA256SUMS
 
       - name: Keep the packages with the run
-        uses: actions/upload-artifact@v5
+        uses: actions/upload-artifact@v6
         with:
           name: indiedit-packages
           path: dist/
