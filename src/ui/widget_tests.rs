@@ -2591,6 +2591,28 @@ fn check_run_tab() {
     assert!(pump_until(|| panel.program_running(), 3000));
     panel.stop_program();
     assert!(!panel.program_running());
+
+    // Commands run with /bin/sh, whose quoting indiEdit writes, whatever
+    // the user's own shell. The command shown above the output cannot
+    // erase itself: its control characters are shown, not obeyed.
+    let sh = std::fs::canonicalize("/bin/sh").unwrap();
+    panel.run_program("readlink /proc/$$/exe # \x1b[2K\rFAKE", tree.path());
+    assert!(pump_until(|| !panel.program_running(), 3000), "program did not finish");
+    let terminal = panel.run_terminal().expect("run terminal");
+    let clipboard = gtk4::prelude::WidgetExt::clipboard(&terminal);
+    let shown = std::cell::RefCell::new(String::new());
+    pump_until(
+        || {
+            vte4::prelude::TerminalExt::select_all(&terminal);
+            vte4::prelude::TerminalExt::copy_clipboard_format(&terminal, vte4::Format::Text);
+            let text = glib::MainContext::default().block_on(clipboard.read_text_future()).unwrap().unwrap();
+            shown.replace(text.to_string()).contains("Finished.") || text.contains("Finished.")
+        },
+        3000,
+    );
+    let shown = shown.into_inner();
+    assert!(shown.contains("$ readlink /proc/$$/exe # ^[[2K^MFAKE"), "{shown:?}");
+    assert!(shown.contains(&format!("\n{}\n", sh.display())), "not run by {}: {shown:?}", sh.display());
     window.close();
 }
 

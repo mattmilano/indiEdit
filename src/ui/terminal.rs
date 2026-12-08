@@ -161,7 +161,7 @@ impl TerminalPanel {
         terminal.set_font(Some(&pango::FontDescription::from_string("Monospace 11")));
         terminal.set_vexpand(true);
         // Show what is being run, as a shell prompt would.
-        terminal.feed(format!("\x1b[1m$ {}\x1b[0m\r\n", command.replace('\n', "\r\n")).as_bytes());
+        terminal.feed(format!("\x1b[1m$ {}\x1b[0m\r\n", visible(command)).as_bytes());
 
         let panel = self.downgrade();
         terminal.connect_child_exited(move |terminal, status| {
@@ -179,8 +179,10 @@ impl TerminalPanel {
             }
         });
 
-        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_string());
-        let argv = [shell.as_str(), "-c", command];
+        // The command's file names are quoted for a POSIX shell, which a
+        // user's own shell (fish, csh) may read differently. Build runs
+        // with /bin/sh too.
+        let argv = ["/bin/sh", "-c", command];
         let dir = dir.to_string_lossy().to_string();
         let panel = self.downgrade();
         terminal.spawn_async(
@@ -251,6 +253,37 @@ impl TerminalPanel {
 impl Default for TerminalPanel {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// `command` as the Run tab shows it above the program's output: control
+/// characters, as a file name may hold, are shown (`^[`) rather than obeyed
+/// by the terminal, so they cannot hide or rewrite what is being run.
+fn visible(command: &str) -> String {
+    let mut out = String::with_capacity(command.len());
+    for c in command.chars() {
+        match c {
+            '\n' => out.push_str("\r\n"),
+            '\t' => out.push(c),
+            '\u{7f}' => out.push_str("^?"),
+            c if (c as u32) < 0x20 => {
+                out.push('^');
+                out.push(char::from(c as u8 + 0x40));
+            }
+            c if c.is_control() => out.push_str(&format!("<U+{:04X}>", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn controls_are_shown() {
+        assert_eq!(super::visible("cat 'a\x1b[2Jb'\nls\t-l"), "cat 'a^[[2Jb'\r\nls\t-l");
+        assert_eq!(super::visible("\u{9b}31m\x07\x7f"), "<U+009B>31m^G^?");
+        assert_eq!(super::visible("café"), "café");
     }
 }
 

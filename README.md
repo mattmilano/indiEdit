@@ -380,7 +380,12 @@ the change. Language servers can be turned off altogether in Preferences.
   language (C, C++, Rust, Go, Python, Java, JavaScript, shell, and more).
   Build ▸ Configure Build Commands sets a project's own commands, where `%f`
   is the current file, `%d` its folder, `%e` the file without its extension,
-  `%n` its name, and `%p` the project folder.
+  `%n` its name, and `%p` the project folder. Commands run with `/bin/sh`,
+  and indiEdit quotes the names itself, so leave placeholders unquoted:
+  inside your own quotes, a name with characters other than letters,
+  digits, spaces and `_-./+=:,@` is refused rather than risk it being read
+  as part of the command. A name starting with punctuation is written
+  `./-name`, so no program takes it for an option.
 
 ### Debugging
 

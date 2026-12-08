@@ -98,22 +98,33 @@ pub fn default_commands(root: &Path, document: Option<&Path>) -> Commands {
 /// `%n` its name, `%p` the project folder, `%%` a percent sign. Paths are
 /// relative to `root` when inside it, and quoted for the shell as needed.
 /// Fails if the command needs a document and there is none.
+///
+/// A file name is never allowed to become part of the command itself, as
+/// a name like `$(rm -rf ~).c` would if written into the command as it is
+/// (`/bin/sh` runs commands). See [`place`] for how each name is written.
 pub fn expand(command: &str, document: Option<&Path>, root: &Path) -> Result<String, String> {
     let relative = document.map(|d| d.strip_prefix(root).map(Path::to_path_buf).unwrap_or_else(|_| d.to_path_buf()));
+    let intricate = intricate(command);
+    let mut reader = ShellReader::default();
     let mut out = String::with_capacity(command.len());
     let mut chars = command.chars();
+    let emit = |out: &mut String, reader: &mut ShellReader, text: &str| {
+        text.chars().for_each(|c| reader.read(c));
+        out.push_str(text);
+    };
     while let Some(c) = chars.next() {
-        if c != '%' {
-            out.push(c);
+        // A backslash before the percent sign makes it an ordinary one.
+        if c != '%' || reader.escape {
+            emit(&mut out, &mut reader, c.encode_utf8(&mut [0; 4]));
             continue;
         }
         let Some(code) = chars.next() else {
-            out.push('%');
+            emit(&mut out, &mut reader, "%");
             break;
         };
         let value: PathBuf = match code {
             '%' => {
-                out.push('%');
+                emit(&mut out, &mut reader, "%");
                 continue;
             }
             'p' => root.to_path_buf(),
@@ -135,14 +146,139 @@ pub fn expand(command: &str, document: Option<&Path>, root: &Path) -> Result<Str
                 }
             }
             other => {
-                out.push('%');
-                out.push(other);
+                emit(&mut out, &mut reader, &format!("%{other}"));
                 continue;
             }
         };
-        out.push_str(&shell_quote(&value.to_string_lossy()));
+        let name = as_argument(value.to_string_lossy().into_owned());
+        let text = place(&name, code, reader.spot(), intricate)?;
+        emit(&mut out, &mut reader, &text);
     }
     Ok(out)
+}
+
+/// A relative path starting with punctuation is written as `./path`, so
+/// that no program takes it for an option (`-rf`), a file of options
+/// (`@args`, for GCC) or a command (`+cmd`, for less and vi).
+fn as_argument(path: String) -> String {
+    match path.chars().next() {
+        Some(c) if c.is_ascii_punctuation() && !matches!(c, '.' | '/' | '_') => format!("./{path}"),
+        _ => path,
+    }
+}
+
+/// How the name `name`, for placeholder `%code`, is written where it sits:
+/// outside quotes it is quoted by [`shell_quote`]; inside the command's own
+/// quotes or in a comment, where that quoting would not hold, only a name
+/// of letters, digits, spaces and `_-./+=:,@` is written, as it is. In a
+/// command the shell may read twice or in ways [`ShellReader`] does not
+/// follow, a name with other characters is refused.
+///
+/// Names of those safe characters cannot change a command wherever they go,
+/// which is what makes this hold even where the reader is wrong.
+fn place(name: &str, code: char, spot: Spot, intricate: bool) -> Result<String, String> {
+    let harmless = name.chars().all(|c| {
+        c.is_ascii_alphanumeric() || " _-./+=:,@".contains(c) || (!c.is_ascii() && !c.is_control())
+    });
+    match spot {
+        _ if harmless && spot != Spot::Bare => Ok(name.to_string()),
+        Spot::Comment => Ok(format!("%{code}")),
+        Spot::Quoted => Err(format!(
+            "The command has %{code} inside quotes, where the name \u{201c}{}\u{201d} could be read as part of \
+             the command. Take out the quotes around %{code}: indiEdit quotes names itself.",
+            name.escape_debug()
+        )),
+        Spot::Bare if intricate && !harmless => Err(format!(
+            "The name \u{201c}{}\u{201d} has characters this command could read as part of the command. \
+             Rename the file, or simplify the command.",
+            name.escape_debug()
+        )),
+        Spot::Bare => Ok(shell_quote(name).into_owned()),
+    }
+}
+
+/// Whether `command` uses shell features [`ShellReader`] does not follow,
+/// or reads its words a second time: backquotes, `${...}`, here-documents,
+/// `$'...'`, arithmetic, `case`, `eval`, or a `$` just before a placeholder.
+fn intricate(command: &str) -> bool {
+    ["`", "${", "<<", "$'", "$\"", "$((", "$%"].iter().any(|s| command.contains(s))
+        || command
+            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .any(|word| word == "case" || word == "eval")
+}
+
+/// Where a placeholder sits in a shell command.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Spot {
+    /// Outside quotes, where indiEdit's own quoting applies.
+    Bare,
+    /// Inside the command's own single or double quotes.
+    Quoted,
+    /// In a comment.
+    Comment,
+}
+
+/// What is open at a point in a command.
+#[derive(Clone, Copy, PartialEq)]
+enum Frame {
+    Single,
+    Double,
+    /// `(...)` or `$(...)`, where quoting starts afresh.
+    Subshell,
+    Comment,
+}
+
+/// Follows a command as `/bin/sh` reads it, far enough to know whether a
+/// point is quoted, in a comment, or neither.
+#[derive(Default)]
+struct ShellReader {
+    /// Open quotes, subshells and comments, innermost last.
+    open: Vec<Frame>,
+    /// The next character is escaped by a backslash.
+    escape: bool,
+    /// The last character read; an escaped one reads as `\`.
+    last: Option<char>,
+}
+
+impl ShellReader {
+    fn spot(&self) -> Spot {
+        match self.open.last() {
+            None | Some(Frame::Subshell) => Spot::Bare,
+            Some(Frame::Single | Frame::Double) => Spot::Quoted,
+            Some(Frame::Comment) => Spot::Comment,
+        }
+    }
+
+    fn read(&mut self, c: char) {
+        let last = self.last.replace(c);
+        if std::mem::take(&mut self.escape) {
+            self.last = Some('\\');
+            return;
+        }
+        match (self.open.last(), c) {
+            (Some(Frame::Comment), '\n') | (Some(Frame::Single), '\'') | (Some(Frame::Double), '"') => {
+                self.open.pop();
+            }
+            (Some(Frame::Comment | Frame::Single), _) => {}
+            (Some(Frame::Double), '\\') => self.escape = true,
+            (Some(Frame::Double), '(') if last == Some('$') => self.open.push(Frame::Subshell),
+            (Some(Frame::Double), _) => {}
+            // Unquoted, at the top or in a subshell.
+            (_, '\\') => self.escape = true,
+            (_, '\'') => self.open.push(Frame::Single),
+            (_, '"') => self.open.push(Frame::Double),
+            (_, '(') => self.open.push(Frame::Subshell),
+            (_, ')') => {
+                if self.open.last() == Some(&Frame::Subshell) {
+                    self.open.pop();
+                }
+            }
+            (_, '#') if last.map_or(true, |l| l.is_whitespace() || ";&|()<>".contains(l)) => {
+                self.open.push(Frame::Comment)
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Quote `text` for a POSIX shell, leaving plain words alone.
@@ -430,6 +566,126 @@ http://example.com:80/x:1:2\n\
         // Unknown codes are left alone.
         assert_eq!(expand("date +%Y", None, root).unwrap(), "date +%Y");
         assert_eq!(shell_quote("it's"), r"'it'\''s'");
+    }
+
+    /// A name starting with punctuation is not taken for an option.
+    #[test]
+    fn names_are_not_options() {
+        let root = Path::new("/p");
+        let name = |n: &str| expand("cat %n", Some(&root.join(n)), root).unwrap();
+        assert_eq!(name("-rf"), "cat ./-rf");
+        assert_eq!(name("@args"), "cat ./@args");
+        assert_eq!(name("+x"), "cat ./+x");
+        assert_eq!(name("=x"), "cat ./=x");
+        assert_eq!(name(".hidden"), "cat .hidden");
+        assert_eq!(name("_x"), "cat _x");
+        assert_eq!(name("x-y"), "cat x-y");
+        assert_eq!(expand("cat %f", Some(Path::new("/elsewhere/-x")), root).unwrap(), "cat /elsewhere/-x");
+    }
+
+    /// However a file is named, the name reaches the program whole, or the
+    /// command is refused: it never becomes part of the command. Measured
+    /// by running each command with `/bin/sh`, as Build and Run do.
+    #[test]
+    fn names_stay_names() {
+        let tree = TempTree::new(&[]);
+        let root = tree.path();
+        let names = [
+            "plain.md",
+            "My Article.md",
+            "Café.md",
+            "-rf",
+            "+!touch PWNED",
+            "$(touch PWNED).md",
+            "`touch PWNED`.md",
+            "x'$(touch PWNED)'.md",
+            "x\"$(touch PWNED)\".md",
+            "x' $(touch PWNED) '.md",
+            "x';touch PWNED;'",
+            "x\";touch PWNED;\"",
+            "a\\",
+            "x\n touch PWNED #",
+            "\\'$(touch PWNED)",
+        ];
+        // Commands that print the name, except where noted.
+        let commands: &[(&str, Printed)] = &[
+            ("printf '%s\\n' %n", Printed::Name),
+            ("printf '%s\\n' \"%n\"", Printed::Name),
+            ("printf '%s\\n' '%n'", Printed::Name),
+            ("printf '%s\\n' \"it's\"x%n", Printed::After("it'sx")),
+            ("printf '%s\\n' 'a \"b\"'x%n", Printed::After("a \"b\"x")),
+            ("(printf '%s\\n' %n)", Printed::Name),
+            ("printf '%s\\n' \"$(printf '%s' %n)\"", Printed::Name),
+            ("printf '%s\\n' \"$(true)\"%n", Printed::Name),
+            ("printf '%s\\n' %n # %n", Printed::Name),
+            ("printf '%s\\n' x # it's\nprintf '%s\\n' %n", Printed::After("x\n")),
+            ("printf '%s\\n' x # \"\nprintf '%s\\n' \"%n\"", Printed::After("x\n")),
+            ("printf '%s\\n' \"\\\"%n\"", Printed::After("\"")),
+            ("printf '%s\\n' \"\\$(\" %n", Printed::After("$(\n")),
+            ("printf '%s\\n' \\%n", Printed::Literally("%n\n")),
+            ("printf '%s\\n' \\\n%n", Printed::Name),
+            (": $(( 1 )) && printf '%s\\n' %n", Printed::Name),
+            ("printf '%s\\n' \"${HOME:+%n}\"", Printed::Name),
+            ("eval printf \"'%s\\n'\" %n", Printed::Something),
+            ("cat <<END\n%n\nEND", Printed::Something),
+            ("printf '%s\\n' $%n", Printed::Something),
+            ("printf '%s\\n' `printf '%s' %n`", Printed::Something),
+        ];
+        let pwned = root.join("PWNED");
+        let mut failures = Vec::new();
+        for name in names {
+            let document = root.join(name);
+            for &(template, printed) in commands {
+                let command = match expand(template, Some(&document), root) {
+                    Ok(command) => command,
+                    Err(why) => {
+                        if name.chars().all(|c| c.is_alphanumeric() || " .".contains(c)) {
+                            failures.push(format!("{template:?} refused {name:?}: {why}"));
+                        }
+                        continue;
+                    }
+                };
+                let output = std::process::Command::new("/bin/sh")
+                    .arg("-c")
+                    .arg(&command)
+                    .current_dir(root)
+                    .output()
+                    .unwrap();
+                if pwned.exists() {
+                    failures.push(format!("{template:?} with {name:?} ran a command: {command:?}"));
+                    std::fs::remove_file(&pwned).unwrap();
+                }
+                // As the name is written: punctuation first gets "./".
+                let written = match name.chars().next() {
+                    Some(c) if c.is_ascii_punctuation() => format!("./{name}"),
+                    _ => name.to_string(),
+                };
+                let expected = match printed {
+                    Printed::Name => format!("{written}\n"),
+                    Printed::After(before) => format!("{before}{written}\n"),
+                    Printed::Literally(text) => text.to_string(),
+                    Printed::Something => continue,
+                };
+                let got = String::from_utf8_lossy(&output.stdout);
+                if got != expected {
+                    failures.push(format!("{template:?} with {name:?} printed {got:?}, not {expected:?}"));
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    /// What a command in [`names_stay_names`] prints.
+    #[derive(Clone, Copy)]
+    enum Printed {
+        /// The name, as it was written into the command.
+        Name,
+        /// This text, then the name.
+        After(&'static str),
+        /// This, whatever the name.
+        Literally(&'static str),
+        /// Something; only that it runs nothing is checked.
+        Something,
     }
 
     #[test]
