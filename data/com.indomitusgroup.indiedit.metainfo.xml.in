@@ -51,6 +51,21 @@
     <color type="primary" scheme_preference="dark">#1a5fb4</color>
   </branding>
   <releases>
+    <release version="0.5.0" date="2026-12-08">
+      <description>
+        <p>indiEdit grows into an editor for writers and programmers alike.</p>
+        <ul>
+          <li>Language servers: completion, problems as you type, quick fixes, rename and formatting</li>
+          <li>Build and Run, a debugger (GDB, debugpy and Delve), and Git change bars and blame</li>
+          <li>Markdown: a CommonMark preview, focus mode, Copy as Rich Text, and bold and italic across paragraphs</li>
+          <li>Spelling checked as you type</li>
+          <li>Find and Replace in Files, Go to File, and Go to Symbol</li>
+          <li>Multiple cursors, macros, snippets, Text Factories and Vi mode</li>
+          <li>Files kept exactly as they were: encodings, line endings, changes on disk, and remote files over SFTP</li>
+          <li>Unsaved work given back after a crash, and keyboard shortcuts of your own</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.1.0" date="2026-01-10">
       <description>
         <p>Initial release of indiEdit.</p>
