@@ -53,6 +53,9 @@ A high-performance text editor for Linux, built with GTK4 and Rust.
   MATE and Xfce) where it was on the screen; closed tiled to half the
   screen, it reopens covering that half
 - **Keyboard-Driven**: Extensive keyboard shortcuts for efficient editing
+- **Update Check**: once a day, and with Help ▸ Check for Updates, indiEdit
+  looks for a newer version and offers it with a link to its download page
+  (see [Updates](#updates))
 
 ### Working with Files
 
@@ -522,7 +525,7 @@ another program (after committing or switching branch in a terminal, say).
 
 ### Build Dependencies
 
-- Rust 1.70+
+- Rust 1.88+
 - Meson 1.0+
 - GTK 4.14+
 - GtkSourceView 5.10+
@@ -670,10 +673,10 @@ is needed to build an older commit when not run from a terminal);
 `--no-fetch` skips the check, for building offline.
 
 They are named for the version in `meson.build`, as in
-`indiEdit_0.6.0_amd64.deb`, `indiEdit-0.6.0-1.x86_64.rpm` and
-`indiEdit_0.6.0_amd64.AppImage`. Built from a commit other than the
+`indiEdit_0.6.1_amd64.deb`, `indiEdit-0.6.1-1.x86_64.rpm` and
+`indiEdit_0.6.1_amd64.AppImage`. Built from a commit other than the
 version's tag, the version inside the `.deb` and `.rpm` also has the
-commit's time and hash (`0.6.0+git202612080441.ce840f5`), so installing a
+commit's time and hash (`0.6.1+git202612080441.ce840f5`), so installing a
 newer build upgrades an older one, though the file names are the same.
 
 Then, on the machine they are for:
@@ -712,15 +715,22 @@ the version's notes from `data/com.indomitusgroup.indiedit.metainfo.xml.in`
 2. Commit and push, then tag that commit and push the tag:
 
    ```bash
-   git tag v0.6.0
-   git push origin v0.6.0
+   git tag v0.6.1
+   git push origin v0.6.1
    ```
 
-The build takes a quarter of an hour or so; follow it in the repository's
-Actions tab. A tag that isn't the version in `meson.build` stops it before
-anything is built. Running the Release workflow by hand (Actions ▸ Release
-▸ Run workflow) builds the packages without publishing anything: they are
-kept with the run, under Artifacts, for two weeks.
+3. Put the release's files in `downloads.indomitusgroup.com/indiedit/`: the
+   three packages first, then `latest.json`, which is what tells everyone's
+   indiEdit the new version is out (see [Updates](#updates)).
+
+The build takes five minutes or so; follow it in the repository's Actions
+tab. A tag that isn't the version in `meson.build` stops it before anything
+is built. Running the Release workflow by hand (Actions ▸ Release ▸ Run
+workflow) builds the packages without publishing anything: they are kept
+with the run, under Artifacts, for two weeks.
+
+`build-aux/release-notes.py --latest-json VERSION` writes a version's
+`latest.json` from its notes, if you build the packages yourself.
 
 ## Flatpak
 
@@ -903,6 +913,45 @@ and in `data/THIRD-PARTY-NOTICES.txt` (installed in
 run it again after changing dependencies. The AppImage also carries the
 copyright files of the system libraries it bundles, under
 `usr/share/doc/`.
+
+## Updates
+
+A few seconds after it starts, once a day, indiEdit reads
+`https://downloads.indomitusgroup.com/indiedit/latest.json`: a few lines
+saying which version is the newest, where to get it and what's new, in the
+form all of Indomitus Group's applications use:
+
+```json
+{
+  "version": "0.6.1",
+  "url": "https://www.indomitusgroup.com/indiedit#download",
+  "notes": "What's new, in a sentence or two."
+}
+```
+
+When there's a newer version, a strip under the menus says so, with its
+notes, Download (its page, in your web browser), Skip This Version (not
+offered by the daily check again, though a later one is) and × (not now).
+Help ▸ Check for Updates looks straight away, and says so when you have the
+newest or the check fails. Preferences ▸ Files ▸ Updates turns the daily
+check off.
+
+Nothing is downloaded or installed by itself; a `.deb` or `.rpm` is updated
+by installing the new one. Nothing about you or your documents is sent: the
+request names only indiEdit and its version (`indiEdit/0.6.1`), and the
+server sees what any web page sees, the computer's network address. The
+certificate is checked against the system's own, and a proxy set in
+`HTTPS_PROXY` is used. This and opening files on servers are the only times
+indiEdit itself uses the network (programs you have it run, such as language
+servers, scripts and builds, do as they do).
+
+When the last check was, and a skipped version, are kept in
+`~/.config/indiedit/update-check.json`. To try a `latest.json` out before
+publishing it, point indiEdit at it:
+
+```bash
+INDIEDIT_UPDATE_URL=http://localhost:8000/latest.json indiedit
+```
 
 ## Supporting indiEdit
 

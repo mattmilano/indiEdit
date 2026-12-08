@@ -112,6 +112,11 @@ impl MainWindow {
         main_box.append(&menubar);
         self.imp().menu_bar.replace(Some(menubar));
 
+        // A newer version, when there is one (Help ▸ Check for Updates).
+        let update_banner = self.create_update_banner();
+        main_box.append(&update_banner.bar);
+        self.imp().update_banner.replace(Some(update_banner));
+
         let content_paned = gtk4::Paned::new(gtk4::Orientation::Horizontal);
         content_paned.set_vexpand(true);
         main_box.append(&content_paned);
@@ -1228,6 +1233,7 @@ impl MainWindow {
 
         let help_menu = gio::Menu::new();
         help_menu.append(Some("Keyboard Shortcuts"), Some("win.show-shortcuts"));
+        help_menu.append(Some("Check for Updates"), Some("win.check-for-updates"));
         let help_about = gio::Menu::new();
         help_about.append(Some("Support indiEdit"), Some("win.support"));
         help_about.append(Some("About indiEdit"), Some("app.about"));
@@ -1383,6 +1389,12 @@ impl MainWindow {
         let action_support = gio::ActionEntry::builder("support")
             .activate(|win: &Self, _, _| {
                 win.open_web_page(SUPPORT_PAGE);
+            })
+            .build();
+
+        let action_check_for_updates = gio::ActionEntry::builder("check-for-updates")
+            .activate(|win: &Self, _, _| {
+                win.check_for_updates(true);
             })
             .build();
 
@@ -1718,6 +1730,7 @@ impl MainWindow {
             action_prev_tab,
             action_show_shortcuts,
             action_support,
+            action_check_for_updates,
             action_zoom_in,
             action_zoom_out,
             action_zoom_reset,
@@ -3637,6 +3650,211 @@ impl MainWindow {
         OPENED_PAGES.with(|opened| opened.borrow().clone())
     }
 
+    /// The strip under the menus that offers a newer version: what it is and
+    /// what's new, Download (its page, in the browser), Skip This Version,
+    /// and a close button for "not now". Hidden until there is one.
+    fn create_update_banner(&self) -> UpdateBanner {
+        thread_local! {
+            static CSS: std::cell::OnceCell<()> = const { std::cell::OnceCell::new() };
+        }
+        CSS.with(|css| {
+            css.get_or_init(|| {
+                let provider = gtk4::CssProvider::new();
+                provider.load_from_string(
+                    ".indiedit-update { padding: 8px 12px; \
+                     background-color: alpha(@accent_bg_color, 0.15); \
+                     border-bottom: 1px solid alpha(currentColor, 0.12); }",
+                );
+                if let Some(display) = gtk4::gdk::Display::default() {
+                    gtk4::style_context_add_provider_for_display(&display, &provider, gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION);
+                }
+            });
+        });
+
+        let bar = gtk4::Box::new(gtk4::Orientation::Horizontal, 12);
+        bar.add_css_class("indiedit-update");
+        bar.set_visible(false);
+        let icon = gtk4::Image::from_icon_name("software-update-available-symbolic");
+        icon.set_valign(gtk4::Align::Center);
+        bar.append(&icon);
+
+        let text = gtk4::Box::new(gtk4::Orientation::Vertical, 2);
+        text.set_hexpand(true);
+        text.set_valign(gtk4::Align::Center);
+        let title = gtk4::Label::new(None);
+        title.set_xalign(0.0);
+        title.set_wrap(true);
+        title.add_css_class("heading");
+        let notes = gtk4::Label::new(None);
+        notes.set_xalign(0.0);
+        notes.set_wrap(true);
+        // At most three lines; all of it in the tooltip.
+        notes.set_lines(3);
+        notes.set_ellipsize(gtk4::pango::EllipsizeMode::End);
+        text.append(&title);
+        text.append(&notes);
+        bar.append(&text);
+
+        let download = gtk4::Button::with_label("Download");
+        download.add_css_class("suggested-action");
+        download.set_valign(gtk4::Align::Center);
+        let skip = gtk4::Button::with_label("Skip This Version");
+        skip.set_valign(gtk4::Align::Center);
+        let close = gtk4::Button::from_icon_name("window-close-symbolic");
+        close.add_css_class("flat");
+        close.set_valign(gtk4::Align::Center);
+        close.set_tooltip_text(Some("Not now"));
+        bar.append(&download);
+        bar.append(&skip);
+        bar.append(&close);
+
+        let window = self.downgrade();
+        download.connect_clicked(move |_| {
+            if let Some(window) = window.upgrade() {
+                window.download_update();
+            }
+        });
+        let window = self.downgrade();
+        skip.connect_clicked(move |_| {
+            if let Some(window) = window.upgrade() {
+                window.skip_update();
+            }
+        });
+        let window = self.downgrade();
+        close.connect_clicked(move |_| {
+            if let Some(window) = window.upgrade() {
+                window.hide_update_banner();
+            }
+        });
+
+        UpdateBanner { bar, title, notes, download, skip, close, offered: RefCell::new(None) }
+    }
+
+    /// Look for a newer version of indiEdit (see `updates`). Asked for (Help ▸
+    /// Check for Updates), the answer is always given: the newer version,
+    /// even one skipped before, or that this is the newest, or why it
+    /// couldn't be found out. Otherwise (the day's check) only a newer
+    /// version not skipped is offered, and nothing is said if the check
+    /// fails; it's tried again next time indiEdit starts.
+    pub(crate) fn check_for_updates(&self, asked: bool) {
+        let imp = self.imp();
+        if imp.update_checking.replace(true) {
+            return;
+        }
+        let window = self.downgrade();
+        let url = Self::update_url();
+        glib::spawn_future_local(async move {
+            let result = gio::spawn_blocking(move || crate::updates::fetch(&url))
+                .await
+                .unwrap_or_else(|_| Err("The check stopped unexpectedly.".to_string()));
+            if let Some(window) = window.upgrade() {
+                window.imp().update_checking.set(false);
+                window.update_checked(result, asked);
+            }
+        });
+    }
+
+    #[cfg(not(test))]
+    fn update_url() -> String {
+        crate::updates::latest_url()
+    }
+
+    /// Where tests serve latest.json from (see `set_update_url_for_test`).
+    #[cfg(test)]
+    fn update_url() -> String {
+        UPDATE_URL.with(|url| url.borrow().clone())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_update_url_for_test(url: &str) {
+        UPDATE_URL.with(|u| *u.borrow_mut() = url.to_string());
+    }
+
+    fn update_checked(&self, result: Result<crate::updates::Latest, String>, asked: bool) {
+        use crate::updates::{current_version, is_newer, now, State};
+        let current = current_version();
+        match result {
+            Ok(latest) => {
+                let mut state = State::load();
+                state.last_check = Some(now());
+                state.save();
+                if asked && is_newer(&latest.version, current) || !asked && state.offers(&latest, current) {
+                    self.offer_update(latest);
+                } else if asked {
+                    self.hide_update_banner();
+                    self.show_message("indiEdit Is Up to Date", &format!("You have indiEdit {current}, the newest version."));
+                }
+            }
+            Err(e) if asked => self.show_message("Could Not Check for Updates", &e),
+            Err(e) => log::info!("Could not check for a newer indiEdit: {}", e),
+        }
+    }
+
+    /// Show the banner offering `latest` (in focus mode, once it's left).
+    fn offer_update(&self, latest: crate::updates::Latest) {
+        let imp = self.imp();
+        let banner = imp.update_banner.borrow();
+        let Some(banner) = banner.as_ref() else { return };
+        banner.title.set_text(&format!(
+            "indiEdit {} is available (you have {})",
+            latest.version,
+            crate::updates::current_version()
+        ));
+        let notes = latest.notes.trim();
+        banner.notes.set_text(notes);
+        banner.notes.set_visible(!notes.is_empty());
+        banner.notes.set_tooltip_text((!notes.is_empty()).then_some(notes));
+        banner.offered.replace(Some(latest));
+        match imp.focus.borrow_mut().as_mut() {
+            Some(before) => before.update_banner = true,
+            None => banner.bar.set_visible(true),
+        }
+    }
+
+    fn hide_update_banner(&self) {
+        let imp = self.imp();
+        if let Some(banner) = imp.update_banner.borrow().as_ref() {
+            banner.bar.set_visible(false);
+        }
+        if let Some(before) = imp.focus.borrow_mut().as_mut() {
+            before.update_banner = false;
+        }
+    }
+
+    /// Download: the new version's page, in the browser.
+    fn download_update(&self) {
+        let page = self.imp().update_banner.borrow().as_ref().and_then(|b| b.offered.borrow().as_ref().map(|l| l.page().to_string()));
+        self.hide_update_banner();
+        if let Some(page) = page {
+            self.open_web_page(&page);
+        }
+    }
+
+    /// Skip This Version: the day's check doesn't offer it again.
+    fn skip_update(&self) {
+        let version = self.imp().update_banner.borrow().as_ref().and_then(|b| b.offered.borrow().as_ref().map(|l| l.version.clone()));
+        self.hide_update_banner();
+        if let Some(version) = version {
+            let mut state = crate::updates::State::load();
+            state.skipped = Some(version);
+            state.save();
+        }
+    }
+
+    /// The banner's title and notes while it shows, and its buttons, for tests.
+    #[cfg(test)]
+    pub(crate) fn update_banner_for_test(&self) -> (Option<(String, String)>, [gtk4::Button; 3]) {
+        let banner = self.imp().update_banner.borrow();
+        let banner = banner.as_ref().expect("the banner");
+        let shown = banner.bar.is_visible().then(|| (banner.title.text().to_string(), banner.notes.text().to_string()));
+        (shown, [banner.download.clone(), banner.skip.clone(), banner.close.clone()])
+    }
+
+    #[cfg(test)]
+    pub(crate) fn update_checking_for_test(&self) -> bool {
+        self.imp().update_checking.get()
+    }
+
     #[cfg(test)]
     pub(crate) fn set_sidebar_path_for_test(&self, path: &Path) {
         self.set_sidebar_path(path);
@@ -5554,10 +5772,12 @@ impl MainWindow {
         let sidebar = imp.sidebar.borrow().clone();
         let terminal = imp.terminal.borrow().clone();
         let status_bar = imp.status_bar.borrow().clone();
+        let update_banner = imp.update_banner.borrow().as_ref().map(|b| b.bar.clone());
         if on {
             let before = FocusRestore {
                 header: header.as_ref().is_some_and(|w| w.is_visible()),
                 menu_bar: menu_bar.as_ref().is_some_and(|w| w.is_visible()),
+                update_banner: update_banner.as_ref().is_some_and(|w| w.is_visible()),
                 sidebar: sidebar.as_ref().is_some_and(|w| w.is_visible()),
                 terminal: terminal.as_ref().is_some_and(|w| w.is_visible()),
                 status_bar: status_bar.as_ref().is_some_and(|w| w.is_visible()),
@@ -5570,6 +5790,9 @@ impl MainWindow {
                 w.set_visible(false);
             }
             if let Some(w) = &menu_bar {
+                w.set_visible(false);
+            }
+            if let Some(w) = &update_banner {
                 w.set_visible(false);
             }
             if let Some(w) = &sidebar {
@@ -5602,6 +5825,9 @@ impl MainWindow {
             }
             if let Some(w) = &menu_bar {
                 w.set_visible(before.menu_bar);
+            }
+            if let Some(w) = &update_banner {
+                w.set_visible(before.update_banner);
             }
             if let Some(w) = &sidebar {
                 w.set_visible(before.sidebar || w.is_visible());
@@ -6785,6 +7011,22 @@ const SUPPORT_PAGE: &str = "https://donate.stripe.com/4gM8wQ3ew5LgbGP8Nwew809";
 thread_local! {
     static SHOWN_FOLDERS: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
     static OPENED_PAGES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    static UPDATE_URL: RefCell<String> = const { RefCell::new(String::new()) };
+}
+
+/// The strip under the menus offering a newer version, and the version it
+/// offers (see `MainWindow::create_update_banner`).
+pub struct UpdateBanner {
+    bar: gtk4::Box,
+    title: gtk4::Label,
+    notes: gtk4::Label,
+    #[cfg_attr(not(test), allow(dead_code))]
+    download: gtk4::Button,
+    #[cfg_attr(not(test), allow(dead_code))]
+    skip: gtk4::Button,
+    #[cfg_attr(not(test), allow(dead_code))]
+    close: gtk4::Button,
+    offered: RefCell<Option<crate::updates::Latest>>,
 }
 
 /// A window's size, whether it is maximized, and where it is.
@@ -6802,6 +7044,8 @@ pub struct Geometry {
 pub struct FocusRestore {
     header: bool,
     menu_bar: bool,
+    /// The newer version's banner (or one offered since focus mode began).
+    update_banner: bool,
     sidebar: bool,
     terminal: bool,
     status_bar: bool,
@@ -6881,6 +7125,9 @@ mod imp {
         pub macros_monitor: RefCell<Option<gio::FileMonitor>>,
         /// The menu bar, kept to hide in focus mode.
         pub menu_bar: RefCell<Option<gtk4::PopoverMenuBar>>,
+        /// The newer version's banner, and whether a check is under way.
+        pub update_banner: RefCell<Option<UpdateBanner>>,
+        pub update_checking: std::cell::Cell<bool>,
         /// In focus mode: how the window was before.
         pub focus: RefCell<Option<FocusRestore>>,
         /// Set once focus mode has made the window full screen, so its

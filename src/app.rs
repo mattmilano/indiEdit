@@ -72,7 +72,7 @@ pub fn license_text() -> String {
 }
 
 /// indiEdit's version, with the Git commit it was built from when known:
-/// "0.6.0 (0e4cd3e)".
+/// "0.6.1 (0e4cd3e)".
 pub fn version() -> String {
     match option_env!("INDIEDIT_COMMIT").filter(|c| !c.is_empty()) {
         Some(commit) => format!("{} ({})", env!("CARGO_PKG_VERSION"), commit),
@@ -202,7 +202,27 @@ impl IndiEditApp {
         let settings = Settings::load();
         let window = MainWindow::new(self, &settings);
         window.present();
+        self.start_update_check(&window, &settings);
         window
+    }
+
+    /// The day's check for a newer version, once per run, a few seconds after
+    /// the first window opens (so as not to slow starting), unless it's off in
+    /// Preferences or was made less than a day ago. Tests make their checks
+    /// themselves.
+    fn start_update_check(&self, window: &MainWindow, settings: &Settings) {
+        if cfg!(test) || self.imp().update_check_started.replace(true) || !settings.check_for_updates {
+            return;
+        }
+        if !crate::updates::State::load().check_due(crate::updates::now()) {
+            return;
+        }
+        let window = window.downgrade();
+        glib::timeout_add_seconds_local_once(5, move || {
+            if let Some(window) = window.upgrade() {
+                window.check_for_updates(false);
+            }
+        });
     }
 
     fn show_about_dialog(&self) {
@@ -333,6 +353,8 @@ mod imp {
         pub vim_keys: std::cell::Cell<bool>,
         /// The actions given shortcuts last.
         pub shortcut_actions: RefCell<std::collections::BTreeSet<String>>,
+        /// Set once the day's check for a newer version has been considered.
+        pub update_check_started: std::cell::Cell<bool>,
     }
 
     #[glib::object_subclass]

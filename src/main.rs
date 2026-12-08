@@ -5,6 +5,7 @@ mod scripts;
 mod editor;
 mod lsp;
 mod ui;
+mod updates;
 mod utils;
 
 use app::IndiEditApp;

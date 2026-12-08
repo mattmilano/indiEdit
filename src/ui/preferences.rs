@@ -582,6 +582,7 @@ impl PreferencesDialog {
         Self::build_new_documents_section(&page, settings);
         Self::build_saving_section(&page, settings);
         Self::build_session_section(&page, settings);
+        Self::build_updates_section(&page, settings);
 
         scrolled.set_child(Some(&page));
 
@@ -676,6 +677,36 @@ impl PreferencesDialog {
             s.session_restore = btn.is_active();
             let _ = s.save();
         });
+
+        frame.set_child(Some(&content));
+        page.append(&frame);
+    }
+
+    fn build_updates_section(page: &gtk4::Box, settings: &Rc<RefCell<Settings>>) {
+        let frame = gtk4::Frame::new(Some("Updates"));
+        let content = gtk4::Box::new(gtk4::Orientation::Vertical, 8);
+        content.set_margin_all(12);
+
+        let check = gtk4::CheckButton::with_label("Check for a new version of indiEdit once a day");
+        check.set_active(settings.borrow().check_for_updates);
+        content.append(&check);
+        let settings_clone = settings.clone();
+        check.connect_toggled(move |btn| {
+            let mut s = settings_clone.borrow_mut();
+            s.check_for_updates = btn.is_active();
+            let _ = s.save();
+        });
+
+        let about = gtk4::Label::new(Some(
+            "indiEdit reads a short file from indomitusgroup.com saying which version is the newest. \
+             Nothing about you or your documents is sent, and nothing is installed: a new version is \
+             offered with a link to its download page. Help \u{25b8} Check for Updates looks whenever you ask.",
+        ));
+        about.set_wrap(true);
+        about.set_xalign(0.0);
+        about.set_max_width_chars(60);
+        about.add_css_class("dim-label");
+        content.append(&about);
 
         frame.set_child(Some(&content));
         page.append(&frame);

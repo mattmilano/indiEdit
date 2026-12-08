@@ -151,6 +151,7 @@ fn widgets() {
     check_down_after_paste();
     check_file_dialog_folders();
     check_support_page();
+    check_update_check();
 }
 
 /// File dialogs start in the folder a file was last opened from, never in a
@@ -240,7 +241,15 @@ fn check_support_page() {
     let support = entries.iter().find(|e| e.label == "Help \u{25b8} Support indiEdit").expect("in the Help menu");
     assert_eq!(support.action, "win.support");
     let labels: Vec<&str> = entries.iter().filter(|e| e.label.starts_with("Help \u{25b8}")).map(|e| e.label.as_str()).collect();
-    assert_eq!(labels, ["Help \u{25b8} Keyboard Shortcuts", "Help \u{25b8} Support indiEdit", "Help \u{25b8} About indiEdit"]);
+    assert_eq!(
+        labels,
+        [
+            "Help \u{25b8} Keyboard Shortcuts",
+            "Help \u{25b8} Check for Updates",
+            "Help \u{25b8} Support indiEdit",
+            "Help \u{25b8} About indiEdit"
+        ]
+    );
 
     assert!(super::main_window::MainWindow::opened_pages_for_test().is_empty());
     gtk4::prelude::WidgetExt::activate_action(&window, "win.support", None).unwrap();
@@ -249,6 +258,145 @@ fn check_support_page() {
         super::main_window::MainWindow::opened_pages_for_test(),
         ["https://donate.stripe.com/4gM8wQ3ew5LgbGP8Nwew809"]
     );
+
+    window.close();
+    pump(100);
+}
+
+/// The check for a newer version: latest.json read (from a local server here)
+/// off the main thread; a newer version offered in a banner under the menus,
+/// whose Download opens its page and whose Skip This Version keeps the day's
+/// check from offering it again; Help > Check for Updates always answering;
+/// and the banner kept out of focus mode until it's left.
+fn check_update_check() {
+    use crate::updates::{current_version, serve_once, State};
+    let tree = TempTree::new(&[]);
+    crate::config::use_config_dir(tree.path().join("config"));
+    let app = crate::app::IndiEditApp::new("com.indomitusgroup.indiedit.updates");
+    app.set_flags(gtk4::gio::ApplicationFlags::NON_UNIQUE);
+    app.register(gtk4::gio::Cancellable::NONE).unwrap();
+    let window = super::main_window::MainWindow::new(&app, &Settings { session_restore: false, ..Settings::default() });
+    window.present();
+    pump(100);
+    let (shown, [download, skip, close]) = window.update_banner_for_test();
+    assert_eq!(shown, None, "no banner until there's a newer version");
+
+    let newer = r#"{"version": "99.0.0", "url": "https://www.indomitusgroup.com/indiedit#download", "notes": "Big things."}"#;
+    // Serve latest.json once, check, and wait for the answer.
+    let check = |status: &str, body: &str, asked: bool| {
+        let (url, server) = serve_once(status, body);
+        super::main_window::MainWindow::set_update_url_for_test(&url);
+        window.check_for_updates(asked);
+        for _ in 0..200 {
+            pump(10);
+            if !window.update_checking_for_test() {
+                break;
+            }
+        }
+        assert!(!window.update_checking_for_test(), "the check finished");
+        server.join().unwrap();
+        pump(50);
+    };
+    // The messages shown since, closed (windows other tests left are not).
+    let earlier = gtk4::Window::list_toplevels();
+    let take_alerts = || -> Vec<String> {
+        let mut texts = Vec::new();
+        for top in gtk4::Window::list_toplevels() {
+            if earlier.contains(&top) {
+                continue;
+            }
+            let Ok(top) = top.downcast::<gtk4::Window>() else { continue };
+            if !top.is_visible() || top.is::<super::main_window::MainWindow>() {
+                continue;
+            }
+            let mut labels = Vec::new();
+            let mut stack = vec![top.clone().upcast::<gtk4::Widget>()];
+            while let Some(widget) = stack.pop() {
+                if let Some(label) = widget.downcast_ref::<gtk4::Label>() {
+                    labels.push(label.text().to_string());
+                }
+                let mut child = widget.first_child();
+                while let Some(c) = child {
+                    child = c.next_sibling();
+                    stack.push(c);
+                }
+            }
+            texts.push(labels.join(" | "));
+            top.destroy();
+        }
+        pump(50);
+        texts
+    };
+
+    // The day's check finds a newer version.
+    check("200 OK", newer, false);
+    let title = format!("indiEdit 99.0.0 is available (you have {})", current_version());
+    assert_eq!(window.update_banner_for_test().0, Some((title.clone(), "Big things.".to_string())));
+    assert!(State::load().last_check.is_some(), "the check is remembered");
+    assert!(take_alerts().is_empty(), "the day's check says nothing else");
+    // Download: its page, in the browser.
+    download.emit_clicked();
+    assert_eq!(window.update_banner_for_test().0, None);
+    assert_eq!(
+        super::main_window::MainWindow::opened_pages_for_test().last().map(String::as_str),
+        Some("https://www.indomitusgroup.com/indiedit#download")
+    );
+
+    // Skip This Version: not offered by the day's check again...
+    check("200 OK", newer, false);
+    assert!(window.update_banner_for_test().0.is_some());
+    skip.emit_clicked();
+    assert_eq!(window.update_banner_for_test().0, None);
+    assert_eq!(State::load().skipped.as_deref(), Some("99.0.0"));
+    check("200 OK", newer, false);
+    assert_eq!(window.update_banner_for_test().0, None, "skipped");
+    // ...but Help > Check for Updates offers it, and closing it just hides it.
+    check("200 OK", newer, true);
+    assert_eq!(window.update_banner_for_test().0, Some((title, "Big things.".to_string())));
+    close.emit_clicked();
+    assert_eq!(window.update_banner_for_test().0, None);
+    assert_eq!(State::load().skipped.as_deref(), Some("99.0.0"), "still skipped");
+    // A later one is offered again.
+    check("200 OK", r#"{"version": "99.0.1"}"#, false);
+    let (shown, _) = window.update_banner_for_test();
+    let (title, notes) = shown.expect("offered");
+    assert!(title.starts_with("indiEdit 99.0.1 is available"), "{title}");
+    assert_eq!(notes, "", "no notes, no notes line");
+    close.emit_clicked();
+
+    // Up to date, asked: it says so.
+    let same = format!(r#"{{"version": "{}"}}"#, current_version());
+    check("200 OK", &same, true);
+    assert_eq!(window.update_banner_for_test().0, None);
+    let alerts = take_alerts();
+    assert_eq!(alerts.len(), 1, "{alerts:?}");
+    assert!(alerts[0].contains("indiEdit Is Up to Date"), "{alerts:?}");
+    assert!(alerts[0].contains(&format!("You have indiEdit {}, the newest version.", current_version())), "{alerts:?}");
+    // Unreachable: asked, why; not asked, nothing.
+    check("404 Not Found", "", true);
+    let alerts = take_alerts();
+    assert!(alerts.len() == 1 && alerts[0].contains("Could Not Check for Updates"), "{alerts:?}");
+    assert!(alerts[0].contains("The server has no version information for indiEdit."), "{alerts:?}");
+    check("500 Internal Server Error", "", false);
+    assert!(take_alerts().is_empty());
+    assert_eq!(window.update_banner_for_test().0, None);
+
+    // In focus mode, the banner waits until it's left.
+    window.set_focus_mode(true);
+    pump(100);
+    check("200 OK", r#"{"version": "99.1.0", "notes": "Later."}"#, false);
+    assert_eq!(window.update_banner_for_test().0, None, "not in focus mode");
+    window.set_focus_mode(false);
+    pump(100);
+    let (shown, _) = window.update_banner_for_test();
+    assert_eq!(shown.map(|(_, notes)| notes).as_deref(), Some("Later."));
+    // And one showing when focus mode begins is hidden for it, then back.
+    window.set_focus_mode(true);
+    pump(100);
+    assert_eq!(window.update_banner_for_test().0, None);
+    window.set_focus_mode(false);
+    pump(100);
+    assert!(window.update_banner_for_test().0.is_some());
 
     window.close();
     pump(100);

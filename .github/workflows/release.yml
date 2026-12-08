@@ -3,11 +3,13 @@ name: Release
 # Pushing a version tag builds indiEdit's packages and publishes them as that
 # version's release on GitHub:
 #
-#   git tag v0.6.0 && git push origin v0.6.0
+#   git tag v0.6.1 && git push origin v0.6.1
 #
 # The tag must be the version in meson.build (and Cargo.toml), with a "v".
 # The release notes are that version's notes in the AppStream metadata
-# (data/com.indomitusgroup.indiedit.metainfo.xml.in).
+# (data/com.indomitusgroup.indiedit.metainfo.xml.in). The release also has
+# latest.json, for downloads.indomitusgroup.com/indiedit/ beside the
+# packages: from there it tells indiEdit that this version is out.
 #
 # Run by hand instead (Actions > Release > Run workflow), it builds the
 # packages from the branch chosen and keeps them with the run, under
@@ -71,6 +73,12 @@ jobs:
           cd dist
           sha256sum -- * > SHA256SUMS
           cat SHA256SUMS
+
+      - name: latest.json
+        run: |
+          version=$(sed -n "s/^ *version: *'\([^']*\)'.*/\1/p" meson.build | head -n 1)
+          python3 build-aux/release-notes.py --latest-json "$version" > dist/latest.json
+          cat dist/latest.json
 
       - name: Keep the packages with the run
         uses: actions/upload-artifact@v6

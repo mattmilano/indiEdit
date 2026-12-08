@@ -81,6 +81,8 @@ pub struct Settings {
     pub last_open_folder: Option<std::path::PathBuf>,
     /// Whether file dialogs show hidden files, as the user last left them.
     pub file_dialog_show_hidden: bool,
+    /// Look once a day for a newer version of indiEdit (see `updates`).
+    pub check_for_updates: bool,
 }
 
 impl Default for Settings {
@@ -132,6 +134,7 @@ impl Default for Settings {
             spell_language: String::new(),
             last_open_folder: None,
             file_dialog_show_hidden: false,
+            check_for_updates: true,
         }
     }
 }

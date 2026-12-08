@@ -1,6 +1,6 @@
 [package]
 name = "indiedit"
-version = "0.6.0"
+version = "0.6.1"
 edition = "2021"
 authors = ["Indomitus Group"]
 description = "A high-performance text editor for Linux"
@@ -34,6 +34,8 @@ libc = "0.2"
 futures-channel = "0.3"
 spellbook = "0.4"
 pulldown-cmark = { version = "0.13.6", default-features = false, features = ["html"] }
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "platform-verifier"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 
 [build-dependencies]
 glib-build-tools = "0.20"
