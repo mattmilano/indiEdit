@@ -1917,8 +1917,8 @@ impl EditorView {
         self.git_refresh();
     }
 
-    /// Save to `path` in the document's format. The file is replaced in one
-    /// step, so a failure part way through leaves the old version intact.
+    /// Save to `path` in the document's format. A failure part way through
+    /// leaves the file as it was (see `safe_write`).
     pub fn save_file(&self, path: &Path) -> Result<(), Box<dyn std::error::Error>> {
         let current = self.imp().file_path.borrow().clone();
         if current.as_deref() != Some(path) {
@@ -1933,13 +1933,8 @@ impl EditorView {
         }
         self.apply_save_rules();
         let bytes = codec::encode(&self.text(), &self.format())?;
-        gio::File::for_path(path).replace_contents(
-            &bytes,
-            None,
-            false,
-            gio::FileCreateFlags::NONE,
-            gio::Cancellable::NONE,
-        )?;
+        // In one step: a failure part way leaves the file as it was.
+        super::safe_write::write(path, &bytes)?;
 
         self.imp().file_path.replace(Some(path.to_path_buf()));
         // The file now holds exactly what was saved.
@@ -1983,6 +1978,22 @@ impl EditorView {
             return false;
         };
         matches!(disk::compare(&path, &known), disk::Change::Modified(..))
+    }
+
+    /// Say `message` in the banner above the document, with an OK button.
+    pub fn show_message_banner(&self, message: &str) {
+        self.show_banner(message, vec![dismiss_action()]);
+    }
+
+    /// Whether the document's file has gone since it was opened or saved
+    /// (deleted, or moved away by another program). Saving now would bring
+    /// it back.
+    pub fn missing_on_disk(&self) -> bool {
+        let (Some(path), Some(known)) = (self.imp().file_path.borrow().clone(), self.imp().disk_state.get())
+        else {
+            return false;
+        };
+        self.imp().deleted_at.get().is_some() || matches!(disk::compare(&path, &known), disk::Change::Missing)
     }
 
     /// Look for changes to the file on disk and respond to them: reload a

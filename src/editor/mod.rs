@@ -14,6 +14,7 @@ pub mod folding;
 pub mod indent;
 pub mod markup;
 pub mod replace;
+pub mod safe_write;
 pub mod snippets;
 pub mod snippet_view;
 pub mod macros;

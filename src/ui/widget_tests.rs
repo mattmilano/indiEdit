@@ -152,6 +152,7 @@ fn widgets() {
     check_file_dialog_folders();
     check_support_page();
     check_update_check();
+    check_auto_save_safety();
 }
 
 /// File dialogs start in the folder a file was last opened from, never in a
@@ -400,6 +401,45 @@ fn check_update_check() {
 
     window.close();
     pump(100);
+}
+
+/// Auto-save never brings back a file another program deleted, and says so
+/// in the document when it can't save one (which is left as it was).
+fn check_auto_save_safety() {
+    let tree = TempTree::new(&[]);
+    tree.write("gone.txt", "theirs\n");
+    tree.write("full.txt", "before\n");
+    let tabs = TabView::new(&Settings::default());
+    let window = gtk4::Window::new();
+    window.set_child(Some(&tabs));
+    window.present();
+
+    // Deleted by another program while it has unsaved changes.
+    tabs.open_file(&tree.path().join("gone.txt"));
+    let gone = tabs.current_editor().unwrap();
+    type_at_end(&gone, "mine\n");
+    std::fs::remove_file(tree.path().join("gone.txt")).unwrap();
+    assert_eq!(tabs.auto_save(), 0, "auto-save saved a deleted file");
+    assert!(!tree.path().join("gone.txt").exists(), "auto-save brought a deleted file back");
+    assert!(gone.is_modified(), "the changes are still unsaved");
+
+    // A save that fails.
+    tabs.open_file(&tree.path().join("full.txt"));
+    let full = tabs.current_editor().unwrap();
+    type_at_end(&full, "more\n");
+    crate::editor::safe_write::fail_writes_for_test(true);
+    let saved = tabs.auto_save();
+    crate::editor::safe_write::fail_writes_for_test(false);
+    assert_eq!(saved, 0);
+    let banner = full.banner_text().unwrap_or_default();
+    assert!(banner.contains("Auto-save couldn't save this document") && banner.contains("no space left"), "{banner}");
+    assert_eq!(std::fs::read_to_string(tree.path().join("full.txt")).unwrap(), "before\n");
+    assert!(full.is_modified());
+    // Once it can, it saves.
+    assert_eq!(tabs.auto_save(), 1);
+    assert_eq!(std::fs::read_to_string(tree.path().join("full.txt")).unwrap(), "before\nmore\n");
+    window.close();
+    pump(50);
 }
 
 /// Down after a paste goes straight down from where the paste left the

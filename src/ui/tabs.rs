@@ -522,9 +522,10 @@ impl TabView {
             if editor.save_risk().is_some() {
                 continue;
             }
-            if editor.changed_on_disk() {
-                // Never overwrite another program's changes unasked; make
-                // sure the user hears about them instead.
+            if editor.changed_on_disk() || editor.missing_on_disk() {
+                // Never overwrite another program's changes unasked, nor
+                // bring back a file it deleted or moved; make sure the user
+                // hears about them instead.
                 editor.check_disk();
                 continue;
             }
@@ -533,9 +534,15 @@ impl TabView {
                     log::debug!("Auto-saved {:?}", path);
                     saved += 1;
                 }
-                // Reported quietly: a dialog every interval would be worse
-                // than the failure. The tab keeps its unsaved marker.
-                Err(e) => log::warn!("Auto-save of {:?} failed: {}", path, e),
+                // Said in the document rather than in a dialog every
+                // interval. The tab keeps its unsaved marker, and the
+                // file is as it was (see safe_write).
+                Err(e) => {
+                    log::warn!("Auto-save of {:?} failed: {}", path, e);
+                    editor.show_message_banner(&format!(
+                        "Auto-save couldn't save this document ({e}). Your changes are still here, not saved."
+                    ));
+                }
             }
         }
         saved

@@ -10,7 +10,6 @@
 //! This module is UI-free and unit-tested.
 
 use crate::editor::codec;
-use gio::prelude::*;
 use regex::{NoExpand, Regex};
 use std::path::Path;
 
@@ -78,10 +77,8 @@ pub fn replace_in_file(path: &Path, re: &Regex, with: &Replacement) -> Result<us
         return Ok(0);
     }
     let new_bytes = codec::encode(&text, &decoded.format).map_err(|e| e.to_string())?;
-    // Replaced in one step, as a save is, so a failure leaves the old file.
-    gio::File::for_path(path)
-        .replace_contents(&new_bytes, None, false, gio::FileCreateFlags::NONE, gio::Cancellable::NONE)
-        .map_err(|e| e.to_string())?;
+    // Written as a save is, so a failure leaves the file as it was.
+    super::safe_write::write(path, &new_bytes).map_err(|e| e.to_string())?;
     Ok(count)
 }
 
