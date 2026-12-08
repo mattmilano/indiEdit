@@ -413,14 +413,16 @@ impl TabView {
         let name = self.save_as_name(editor);
 
         let dialog = gtk4::FileDialog::builder().title("Save As").modal(true).build();
-        if let Some(folder) = folder {
+        if let Some(folder) = &folder {
             dialog.set_initial_folder(Some(&gio::File::for_path(folder)));
         }
         dialog.set_initial_name(Some(name.as_str()));
+        crate::ui::file_dialogs::before();
 
         let tab_view = self.clone();
         let editor = editor.clone();
         dialog.save(self.parent_window().as_ref(), gio::Cancellable::NONE, move |result| {
+            crate::ui::file_dialogs::after(folder.as_deref());
             match result.ok().and_then(|file| file.path()) {
                 Some(path) => done(tab_view.save_reporting_errors(&editor, &path)),
                 // Dismissing the dialog is how the user cancels.

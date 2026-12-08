@@ -272,11 +272,13 @@ impl Sidebar {
             .modal(true)
             .build();
 
+        crate::ui::file_dialogs::before();
         let sidebar = self.clone();
         dialog.select_folder(
             gtk4::Window::NONE,
             gio::Cancellable::NONE,
             move |result| {
+                crate::ui::file_dialogs::after(None);
                 if let Ok(folder) = result {
                     if let Some(path) = folder.path() {
                         sidebar.set_root_path(&path);

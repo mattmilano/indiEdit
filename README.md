@@ -81,6 +81,12 @@ break added on saving; see below.)
   text back) or keep your version. Saving never silently overwrites another
   program's changes, and a file that is deleted or moved is flagged.
   Document ▸ Reload from Disk reads a file again at any time.
+- **Open and Save As**: the Open dialog starts in the folder you last opened
+  a file from with it (before there is one, the current document's folder);
+  Save As starts in the document's own folder, or there for a new one.
+  Hidden files show in them as you last left them (Ctrl+H in the dialog):
+  a dialog that starts inside a hidden folder such as `~/.config` doesn't
+  change that.
 - **Unsaved Work**: closing a tab or window, or quitting, offers to save every
   document with unsaved changes first. Saves replace the file in a single step,
   so a failure part way through leaves the previous version intact.
@@ -446,8 +452,9 @@ another program (after committing or switching branch in a terminal, say).
   Undo takes the change back.
 - **Scripts**: any executable file in the `scripts` folder of the
   configuration folder (`~/.config/indiedit/scripts`; Tools ▸ Open Scripts
-  Folder makes it, with an example) is a command in Tools ▸ Scripts and the
-  palette, written in any language. It is given the selection (or the
+  Folder opens it in your file manager, making it the first time with an
+  example script) is a command in Tools ▸ Scripts and the palette, written
+  in any language. It is given the selection (or the
   document) on its input, and what it prints goes where it says. Comments
   near its top say so:
 
@@ -471,7 +478,8 @@ another program (after committing or switching branch in a terminal, say).
   said is shown in the Output tab. Scripts run on saving (linters, uploads,
   notifications) report in the status bar or the Output tab rather than
   change the document.
-- **Plugins**: a folder in `~/.config/indiedit/plugins` with a
+- **Plugins**: a folder in `~/.config/indiedit/plugins` (Tools ▸ Open
+  Plugins Folder opens it, with a README the first time) with a
   `plugin.toml` naming its commands, so a set of them can be shared, or
   cloned with Git, as one:
 

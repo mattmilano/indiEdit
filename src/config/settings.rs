@@ -76,6 +76,11 @@ pub struct Settings {
     /// The dictionary to check with, such as "en_GB"; empty for the one of
     /// the user's language.
     pub spell_language: String,
+    /// The folder a file was last opened from with the Open dialog, where
+    /// the next one starts.
+    pub last_open_folder: Option<std::path::PathBuf>,
+    /// Whether file dialogs show hidden files, as the user last left them.
+    pub file_dialog_show_hidden: bool,
 }
 
 impl Default for Settings {
@@ -125,6 +130,8 @@ impl Default for Settings {
             snippets: true,
             spell_check: true,
             spell_language: String::new(),
+            last_open_folder: None,
+            file_dialog_show_hidden: false,
         }
     }
 }

@@ -2696,18 +2696,27 @@ impl MainWindow {
             .modal(true)
             .build();
 
-        if let Some(dir) = self.start_folder() {
-            dialog.set_initial_folder(Some(&gio::File::for_path(&dir)));
+        let start = self.start_folder();
+        if let Some(dir) = &start {
+            dialog.set_initial_folder(Some(&gio::File::for_path(dir)));
         }
+        crate::ui::file_dialogs::before();
 
         let window = self.clone();
         dialog.open_multiple(Some(self), gio::Cancellable::NONE, move |result| {
+            crate::ui::file_dialogs::after(start.as_deref());
             match result {
                 Ok(files) => {
                     for i in 0..files.n_items() {
                         if let Some(file) = files.item(i).and_downcast::<gio::File>() {
                             match file.path() {
-                                Some(path) if path.is_file() => window.open_file(&path),
+                                Some(path) if path.is_file() => {
+                                    // The next Open dialog starts here.
+                                    if i == 0 {
+                                        crate::ui::file_dialogs::remember_open_folder(&path);
+                                    }
+                                    window.open_file(&path)
+                                }
                                 Some(_) => {}
                                 // On a server the file chooser reached.
                                 None => window.open_location(&file.uri()),
@@ -2721,15 +2730,22 @@ impl MainWindow {
         });
     }
 
-    /// The folder a file dialog should start in: the sidebar's current
-    /// directory when there is one, otherwise the home directory.
-    fn start_folder(&self) -> Option<PathBuf> {
-        if let Some(sidebar) = self.imp().sidebar.borrow().as_ref() {
-            if let Some(dir) = sidebar.current_directory() {
-                return Some(dir);
-            }
+    /// The folder a file dialog starts in: the one a file was last opened
+    /// from with the Open dialog; before there is one, the current
+    /// document's folder, the sidebar's, or the home folder, passing over
+    /// hidden ones (see file_dialogs).
+    pub(crate) fn start_folder(&self) -> Option<PathBuf> {
+        use crate::ui::file_dialogs::{is_hidden, last_open_folder};
+        if let Some(folder) = last_open_folder() {
+            return Some(folder);
         }
-        dirs::home_dir()
+        let document = self.current_editor().and_then(|e| e.file_path()).and_then(|p| p.parent().map(Path::to_path_buf));
+        let sidebar = self.imp().sidebar.borrow().as_ref().and_then(|s| s.current_directory());
+        document
+            .into_iter()
+            .chain(sidebar)
+            .find(|folder| folder.is_dir() && !is_hidden(folder))
+            .or_else(dirs::home_dir)
     }
 
     fn save_current_file(&self) {
@@ -3539,30 +3555,67 @@ impl MainWindow {
         self.imp().scripts_monitors.replace(monitors);
     }
 
-    /// Show the scripts (or plugins) folder in the sidebar, making it (and an
-    /// example script) the first time.
-    fn open_scripts_folder(&self, plugins: bool) {
+    /// Open the scripts (or plugins) folder in the file manager, making it
+    /// the first time, with an example script (or a README saying what a
+    /// plugin is) in it.
+    pub(crate) fn open_scripts_folder(&self, plugins: bool) {
         let folder = if plugins { crate::scripts::plugins_folder() } else { crate::scripts::scripts_folder() };
         if let Err(e) = std::fs::create_dir_all(&folder) {
             self.show_message("Scripts", &format!("{} could not be made: {}", folder.display(), e));
             return;
         }
-        if !plugins {
+        let empty = std::fs::read_dir(&folder).map(|mut d| d.next().is_none()).unwrap_or(false);
+        if empty && plugins {
+            let _ = std::fs::write(folder.join("README.md"), crate::scripts::PLUGINS_README);
+        } else if empty {
+            use std::os::unix::fs::PermissionsExt;
             let example = folder.join("sort-lines-example.sh");
-            let empty = std::fs::read_dir(&folder).map(|mut d| d.next().is_none()).unwrap_or(false);
-            if empty {
-                use std::os::unix::fs::PermissionsExt;
-                if std::fs::write(&example, crate::scripts::EXAMPLE).is_ok() {
-                    let _ = std::fs::set_permissions(&example, std::fs::Permissions::from_mode(0o755));
-                }
-            }
-            if example.is_file() {
-                self.open_file(&example);
+            if std::fs::write(&example, crate::scripts::EXAMPLE).is_ok() {
+                let _ = std::fs::set_permissions(&example, std::fs::Permissions::from_mode(0o755));
             }
         }
-        self.set_sidebar_path(&folder);
         self.watch_scripts();
         self.load_scripts();
+        self.show_folder(&folder);
+        self.notice(if plugins {
+            "Plugins folder opened: each plugin is a folder in it with a plugin.toml (see its README.md)"
+        } else {
+            "Scripts folder opened: every executable file in it is a command in Tools \u{2192} Scripts"
+        });
+    }
+
+    /// Show `folder` in the file manager.
+    #[cfg(not(test))]
+    fn show_folder(&self, folder: &Path) {
+        let launcher = gtk4::FileLauncher::new(Some(&gio::File::for_path(folder)));
+        let window = self.downgrade();
+        let shown = folder.to_path_buf();
+        launcher.launch(Some(self), gio::Cancellable::NONE, move |result| {
+            if let (Err(e), Some(window)) = (result, window.upgrade()) {
+                window.show_message("Could Not Open the Folder", &format!("{}: {}", shown.display(), e.message()));
+            }
+        });
+    }
+
+    /// The folders shown in the file manager, for tests (which open none).
+    #[cfg(test)]
+    fn show_folder(&self, folder: &Path) {
+        SHOWN_FOLDERS.with(|shown| shown.borrow_mut().push(folder.to_path_buf()));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_sidebar_path_for_test(&self, path: &Path) {
+        self.set_sidebar_path(path);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn sidebar_path_for_test(&self) -> Option<PathBuf> {
+        self.imp().sidebar.borrow().as_ref().and_then(|s| s.current_directory())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn shown_folders_for_test() -> Vec<PathBuf> {
+        SHOWN_FOLDERS.with(|shown| shown.borrow().clone())
     }
 
     /// The details of the current document, for a script.
@@ -6688,6 +6741,11 @@ fn same_file(a: &Path, b: &Path) -> bool {
             (Ok(a), Ok(b)) => a == b,
             _ => false,
         }
+}
+
+#[cfg(test)]
+thread_local! {
+    static SHOWN_FOLDERS: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
 }
 
 /// A window's size, whether it is maximized, and where it is.

@@ -309,6 +309,33 @@ pub fn all() -> (Vec<Command>, Vec<(String, String)>) {
     (commands, problems)
 }
 
+/// The README written to the plugins folder the first time it is opened, to
+/// say what goes in it.
+pub const PLUGINS_README: &str = "indiEdit plugins
+================
+
+Each plugin is a folder here with a plugin.toml naming its commands, so a
+set of commands can be shared, or cloned with Git, as one. For example, a
+folder called json with this plugin.toml in it:
+
+    name = \"JSON\"
+    [[command]]
+    name = \"Format JSON\"
+    run = \"python3 -m json.tool --indent 2\"
+    output = \"replace\"
+    languages = [\"json\"]
+    shortcut = \"<Control><Alt>j\"
+
+Its commands are listed in Tools > Scripts and in the command palette, given
+the selection (or the whole document) on their input, and what they print
+goes where output says: replace, document, insert, new, notice, panel,
+clipboard, or nothing. Programs named by a path are run from the plugin's
+folder. indiEdit reads plugins again as soon as this folder changes.
+
+For a single command, a script is simpler: any executable file in the
+scripts folder (Tools > Open Scripts Folder) is one.
+";
+
 /// An example script, written to the scripts folder the first time it is
 /// opened, to show how they work.
 pub const EXAMPLE: &str = "#!/bin/sh

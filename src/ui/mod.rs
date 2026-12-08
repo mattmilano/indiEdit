@@ -1,4 +1,5 @@
 pub(crate) mod build_panel;
+pub(crate) mod file_dialogs;
 mod main_window;
 mod sidebar;
 mod tabs;

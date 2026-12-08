@@ -149,6 +149,80 @@ fn widgets() {
     check_focus_mode();
     check_text_menu_shortcuts();
     check_down_after_paste();
+    check_file_dialog_folders();
+}
+
+/// File dialogs start in the folder a file was last opened from, never in a
+/// hidden folder otherwise; hidden files are shown as the user last left
+/// them; and Tools > Open Scripts/Plugins Folder open the folder in the file
+/// manager, leaving the sidebar alone.
+fn check_file_dialog_folders() {
+    use super::file_dialogs::{after_now, before, choosers_show_hidden, remember_open_folder, set_choosers_show_hidden};
+    let tree = TempTree::new(&["Articles/draft.md", "Notes/todo.txt", ".config/hidden/x.txt"]);
+    crate::config::use_config_dir(tree.path().join("config"));
+    let app = crate::app::IndiEditApp::new("com.indomitusgroup.indiedit.dialogfolders");
+    app.set_flags(gtk4::gio::ApplicationFlags::NON_UNIQUE);
+    app.register(gtk4::gio::Cancellable::NONE).unwrap();
+    let window = super::main_window::MainWindow::new(&app, &Settings { session_restore: false, ..Settings::default() });
+    window.present();
+    pump(100);
+
+    // The sidebar in a hidden folder, nothing opened yet: not there.
+    let hidden = tree.path().join(".config/hidden");
+    window.set_sidebar_path_for_test(&hidden);
+    assert_eq!(window.start_folder(), dirs::home_dir());
+    // A document open: its folder.
+    window.open_file(&tree.path().join("Articles/draft.md"));
+    pump(100);
+    assert_eq!(window.start_folder(), Some(tree.path().join("Articles")));
+    // A file opened with the Open dialog: its folder, from then on.
+    remember_open_folder(&tree.path().join("Notes/todo.txt"));
+    assert_eq!(window.start_folder(), Some(tree.path().join("Notes")));
+    // Even one in a hidden folder, opened from there on purpose.
+    remember_open_folder(&hidden.join("x.txt"));
+    assert_eq!(window.start_folder(), Some(hidden.clone()));
+    remember_open_folder(&tree.path().join("Notes/todo.txt"));
+
+    // Hidden files: hidden at first, whatever the choosers were left at.
+    set_choosers_show_hidden(true);
+    before();
+    assert!(!choosers_show_hidden().is_empty());
+    assert!(choosers_show_hidden().iter().all(|shown| !shown));
+    // Shown by a chooser that started in a hidden folder: not the user's choice.
+    set_choosers_show_hidden(true);
+    after_now(Some(&hidden));
+    before();
+    assert!(choosers_show_hidden().iter().all(|shown| !shown));
+    // Shown (Ctrl+H) in one that started in an ordinary folder: kept.
+    set_choosers_show_hidden(true);
+    after_now(Some(&tree.path().join("Notes")));
+    assert!(Settings::load().file_dialog_show_hidden);
+    before();
+    assert!(choosers_show_hidden().iter().all(|shown| *shown));
+    // And hidden again the same way.
+    set_choosers_show_hidden(false);
+    after_now(Some(&tree.path().join("Notes")));
+    assert!(!Settings::load().file_dialog_show_hidden);
+
+    // Tools > Open Scripts Folder / Open Plugins Folder.
+    let tabs_before = window.editors_for_test().len();
+    window.open_scripts_folder(false);
+    let scripts = crate::scripts::scripts_folder();
+    assert!(scripts.join("sort-lines-example.sh").is_file());
+    window.open_scripts_folder(true);
+    let plugins = crate::scripts::plugins_folder();
+    assert!(plugins.join("README.md").is_file());
+    assert_eq!(super::main_window::MainWindow::shown_folders_for_test(), [scripts.clone(), plugins.clone()]);
+    assert_eq!(window.editors_for_test().len(), tabs_before, "no tabs opened");
+    assert_eq!(window.sidebar_path_for_test(), Some(hidden), "the sidebar left alone");
+    assert_eq!(window.start_folder(), Some(tree.path().join("Notes")), "nor the dialogs' folder changed");
+    // The README is no plugin, and the example is a script.
+    let (commands, problems) = crate::scripts::all();
+    assert!(problems.is_empty(), "{problems:?}");
+    assert!(commands.iter().any(|c| c.name == "Sort Lines (Example)"));
+
+    window.close();
+    pump(100);
 }
 
 /// Down after a paste goes straight down from where the paste left the
