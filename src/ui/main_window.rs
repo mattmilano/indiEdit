@@ -1228,7 +1228,10 @@ impl MainWindow {
 
         let help_menu = gio::Menu::new();
         help_menu.append(Some("Keyboard Shortcuts"), Some("win.show-shortcuts"));
-        help_menu.append(Some("About indiEdit"), Some("app.about"));
+        let help_about = gio::Menu::new();
+        help_about.append(Some("Support indiEdit"), Some("win.support"));
+        help_about.append(Some("About indiEdit"), Some("app.about"));
+        help_menu.append_section(None, &help_about);
         menu.append_submenu(Some("Help"), &help_menu);
 
         self.imp().menu_model.replace(Some(menu.clone()));
@@ -1374,6 +1377,12 @@ impl MainWindow {
         let action_show_shortcuts = gio::ActionEntry::builder("show-shortcuts")
             .activate(|win: &Self, _, _| {
                 win.show_shortcuts_dialog();
+            })
+            .build();
+
+        let action_support = gio::ActionEntry::builder("support")
+            .activate(|win: &Self, _, _| {
+                win.open_web_page(SUPPORT_PAGE);
             })
             .build();
 
@@ -1708,6 +1717,7 @@ impl MainWindow {
             action_next_tab,
             action_prev_tab,
             action_show_shortcuts,
+            action_support,
             action_zoom_in,
             action_zoom_out,
             action_zoom_reset,
@@ -3601,6 +3611,30 @@ impl MainWindow {
     #[cfg(test)]
     fn show_folder(&self, folder: &Path) {
         SHOWN_FOLDERS.with(|shown| shown.borrow_mut().push(folder.to_path_buf()));
+    }
+
+    /// Open `uri` in the web browser. If that fails, say so and give the
+    /// address, so it can be typed into a browser instead.
+    #[cfg(not(test))]
+    fn open_web_page(&self, uri: &str) {
+        let window = self.downgrade();
+        let shown = uri.to_string();
+        gtk4::UriLauncher::new(uri).launch(Some(self), gio::Cancellable::NONE, move |result| {
+            if let (Err(e), Some(window)) = (result, window.upgrade()) {
+                window.show_message("Could Not Open the Web Page", &format!("{}\n\n{shown}", e.message()));
+            }
+        });
+    }
+
+    /// The pages opened in the browser, for tests (which open none).
+    #[cfg(test)]
+    fn open_web_page(&self, uri: &str) {
+        OPENED_PAGES.with(|opened| opened.borrow_mut().push(uri.to_string()));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn opened_pages_for_test() -> Vec<String> {
+        OPENED_PAGES.with(|opened| opened.borrow().clone())
     }
 
     #[cfg(test)]
@@ -6743,9 +6777,14 @@ fn same_file(a: &Path, b: &Path) -> bool {
         }
 }
 
+/// Where Help ▸ Support indiEdit goes: Indomitus Group's donation page for
+/// indiEdit, which takes a card payment of any amount.
+const SUPPORT_PAGE: &str = "https://donate.stripe.com/4gM8wQ3ew5LgbGP8Nwew809";
+
 #[cfg(test)]
 thread_local! {
     static SHOWN_FOLDERS: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
+    static OPENED_PAGES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
 /// A window's size, whether it is maximized, and where it is.

@@ -874,6 +874,13 @@ run it again after changing dependencies. The AppImage also carries the
 copyright files of the system libraries it bundles, under
 `usr/share/doc/`.
 
+## Supporting indiEdit
+
+indiEdit is free, with nothing held back. Help ▸ Support indiEdit opens a
+page where you can give any amount by card, once or as often as you like;
+[indiEdit's web page](https://indomitusgroup.com/indiedit#donate) also takes
+PayPal.
+
 ## Author
 
 [Indomitus Group](https://indomitusgroup.com/indiedit)

@@ -150,6 +150,7 @@ fn widgets() {
     check_text_menu_shortcuts();
     check_down_after_paste();
     check_file_dialog_folders();
+    check_support_page();
 }
 
 /// File dialogs start in the folder a file was last opened from, never in a
@@ -220,6 +221,34 @@ fn check_file_dialog_folders() {
     let (commands, problems) = crate::scripts::all();
     assert!(problems.is_empty(), "{problems:?}");
     assert!(commands.iter().any(|c| c.name == "Sort Lines (Example)"));
+
+    window.close();
+    pump(100);
+}
+
+/// Help > Support indiEdit opens indiEdit's donation page in the browser,
+/// and like any menu command is in the command palette.
+fn check_support_page() {
+    let app = crate::app::IndiEditApp::new("com.indomitusgroup.indiedit.support");
+    app.set_flags(gtk4::gio::ApplicationFlags::NON_UNIQUE);
+    app.register(gtk4::gio::Cancellable::NONE).unwrap();
+    let window = super::main_window::MainWindow::new(&app, &Settings { session_restore: false, ..Settings::default() });
+    window.present();
+    pump(100);
+
+    let entries = super::main_window::palette_entries(&window);
+    let support = entries.iter().find(|e| e.label == "Help \u{25b8} Support indiEdit").expect("in the Help menu");
+    assert_eq!(support.action, "win.support");
+    let labels: Vec<&str> = entries.iter().filter(|e| e.label.starts_with("Help \u{25b8}")).map(|e| e.label.as_str()).collect();
+    assert_eq!(labels, ["Help \u{25b8} Keyboard Shortcuts", "Help \u{25b8} Support indiEdit", "Help \u{25b8} About indiEdit"]);
+
+    assert!(super::main_window::MainWindow::opened_pages_for_test().is_empty());
+    gtk4::prelude::WidgetExt::activate_action(&window, "win.support", None).unwrap();
+    pump(50);
+    assert_eq!(
+        super::main_window::MainWindow::opened_pages_for_test(),
+        ["https://donate.stripe.com/4gM8wQ3ew5LgbGP8Nwew809"]
+    );
 
     window.close();
     pump(100);

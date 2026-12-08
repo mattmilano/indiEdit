@@ -51,6 +51,11 @@
     <color type="primary" scheme_preference="dark">#1a5fb4</color>
   </branding>
   <releases>
+    <release version="0.5.5" date="2026-12-08">
+      <description>
+        <p>Help ▸ Support indiEdit opens a page where you can donate to indiEdit's development.</p>
+      </description>
+    </release>
     <release version="0.5.0" date="2026-12-08">
       <description>
         <p>indiEdit grows into an editor for writers and programmers alike.</p>

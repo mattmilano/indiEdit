@@ -1,6 +1,6 @@
 [package]
 name = "indiedit"
-version = "0.5.0"
+version = "0.5.5"
 edition = "2021"
 authors = ["Indomitus Group"]
 description = "A high-performance text editor for Linux"

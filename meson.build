@@ -1,7 +1,7 @@
 project(
   'indiedit',
   'rust',
-  version: '0.5.0',
+  version: '0.5.5',
   license: 'GPL-3.0-or-later',
   meson_version: '>= 1.0.0',
 )
