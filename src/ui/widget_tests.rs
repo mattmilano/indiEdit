@@ -154,6 +154,7 @@ fn widgets() {
     check_update_check();
     check_auto_save_safety();
     super::lsp_tests::check_folder_trust();
+    check_preview_links();
 }
 
 /// File dialogs start in the folder a file was last opened from, never in a
@@ -441,6 +442,36 @@ fn check_auto_save_safety() {
     assert_eq!(std::fs::read_to_string(tree.path().join("full.txt")).unwrap(), "before\nmore\n");
     window.close();
     pump(50);
+}
+
+/// A link clicked in the preview opens a web page in the browser and a file
+/// in a tab, and nothing else: not a scheme handler, not a program.
+fn check_preview_links() {
+    let tree = TempTree::new(&["notes/other.md"]);
+    tree.write("notes/readme.md", "[docs](https://example.com/docs) [x](evilscheme:payload) [y](other.md)\n");
+    let app = crate::app::IndiEditApp::new("com.indomitusgroup.indiedit.previewlinks");
+    app.set_flags(gtk4::gio::ApplicationFlags::NON_UNIQUE);
+    app.register(gtk4::gio::Cancellable::NONE).unwrap();
+    let window = super::main_window::MainWindow::new(&app, &Settings { session_restore: false, ..Settings::default() });
+    window.present();
+    window.open_file(&tree.path().join("notes/readme.md"));
+    pump(100);
+    let label = window.preview_label_for_test();
+    let opened_before = super::main_window::MainWindow::opened_pages_for_test().len();
+    let click = |href: &str| label.emit_by_name::<bool>("activate-link", &[&href]);
+
+    assert!(click("evilscheme:payload"), "the label's own handler would open it");
+    assert!(click("file:///proc/self/cwd/evil.jar"));
+    assert_eq!(super::main_window::MainWindow::opened_pages_for_test().len(), opened_before, "something opened");
+    assert!(click("https://example.com/docs"));
+    assert_eq!(super::main_window::MainWindow::opened_pages_for_test().last().map(String::as_str), Some("https://example.com/docs"));
+    let tabs = window.editors_for_test().len();
+    assert!(click("other.md"));
+    pump(100);
+    assert_eq!(window.editors_for_test().len(), tabs + 1, "the linked file opened in a tab");
+    assert_eq!(window.current_file_path(), Some(tree.path().join("notes/other.md")));
+    window.close();
+    pump(100);
 }
 
 /// Down after a paste goes straight down from where the paste left the

@@ -94,6 +94,23 @@ pub fn manager() -> Rc<Manager> {
     MANAGER.with(Rc::clone)
 }
 
+/// Open `page` (a web address) in the browser; tests record it instead.
+#[cfg(not(test))]
+fn open_web_page(page: &str) -> bool {
+    gio::AppInfo::launch_default_for_uri(page, None::<&gio::AppLaunchContext>).is_ok()
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static SHOWN_PAGES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+fn open_web_page(page: &str) -> bool {
+    SHOWN_PAGES.with(|shown| shown.borrow_mut().push(page.to_string()));
+    true
+}
+
 /// `language_servers.toml` in the configuration folder.
 pub fn config_path() -> PathBuf {
     crate::config::Settings::config_dir().join("language_servers.toml")
@@ -415,7 +432,16 @@ impl Manager {
                 });
                 opener(&path, position.map(|p| (p, encoding)))
             }
-            _ => gio::AppInfo::launch_default_for_uri(uri, None::<&gio::AppLaunchContext>).is_ok(),
+            // Only a web page goes to the browser. A server (perhaps
+            // started on a stranger's project) mustn't make indiEdit open
+            // whatever a scheme handler, or a file's type, would run.
+            _ => match crate::editor::markup::link_target(uri, None) {
+                crate::editor::markup::LinkTarget::Web(page) if page.starts_with("http") => open_web_page(&page),
+                _ => {
+                    log::info!("Not showing {uri} for a language server: only web pages and files are shown");
+                    false
+                }
+            },
         }
     }
 
@@ -612,5 +638,26 @@ pub fn problem_tally(errors: usize, warnings: usize) -> String {
         (e, 0) => plural(e, "error"),
         (0, w) => plural(w, "warning"),
         (e, w) => format!("{}, {}", plural(e, "error"), plural(w, "warning")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A server asking to show something opens only a web page in the
+    /// browser (and a file in a tab, given a window to open it in).
+    #[test]
+    fn servers_can_open_only_web_pages() {
+        let servers = Manager::new();
+        for uri in ["evilscheme:payload", "file:///proc/self/cwd/evil.jar", "smb://host/share", "javascript:alert(1)", "ms-word:ofe|u|https://x/y.docx", "mailto:a@b.c"] {
+            for external in [true, false] {
+                let params = json!({ "uri": uri, "external": external });
+                assert!(!servers.show_document(Encoding::Utf16, &params), "{uri} was opened");
+            }
+        }
+        assert!(SHOWN_PAGES.with(|shown| shown.borrow().is_empty()));
+        assert!(servers.show_document(Encoding::Utf16, &json!({ "uri": "https://example.com/docs", "external": true })));
+        assert_eq!(SHOWN_PAGES.with(|shown| shown.borrow().clone()), ["https://example.com/docs"]);
     }
 }

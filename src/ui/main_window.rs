@@ -155,6 +155,15 @@ impl MainWindow {
         preview_label.set_yalign(0.0);
         preview_label.set_selectable(true);
         preview_label.set_margin_all(12);
+        // Links are followed here, never by the label's own handler, which
+        // would open any scheme (see markup::link_target).
+        let window = self.downgrade();
+        preview_label.connect_activate_link(move |_, href| {
+            if let Some(window) = window.upgrade() {
+                window.open_preview_link(href);
+            }
+            glib::Propagation::Stop
+        });
         preview_scrolled.set_child(Some(&preview_label));
 
         editor_box.append(&tab_view);
@@ -3637,6 +3646,27 @@ impl MainWindow {
                 window.show_message("Could Not Open the Web Page", &format!("{}\n\n{shown}", e.message()));
             }
         });
+    }
+
+    /// Follow a link clicked in the preview: a web or mail address in the
+    /// browser, a file in a tab (as text, never run), anything else refused
+    /// with a word in the status bar.
+    pub(crate) fn open_preview_link(&self, href: &str) {
+        use crate::editor::markup::{link_target, LinkTarget};
+        match link_target(href, self.current_file_path().as_deref()) {
+            LinkTarget::Web(address) => self.open_web_page(&address),
+            LinkTarget::File(path) if path.is_file() => self.open_file(&path),
+            LinkTarget::File(path) => self.notice(&format!("There's no file {}", path.display())),
+            LinkTarget::Anchor => {}
+            LinkTarget::Refused(what) => {
+                self.notice(&format!("Links to {what} aren't opened from the preview: only web pages, mail addresses and files"))
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn preview_label_for_test(&self) -> gtk4::Label {
+        self.imp().preview_label.borrow().clone().expect("the preview")
     }
 
     /// The pages opened in the browser, for tests (which open none).

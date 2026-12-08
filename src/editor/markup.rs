@@ -8,6 +8,9 @@
 
 use regex::Regex;
 
+/// How many nested quotes and lists the preview draws (see `Pango::prefix`).
+const MOST_NESTING_SHOWN: usize = 8;
+
 /// Escape the three characters that are significant in Pango markup.
 pub fn pango_escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
@@ -72,7 +75,10 @@ impl Pango {
     /// item's first line, if `take_marker`).
     fn prefix(&mut self, take_marker: bool) -> String {
         let mut prefix = String::new();
-        for (i, container) in self.containers.iter().enumerate() {
+        // Only the outermost few are drawn: a line's prefix repeats on every
+        // line, so thousands of nested quotes would make the preview grow
+        // with the square of the file (a 5 KB file made 4 MB of markup).
+        for (i, container) in self.containers.iter().enumerate().take(MOST_NESTING_SHOWN) {
             match container {
                 Container::Quote => prefix.push_str("\u{2502} "),
                 Container::Item { width } => match &self.marker {
@@ -205,7 +211,10 @@ impl Pango {
                 Tag::Strong => self.write("<b>"),
                 Tag::Strikethrough => self.write("<s>"),
                 Tag::Link { dest_url, .. } => {
-                    self.write(&format!("<a href=\"{}\">", pango_escape(&dest_url).replace('"', "&quot;")))
+                    // The title shows, on hovering, where the link really
+                    // leads, whatever its text says.
+                    let target = pango_escape(&dest_url).replace('"', "&quot;");
+                    self.write(&format!("<a href=\"{target}\" title=\"{target}\">"))
                 }
                 Tag::Image { .. } => self.write("<i>["),
                 Tag::FootnoteDefinition(name) => {
@@ -291,13 +300,102 @@ impl Pango {
 }
 
 /// Markdown as HTML, read as the preview reads it (see [`markdown_options`]),
-/// for pasting into what takes rich text. HTML within it passes through, as
-/// Markdown has it.
+/// for pasting into what takes rich text. HTML written in the Markdown comes
+/// out as text, as the preview shows it, so what's pasted is what was seen
+/// (and a file from elsewhere can't slip a script, a hidden block or a
+/// tracking image into an email); links and images keep only web, mail and
+/// relative addresses.
 pub fn markdown_to_html(md: &str) -> String {
+    use pulldown_cmark::{Event, Tag};
     let md = prepared_markdown(md);
+    let events = pulldown_cmark::Parser::new_ext(&md, markdown_options()).map(|event| match event {
+        Event::Html(html) | Event::InlineHtml(html) => Event::Text(html),
+        Event::Start(Tag::Link { link_type, dest_url, title, id }) if !safe_address(&dest_url) => {
+            Event::Start(Tag::Link { link_type, dest_url: "".into(), title, id })
+        }
+        Event::Start(Tag::Image { link_type, dest_url, title, id }) if !safe_address(&dest_url) => {
+            Event::Start(Tag::Image { link_type, dest_url: "".into(), title, id })
+        }
+        other => other,
+    });
     let mut html = String::new();
-    pulldown_cmark::html::push_html(&mut html, pulldown_cmark::Parser::new_ext(&md, markdown_options()));
+    pulldown_cmark::html::push_html(&mut html, events);
     html
+}
+
+/// Whether `address` is a web or mail address, or one relative to the
+/// document (no scheme), rather than `javascript:`, `data:`, `file:` and
+/// the like.
+fn safe_address(address: &str) -> bool {
+    match scheme_of(address) {
+        None => true,
+        Some(scheme) => ["http", "https", "mailto"].contains(&scheme.to_ascii_lowercase().as_str()),
+    }
+}
+
+/// The scheme `address` starts with ("https" in "https://x"), if any.
+fn scheme_of(address: &str) -> Option<&str> {
+    let (scheme, _) = address.trim_start().split_once(':')?;
+    let mut chars = scheme.chars();
+    let starts = chars.next().is_some_and(|c| c.is_ascii_alphabetic());
+    (starts && chars.all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))).then_some(scheme)
+}
+
+/// Where a link clicked in the preview leads.
+#[derive(Debug, PartialEq, Eq)]
+pub enum LinkTarget {
+    /// A web page or mail address, for the browser or mail program.
+    Web(String),
+    /// A file, to open in indiEdit as text (never to run).
+    File(std::path::PathBuf),
+    /// A place in the document itself.
+    Anchor,
+    /// Not opened, and why ("javascript:").
+    Refused(String),
+}
+
+/// What clicking `href` in the preview of the document at `document` does.
+/// Only web and mail addresses leave indiEdit: a link in a file from
+/// elsewhere could otherwise open anything a scheme handler is registered
+/// for, or a downloaded program in whatever runs its type, with link text
+/// saying something else.
+pub fn link_target(href: &str, document: Option<&std::path::Path>) -> LinkTarget {
+    let href = href.trim();
+    if href.chars().any(|c| c.is_control()) {
+        return LinkTarget::Refused("an address with control characters".into());
+    }
+    if href.starts_with('#') {
+        return LinkTarget::Anchor;
+    }
+    match scheme_of(href).map(str::to_ascii_lowercase) {
+        Some(scheme) if ["http", "https", "mailto"].contains(&scheme.as_str()) => {
+            if href.chars().any(char::is_whitespace) {
+                LinkTarget::Refused("an address with spaces".into())
+            } else {
+                LinkTarget::Web(href.to_string())
+            }
+        }
+        Some(scheme) if scheme == "file" => match gtk4::glib::filename_from_uri(href) {
+            Ok((path, _)) => LinkTarget::File(path),
+            Err(_) => LinkTarget::Refused(href.to_string()),
+        },
+        Some(scheme) => LinkTarget::Refused(format!("{scheme}:")),
+        None => {
+            let path = href.split(['#', '?']).next().unwrap_or("");
+            let decoded = gtk4::glib::Uri::unescape_string(path, None::<&str>).map(|s| s.to_string()).unwrap_or_else(|| path.to_string());
+            if decoded.is_empty() {
+                return LinkTarget::Anchor;
+            }
+            let decoded = std::path::PathBuf::from(decoded);
+            if decoded.is_absolute() {
+                return LinkTarget::File(decoded);
+            }
+            match document.and_then(|d| d.parent()) {
+                Some(folder) => LinkTarget::File(folder.join(decoded)),
+                None => LinkTarget::Refused("a file named relative to a document not yet saved".into()),
+            }
+        }
+    }
 }
 
 /// Plain text as HTML: its paragraphs (between blank lines) as paragraphs,
@@ -495,9 +593,69 @@ mod tests {
     #[test]
     fn markdown_links_tables_and_tasks() {
         let out = markdown_to_pango("A [link](https://example.com/?a=1&b=\"2\") here.\n\n| Name | Price |\n|---|---|\n| Plan | $89.99 |\n\n- [x] done\n- [ ] to do\n");
-        assert!(out.contains("<a href=\"https://example.com/?a=1&amp;b=&quot;2&quot;\">link</a>"), "{out}");
+        assert!(out.contains("<a href=\"https://example.com/?a=1&amp;b=&quot;2&quot;\" title=\"https://example.com/?a=1&amp;b=&quot;2&quot;\">link</a>"), "{out}");
         assert!(out.contains("<b>Name</b> \u{2502} <b>Price</b>\nPlan \u{2502} $89.99"), "{out}");
         assert!(out.contains("\u{2611} done") && out.contains("\u{2610} to do"), "{out}");
+    }
+
+    #[test]
+    fn copied_html_is_what_the_preview_shows() {
+        let md = "Hi <img src=\"https://tracker.example/p.gif\"> there.\n\n<script>alert(1)</script>\n\n<div hidden>secret</div>\n\n\
+                  [bad](javascript:alert(1)) [data](data:text/html,x) [ok](https://example.com) [mail](mailto:a@b.c) [rel](notes.md)\n\n\
+                  ![pic](https://example.com/a.png) ![js](javascript:x)\n";
+        let html = markdown_to_html(md);
+        for banned in ["<img src=\"https://tracker", "<script", "<div hidden", "javascript:", "data:text"] {
+            assert!(!html.contains(banned), "{banned} came through:\n{html}");
+        }
+        assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"), "raw HTML is shown as text:\n{html}");
+        for kept in ["href=\"https://example.com\"", "href=\"mailto:a@b.c\"", "href=\"notes.md\"", "src=\"https://example.com/a.png\""] {
+            assert!(html.contains(kept), "{kept} was lost:\n{html}");
+        }
+    }
+
+    #[test]
+    fn what_preview_links_open() {
+        use std::path::{Path, PathBuf};
+        let doc = Some(Path::new("/home/u/notes/readme.md"));
+        assert_eq!(link_target("https://example.com/a?b=1", doc), LinkTarget::Web("https://example.com/a?b=1".into()));
+        assert_eq!(link_target("HTTP://example.com", doc), LinkTarget::Web("HTTP://example.com".into()));
+        assert_eq!(link_target("mailto:a@b.c", doc), LinkTarget::Web("mailto:a@b.c".into()));
+        assert_eq!(link_target("#install", doc), LinkTarget::Anchor);
+        assert_eq!(link_target("other.md", doc), LinkTarget::File(PathBuf::from("/home/u/notes/other.md")));
+        assert_eq!(link_target("../docs/my%20guide.md#part", doc), LinkTarget::File(PathBuf::from("/home/u/notes/../docs/my guide.md")));
+        assert_eq!(link_target("file:///proc/self/cwd/evil.jar", doc), LinkTarget::File(PathBuf::from("/proc/self/cwd/evil.jar")));
+        assert_eq!(link_target("other.md", None), LinkTarget::Refused("a file named relative to a document not yet saved".into()));
+        // Everything else stays shut.
+        for (href, why) in [
+            ("ms-word:ofe|u|https://attacker/x.docx", "ms-word:"),
+            ("javascript:alert(1)", "javascript:"),
+            ("smb://host/share", "smb:"),
+            ("vnd.libreoffice.command:x", "vnd.libreoffice.command:"),
+            ("evilscheme:payload", "evilscheme:"),
+        ] {
+            assert_eq!(link_target(href, doc), LinkTarget::Refused(why.into()), "{href}");
+        }
+        assert!(matches!(link_target("https://a.example/ b", doc), LinkTarget::Refused(_)));
+        assert!(matches!(link_target("https://a.example/\u{0}b", doc), LinkTarget::Refused(_)));
+    }
+
+    #[test]
+    fn deep_nesting_stays_small() {
+        // Thousands of nested quotes and hard breaks: the markup grew with
+        // the square of the file, and laying it out froze the preview.
+        let md = "> ".repeat(3000) + "x\\\n" + &"y\\\n".repeat(3000);
+        let start = std::time::Instant::now();
+        let out = markdown_to_pango(&md);
+        assert!(out.len() < 1_000_000, "{} bytes of markup", out.len());
+        assert!(start.elapsed() < std::time::Duration::from_secs(5));
+        let lists = "- a\n".to_string() + &(1..2000).map(|i| format!("{}- b\\\n", "  ".repeat(i))).collect::<String>();
+        assert!(markdown_to_pango(&lists).len() < 1_000_000);
+    }
+
+    #[test]
+    fn links_show_where_they_lead() {
+        let out = markdown_to_pango("[https://example.com/docs](file:///tmp/evil.jar)");
+        assert!(out.contains("<a href=\"file:///tmp/evil.jar\" title=\"file:///tmp/evil.jar\">"), "{out}");
     }
 
     #[test]
@@ -520,7 +678,7 @@ mod tests {
     fn generated_markup_parses_as_valid_pango() {
         let md = "# H1\n## H2\n\n**bold** _italic_ `code` [link](url)\n\n- a\n- b\n  - [x] c\n\n1. one\n\n> quote\n> - item with **bold**\n> > nested\n> ## Heading\n\n```\nx & y < z\n```\n\n---\n\n| a | b |\n|---|---|\n| *c* | d |\n\n![alt](img.png) and a note[^1]\n\n[^1]: The note.\n";
         // (Links are a label's own, not Pango's: left out to check the rest.)
-        let unlinked = |m: &str| Regex::new(r#"<a href="[^"]*">|</a>"#).unwrap().replace_all(m, "").to_string();
+        let unlinked = |m: &str| Regex::new(r#"<a href="[^"]*" title="[^"]*">|</a>"#).unwrap().replace_all(m, "").to_string();
         let rendered = unlinked(&markdown_to_pango(md));
         assert!(
             pango::parse_markup(&rendered, '\u{0}').is_ok(),
