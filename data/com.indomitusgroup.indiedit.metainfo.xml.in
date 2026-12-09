@@ -51,6 +51,11 @@
     <color type="primary" scheme_preference="dark">#1a5fb4</color>
   </branding>
   <releases>
+    <release version="0.6.4" date="2026-12-09">
+      <description>
+        <p>Ctrl+K makes a link. In Markdown, the selected words become [words]() with the cursor between the parentheses, ready for the address, and Tab then moves past the link. A selected address becomes the link's address instead, with the cursor where its words go; with nothing selected, Ctrl+K writes []() to fill in. Pressed inside a link, it takes the link off and leaves the words. Outside Markdown it writes an HTML link. Markup ▸ Link has it too.</p>
+      </description>
+    </release>
     <release version="0.6.3" date="2026-12-08">
       <description>
         <p>A security release. Opening a file or folder from anywhere (a download, an archive, someone else's repository) no longer runs anything that came with it, and a save that fails part way leaves the file as it was.</p>

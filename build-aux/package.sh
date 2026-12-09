@@ -28,11 +28,11 @@
 # The version is Meson's project version, and the packages are named for it
 # as Indomitus Group's others are:
 #
-#   indiEdit_0.6.3_amd64.deb  indiEdit-0.6.3-1.x86_64.rpm  indiEdit_0.6.3_amd64.AppImage
+#   indiEdit_0.6.4_amd64.deb  indiEdit-0.6.4-1.x86_64.rpm  indiEdit_0.6.4_amd64.AppImage
 #
-# Built from any commit other than that version's tag (v0.6.3, say), the
+# Built from any commit other than that version's tag (v0.6.4, say), the
 # version inside the .deb and .rpm also has the commit's time and hash, as in
-# 0.6.3+git202612080441.ce840f5, so a newer build upgrades an older one; the
+# 0.6.4+git202612080441.ce840f5, so a newer build upgrades an older one; the
 # file names stay the same. Set DEB_VERSION to choose the .deb's version
 # yourself.
 set -euo pipefail
