@@ -526,7 +526,12 @@ another program (after committing or switching branch in a terminal, say).
   document, Bold (Ctrl+B) and Italic (Ctrl+I) are Markdown's: each
   paragraph, list item, quote line and heading in the selection gets its
   own `**` or `*` (inside its `- `, `> ` or `## `), and pressing them again
-  takes it off
+  takes it off. Link (Ctrl+K) makes the selection a link's words,
+  `[words]()`, with the cursor between the parentheses for the address
+  (Tab then moves past the link); a selected address becomes
+  `[](address)`, the cursor in the brackets for the words. With nothing
+  selected it writes `[]()` to fill in, and in a link it takes the link off,
+  leaving its words. Elsewhere it writes `<a href="">` around the selection
 - **HTML Entities**: a filterable palette for inserting entities
 
 ## Requirements
@@ -882,6 +887,7 @@ In the find field, Up and Down recall previous searches.
 |----------|--------|
 | Ctrl+B | Bold |
 | Ctrl+I | Italic |
+| Ctrl+K | Link |
 | Ctrl+Shift+. | Close current tag |
 | Ctrl+Shift+E | HTML entities |
 

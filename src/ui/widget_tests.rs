@@ -144,6 +144,7 @@ fn widgets() {
     check_preview_width();
     check_invisible_characters();
     check_markdown_emphasis();
+    check_markdown_links();
     check_drafts();
     check_copy_rich_text();
     check_focus_mode();
@@ -920,6 +921,92 @@ fn check_markdown_emphasis() {
     buffer.select_range(&buffer.start_iter(), &buffer.end_iter());
     act("markup-bold");
     assert_eq!(editor.text(), "<strong>word</strong>");
+    buffer.set_modified(false);
+    window.close();
+}
+
+/// Ctrl+K in Markdown: the selection becomes a link's words with the
+/// cursor between the parentheses, a selected address the address, and in
+/// a link it comes off; elsewhere it is HTML's.
+fn check_markdown_links() {
+    let app = crate::app::IndiEditApp::new("com.indomitusgroup.indiedit.links");
+    app.set_flags(gtk4::gio::ApplicationFlags::NON_UNIQUE);
+    app.register(gtk4::gio::Cancellable::NONE).unwrap();
+    let window = super::main_window::MainWindow::new(&app, &Settings { session_restore: false, ..Settings::default() });
+    window.present();
+    let editor = window.current_editor().unwrap();
+    editor.set_language("markdown");
+    let buffer = editor.text_buffer().unwrap();
+    let act = |name: &str| gtk4::prelude::ActionGroupExt::activate_action(&window, name, None);
+    let select = |from: i32, to: i32| buffer.select_range(&buffer.iter_at_offset(from), &buffer.iter_at_offset(to));
+    let cursor = || buffer.cursor_position();
+
+    // The words, then the cursor in the parentheses, in a snippet so Tab
+    // goes past the link.
+    let text = "See the guide here.";
+    editor.set_text(text);
+    select(4, 13);
+    act("markup-anchor");
+    assert_eq!(editor.text(), "See [the guide]() here.");
+    assert_eq!(cursor(), 16, "between the parentheses");
+    assert!(!buffer.has_selection());
+    assert!(crate::editor::snippet_view::in_snippet(&editor), "Tab moves on");
+    buffer.insert_at_cursor("https://x.org");
+    assert_eq!(editor.text(), "See [the guide](https://x.org) here.");
+    buffer.undo();
+    buffer.undo();
+    assert_eq!(editor.text(), text, "the link was one undo");
+
+    // In a link: it comes off, its words selected.
+    editor.set_text("See [the guide](https://x.org) here.");
+    buffer.place_cursor(&buffer.iter_at_offset(8));
+    act("markup-anchor");
+    assert_eq!(editor.text(), text);
+    let (a, b) = buffer.selection_bounds().unwrap();
+    assert_eq!((a.offset(), b.offset()), (4, 13));
+
+    // A selected address: the cursor in the brackets for the words.
+    editor.set_text("Visit https://x.org now");
+    select(6, 19);
+    act("markup-anchor");
+    assert_eq!(editor.text(), "Visit [](https://x.org) now");
+    assert_eq!(cursor(), 7);
+
+    // Nothing selected: brackets and parentheses to fill, the brackets first.
+    editor.set_text("A ");
+    buffer.place_cursor(&buffer.end_iter());
+    act("markup-anchor");
+    assert_eq!(editor.text(), "A []()");
+    assert_eq!(cursor(), 3);
+
+    // A list item's marker stays outside; lines of one paragraph go in
+    // whole, the cursor still in the parentheses.
+    editor.set_text("- an item\n");
+    select(0, 9);
+    act("markup-anchor");
+    assert_eq!(editor.text(), "- [an item]()\n");
+    assert_eq!(cursor(), 12);
+    editor.set_text("    one\n    two\n");
+    select(4, 15);
+    act("markup-anchor");
+    assert_eq!(editor.text(), "    [one\n    two]()\n", "no extra indent");
+    assert_eq!(cursor(), 18);
+
+    // Across paragraphs: nothing, and a word why.
+    let text = "One.\n\nTwo.\n";
+    editor.set_text(text);
+    select(0, 10);
+    act("markup-anchor");
+    assert_eq!(editor.text(), text);
+    assert!(window.status_bar_for_test().notice_text().contains("paragraphs"));
+
+    // Not Markdown: HTML's, the cursor in the address.
+    editor.set_language("html");
+    editor.set_text("word");
+    select(0, 4);
+    act("markup-anchor");
+    assert_eq!(editor.text(), "<a href=\"\">word</a>");
+    assert_eq!(cursor(), 9);
     buffer.set_modified(false);
     window.close();
 }

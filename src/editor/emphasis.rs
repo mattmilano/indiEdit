@@ -29,7 +29,7 @@ fn is_space(c: u8) -> bool {
 /// How much of `line` is Markdown that starts a line (indentation, quote marks,
 /// a heading's hashes, a list marker and its task box), which emphasis goes
 /// after.
-fn block_prefix(line: &str) -> usize {
+pub(crate) fn block_prefix(line: &str) -> usize {
     let b = line.as_bytes();
     let skip_spaces = |i: &mut usize| {
         while *i < b.len() && is_space(b[*i]) {

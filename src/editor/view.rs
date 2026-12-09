@@ -2827,6 +2827,84 @@ impl EditorView {
         buffer.select_range(&buffer.iter_at_offset(to), &buffer.iter_at_offset(from));
     }
 
+    /// Ctrl+K: a link of the selection, `[words](|)` in Markdown and
+    /// `<a href="|">words</a>` elsewhere, with the cursor where the address
+    /// goes (or, for a selected address, where the words go); Tab then moves
+    /// to the next place and past the link. In Markdown, inside a link it
+    /// takes the link off and leaves its words selected. One undo either way.
+    /// Fails, saying why, for a selection a link can't be made of.
+    pub fn toggle_link(&self) -> Result<(), String> {
+        use super::links::{self, Link};
+        let Some(buffer) = self.text_buffer() else { return Ok(()) };
+        let (start, end) = buffer.selection_bounds().unwrap_or_else(|| {
+            let cursor = buffer.iter_at_mark(&buffer.get_insert());
+            (cursor, cursor)
+        });
+        let chosen = buffer.text(&start, &end, true).to_string();
+        let markdown = self.is_markdown();
+        let link = if markdown {
+            let document = buffer.text(&buffer.start_iter(), &buffer.end_iter(), true).to_string();
+            let from = buffer.text(&buffer.start_iter(), &start, true).len();
+            links::toggle_markdown(&document, from..from + chosen.len())
+        } else {
+            links::new_html(&chosen)
+        };
+        match link {
+            Link::Refused(why) => Err(why.to_string()),
+            Link::Unlink { range, text } => {
+                let document = buffer.text(&buffer.start_iter(), &buffer.end_iter(), true).to_string();
+                let from = document[..range.start].chars().count() as i32;
+                let to = document[..range.end].chars().count() as i32;
+                buffer.begin_user_action();
+                buffer.delete(&mut buffer.iter_at_offset(from), &mut buffer.iter_at_offset(to));
+                buffer.insert(&mut buffer.iter_at_offset(from), &text);
+                buffer.end_user_action();
+                let end = from + text.chars().count() as i32;
+                buffer.select_range(&buffer.iter_at_offset(end), &buffer.iter_at_offset(from));
+                Ok(())
+            }
+            Link::New { lead, text, address, trail } => {
+                // The places to type, in order: the empty one first.
+                let (first, second) = match (text.is_empty(), address.is_empty()) {
+                    (true, true) if markdown => ("$1", "$2"),
+                    (true, true) => ("$2", "$1"),
+                    _ => ("$1", "$1"),
+                };
+                let escape = super::snippets::escape;
+                let words = if text.is_empty() { first.to_string() } else { escape(&text) };
+                let place = if address.is_empty() { second.to_string() } else { escape(&address) };
+                let body = if markdown {
+                    format!("{}[{words}]({place})$0{}", escape(&lead), escape(&trail))
+                } else {
+                    format!("{}<a href=\"{place}\">{words}</a>$0{}", escape(&lead), escape(&trail))
+                };
+                buffer.begin_user_action();
+                let (mut a, mut b) = (start, end);
+                buffer.delete(&mut a, &mut b);
+                let mut at = buffer.iter_at_mark(&buffer.get_insert());
+                if chosen.contains('\n') {
+                    // A snippet would indent the words' later lines.
+                    let plain = super::snippets::plain(&super::snippets::parse(&body));
+                    let cursor = super::snippets::parse(&body)
+                        .iter()
+                        .take_while(|part| !matches!(part, super::snippets::Part::Stop(1, _)))
+                        .map(|part| match part {
+                            super::snippets::Part::Text(t) | super::snippets::Part::Stop(_, t) => t.chars().count(),
+                            _ => 0,
+                        })
+                        .sum::<usize>() as i32;
+                    let offset = at.offset();
+                    buffer.insert(&mut at, &plain);
+                    buffer.place_cursor(&buffer.iter_at_offset(offset + cursor));
+                } else {
+                    super::snippet_view::push(self, &body, "", &mut at);
+                }
+                buffer.end_user_action();
+                Ok(())
+            }
+        }
+    }
+
     /// Whether the document is Markdown (by its language, chosen or found).
     pub fn is_markdown(&self) -> bool {
         self.language_id().as_deref() == Some("markdown")

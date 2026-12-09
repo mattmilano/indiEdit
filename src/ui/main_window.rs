@@ -995,7 +995,7 @@ impl MainWindow {
         markup_inline.append(Some("Bold"), Some("win.markup-bold"));
         markup_inline.append(Some("Italic"), Some("win.markup-italic"));
         markup_inline.append(Some("Code"), Some("win.markup-code"));
-        markup_inline.append(Some("Anchor (Link)"), Some("win.markup-anchor"));
+        markup_inline.append(Some("Link"), Some("win.markup-anchor"));
         markup_menu.append_section(None, &markup_inline);
 
         let markup_block = gio::Menu::new();
@@ -1675,8 +1675,15 @@ impl MainWindow {
         let action_markup_code = gio::ActionEntry::builder("markup-code")
             .activate(|win: &Self, _, _| win.editor_action(|e| e.wrap_selection("<code>", "</code>")))
             .build();
+        // A link: Markdown's in a Markdown document, HTML's elsewhere.
         let action_markup_anchor = gio::ActionEntry::builder("markup-anchor")
-            .activate(|win: &Self, _, _| win.editor_action(|e| e.wrap_selection("<a href=\"\">", "</a>")))
+            .activate(|win: &Self, _, _| {
+                if let Some(editor) = win.current_editor() {
+                    if let Err(why) = editor.toggle_link() {
+                        win.notice(&why);
+                    }
+                }
+            })
             .build();
         let action_markup_p = gio::ActionEntry::builder("markup-p")
             .activate(|win: &Self, _, _| win.editor_action(|e| e.wrap_selection("<p>", "</p>")))

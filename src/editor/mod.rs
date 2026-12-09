@@ -6,6 +6,7 @@ pub mod diff;
 pub mod disk;
 pub mod drafts;
 pub mod emphasis;
+pub mod links;
 pub mod file_names;
 pub mod editorconfig;
 pub mod git;

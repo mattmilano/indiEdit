@@ -498,6 +498,12 @@
             </child>
             <child>
               <object class="GtkShortcutsShortcut">
+                <property name="title" translatable="yes">Link</property>
+                <property name="action-name">win.markup-anchor</property>
+              </object>
+            </child>
+            <child>
+              <object class="GtkShortcutsShortcut">
                 <property name="title" translatable="yes">Close current tag</property>
                 <property name="action-name">win.markup-close-tag</property>
               </object>

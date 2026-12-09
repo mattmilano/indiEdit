@@ -124,6 +124,7 @@ pub const DEFAULTS: &[(&str, &[&str])] = &[
     // Markup (web authoring).
     ("win.markup-bold", &["<Control>b"]),
     ("win.markup-italic", &["<Control>i"]),
+    ("win.markup-anchor", &["<Control>k"]),
     ("win.markup-close-tag", &["<Control><Shift>period"]),
     ("win.markup-entities", &["<Control><Shift>e"]),
 ];
