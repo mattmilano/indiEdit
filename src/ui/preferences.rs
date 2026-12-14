@@ -713,6 +713,14 @@ impl PreferencesDialog {
         page.append(&frame);
     }
 
+    /// The Trusted Folders section alone, for tests.
+    #[cfg(test)]
+    pub(crate) fn trust_section_for_test() -> gtk4::Box {
+        let page = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+        Self::build_trust_section(&page);
+        page
+    }
+
     /// The folders whose code-running language servers may start (see
     /// `config::trust`), each with a button to stop trusting it.
     fn build_trust_section(page: &gtk4::Box) {
@@ -750,7 +758,7 @@ impl PreferencesDialog {
                 let forget = gtk4::Button::with_label("Forget");
                 let refill = list.clone();
                 forget.connect_clicked(move |_| {
-                    crate::config::trust::forget(&folder);
+                    crate::lsp::manager().forget_folder(&folder);
                     fill(&refill);
                 });
                 row.append(&name);

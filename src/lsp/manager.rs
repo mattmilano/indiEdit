@@ -152,6 +152,41 @@ impl Manager {
         }
     }
 
+    /// The user no longer trusts `folder` (Forget, in Preferences): servers
+    /// it allowed that can run project code stop, so they see no more of
+    /// its documents, and those documents wait for trust again, without
+    /// asking at once (their status says why their server waits).
+    pub fn forget_folder(&self, folder: &std::path::Path) {
+        crate::config::trust::forget(folder);
+        let lost: Vec<Rc<Client>> = self
+            .clients
+            .borrow()
+            .iter()
+            .filter(|c| servers::runs_project_code(&c.server) && !crate::config::trust::is_trusted(&c.root))
+            .cloned()
+            .collect();
+        for client in lost {
+            let editors: Vec<EditorView> = self
+                .docs
+                .borrow()
+                .values()
+                .filter(|d| Rc::ptr_eq(&d.client, &client))
+                .filter_map(|d| d.editor.upgrade())
+                .collect();
+            for editor in &editors {
+                self.detach(editor);
+            }
+            client.stop();
+            self.clients.borrow_mut().retain(|c| !Rc::ptr_eq(c, &client));
+            if !self.declined.borrow().contains(&client.root) {
+                self.declined.borrow_mut().push(client.root.clone());
+            }
+            for editor in &editors {
+                self.attach(editor);
+            }
+        }
+    }
+
     /// The user said "Not Now" to trusting `folder`: don't ask again until
     /// indiEdit starts again (its documents still say why their server
     /// waits).

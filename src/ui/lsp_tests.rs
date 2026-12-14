@@ -1025,6 +1025,35 @@ pub(super) fn check_folder_trust() {
     assert!(pump_until(started, 5000), "trusting the folder didn't start the server");
     assert!(crate::config::trust::is_trusted(&tree.path().join("downloaded")));
     assert_eq!(fresh.banner_text(), None);
+
+    // Forget, in Preferences: the server is shut down and sees no more of
+    // the document; it waits for trust again, without asking at once.
+    let log = || std::fs::read_to_string(tree.path().join("bin/log.jsonl")).unwrap_or_default();
+    let buffer = fresh.text_buffer().unwrap();
+    buffer.insert(&mut buffer.end_iter(), "// one\n");
+    assert!(pump_until(|| log().contains("didChange"), 5000), "the edit didn't reach the trusted server");
+    let section = super::PreferencesDialog::trust_section_for_test();
+    let mut forget = None;
+    let mut widgets = vec![section.clone().upcast::<gtk4::Widget>()];
+    while let Some(widget) = widgets.pop() {
+        if let Some(button) = widget.downcast_ref::<gtk4::Button>().filter(|b| b.label().as_deref() == Some("Forget")) {
+            forget = Some(button.clone());
+        }
+        let mut child = widget.first_child();
+        while let Some(c) = child {
+            child = c.next_sibling();
+            widgets.push(c);
+        }
+    }
+    forget.expect("a Forget button for the folder").emit_clicked();
+    assert!(!crate::config::trust::is_trusted(&tree.path().join("downloaded")));
+    assert!(pump_until(|| log().contains("\"exit\""), 5000), "the server wasn't stopped");
+    assert_eq!(fresh.lsp_note().as_deref(), Some("rust-analyzer waits until you trust this folder"));
+    assert_eq!(fresh.banner_text(), None, "asked again at once");
+    let seen = log().len();
+    buffer.insert(&mut buffer.end_iter(), "// two\n");
+    super::widget_tests::pump(1500);
+    assert_eq!(log().len(), seen, "the server still received the document");
     manager().detach(&fresh);
     manager().detach(&editor);
     manager().stop_all();
