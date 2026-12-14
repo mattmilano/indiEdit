@@ -123,10 +123,12 @@ const READS_WITHOUT_RUNNING: &[&str] = &[
 ];
 
 /// Whether `server` may run code from the project it serves, and so waits
-/// for the user to trust the project's folder.
+/// for the user to trust the project's folder. Only indiEdit's own command
+/// for a server on the list is known not to: a command the user writes may
+/// name the same program with options that load plugins or run tools.
 pub fn runs_project_code(server: &Server) -> bool {
     let program = server.command.first().map(|c| Path::new(c).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default());
-    !program.is_some_and(|p| READS_WITHOUT_RUNNING.contains(&p.as_str()))
+    !(server.builtin && program.is_some_and(|p| READS_WITHOUT_RUNNING.contains(&p.as_str())))
 }
 
 /// A server to start for a document.
@@ -139,6 +141,9 @@ pub struct Server {
     /// The protocol's id for the document's language.
     pub language_id: String,
     pub root_markers: Vec<String>,
+    /// Whether the command is indiEdit's own definition, not one from the
+    /// user's language_servers.toml.
+    pub builtin: bool,
 }
 
 /// The outcome of looking for a document's server.
@@ -187,10 +192,10 @@ pub fn find(language: &str, overrides: &Overrides, search_path: &[PathBuf]) -> L
     let language_id = builtin.map(|b| b.language_id).unwrap_or(language).to_string();
     let root_markers: Vec<String> = builtin.map(|b| b.roots.iter().map(|r| r.to_string()).collect()).unwrap_or_default();
 
-    let candidates: Vec<Vec<String>> = match custom.and_then(|c| c.command.clone()) {
-        Some(command) if !command.is_empty() => vec![command],
+    let (candidates, own): (Vec<Vec<String>>, bool) = match custom.and_then(|c| c.command.clone()) {
+        Some(command) if !command.is_empty() => (vec![command], false),
         _ => match builtin {
-            Some(b) => b.servers.iter().map(|s| s.iter().map(|a| a.to_string()).collect()).collect(),
+            Some(b) => (b.servers.iter().map(|s| s.iter().map(|a| a.to_string()).collect()).collect(), true),
             None => return Lookup::Unknown,
         },
     };
@@ -198,7 +203,7 @@ pub fn find(language: &str, overrides: &Overrides, search_path: &[PathBuf]) -> L
         if let Some(program) = which(&command[0], search_path) {
             let name = Path::new(&command[0]).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
             command[0] = program.to_string_lossy().to_string();
-            return Lookup::Found(Server { name, command, language_id, root_markers });
+            return Lookup::Found(Server { name, command, language_id, root_markers, builtin: own });
         }
     }
     Lookup::NotInstalled(candidates.into_iter().map(|c| c[0].clone()).collect())
@@ -333,6 +338,21 @@ mod tests {
         }
         // A server for a language indiEdit knows nothing about.
         assert!(matches!(find("brainfuck", &overrides, &path), Lookup::Found(s) if s.language_id == "brainfuck"));
+
+        // Folder trust: indiEdit's own clangd reads code without running it;
+        // a command of the user's naming clangd may not (its options can load
+        // plugins), so it waits for trust like any other.
+        install(&tree, "clangd");
+        let found = |overrides: &Overrides| match find("c", overrides, &path) {
+            Lookup::Found(server) => server,
+            other => panic!("{other:?}"),
+        };
+        let own = found(&Overrides::new());
+        assert!(own.builtin && !runs_project_code(&own));
+        let theirs = found(&toml::from_str("[c]\ncommand = [\"clangd\", \"--query-driver=/**\"]\n").unwrap());
+        assert!(!theirs.builtin && runs_project_code(&theirs), "a custom command named clangd skipped folder trust");
+        let same = found(&toml::from_str("[c]\ncommand = [\"clangd\"]\n").unwrap());
+        assert!(runs_project_code(&same), "even one that looks like indiEdit's own");
         assert_eq!(load_overrides(&tree.path().join("missing.toml")), Overrides::new());
     }
 
