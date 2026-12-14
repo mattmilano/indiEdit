@@ -14,6 +14,12 @@ name: Release
 # Run by hand instead (Actions > Release > Run workflow), it builds the
 # packages from the branch chosen and keeps them with the run, under
 # Artifacts, publishing nothing: a trial build.
+#
+# Each action is pinned to the commit of the version named beside it, so a
+# moved tag can't change what runs here. To update one, read the new
+# version's commit (git ls-remote --tags https://github.com/actions/NAME)
+# and change both. The Rust dependencies are pinned too: Cargo.lock is
+# committed and the build uses it (--locked, in meson.build).
 
 on:
   push:
@@ -42,7 +48,7 @@ jobs:
       contents: read
     steps:
       - name: Check out
-        uses: actions/checkout@v5
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           # With the tags: a build of the version's own tag gets the plain
           # version in its file names (see build-aux/package.sh).
@@ -98,7 +104,7 @@ jobs:
           python3 build-aux/release-notes.py "$version" > notes/notes.md
 
       - name: Keep the packages with the run
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: indiedit-packages
           path: dist/
@@ -106,7 +112,7 @@ jobs:
           retention-days: 14
 
       - name: Keep the release notes with the run
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: release-notes
           path: notes/
@@ -125,13 +131,13 @@ jobs:
       contents: write
     steps:
       - name: Fetch the packages
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           name: indiedit-packages
           path: dist
 
       - name: Fetch the release notes
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           name: release-notes
           path: notes

@@ -189,7 +189,11 @@ Each control has a test that fails if the control is removed (see
   checks out with `persist-credentials: false`, and fails if a token is
   in `.git/config` anyway. The publish job, the only one that can write,
   runs nothing from the build: it downloads the packages and hands them
-  to GitHub. Run by hand, it does everything but publish.
+  to GitHub. Run by hand, it does everything but publish. Its actions are
+  pinned to the commits of the versions named beside them.
+- `Cargo.lock` is committed, and `meson.build` builds with
+  `cargo build --locked`: packages are built from exactly the library
+  versions that were tested and audited, or not at all.
 
 ## Known limitations
 
@@ -223,12 +227,10 @@ Each control has a test that fails if the control is removed (see
   a sandbox: it grants `--filesystem=host` and
   `--talk-name=org.freedesktop.Flatpak` (which allows running commands
   outside the sandbox), and its VTE source has a placeholder checksum.
-- **Release actions are pinned by version tag,** not by commit.
-- **`Cargo.lock` is not committed,** so each build resolves the newest
-  compatible dependencies. `serde_json` is required at 1.0.157 or later
-  (three advisories fixed there). `cargo audit` on 2026-12-08: no
-  vulnerabilities; `chrono` is unmaintained (RUSTSEC-2026-0543, used for
-  dates in blame and snippets) and `pin-project-lite` 0.2.18 is yanked
-  (through glib's futures dependency).
+- **Dependencies** are only as current as `Cargo.lock`, which changes
+  only when updated on purpose. `cargo audit` on 2026-12-14: no
+  vulnerabilities and nothing yanked; `chrono` is unmaintained
+  (RUSTSEC-2026-0543, used for dates in blame and snippets). The pinned
+  release actions are updated by hand too.
 - **No outside review and no fuzzing.** The audit was done by reading
   the code and measuring; nobody else has looked.

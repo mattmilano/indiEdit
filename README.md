@@ -600,6 +600,13 @@ runs straight from the target directory:
 cargo run
 ```
 
+`Cargo.lock` is committed, and the Meson build (which the packages use)
+runs `cargo build --locked`: a package is built from exactly the library
+versions in it, or not at all. After adding, changing or updating a
+dependency (`cargo update -p NAME`), run the tests and `cargo audit`,
+regenerate the notices (`build-aux/third-party-notices.py`), and commit
+`Cargo.lock` with the change.
+
 ## Running
 
 ```bash
@@ -723,8 +730,10 @@ and publish them as that version's release, with a `SHA256SUMS` file and
 the version's notes from `data/com.indomitusgroup.indiedit.metainfo.xml.in`
 (`.github/workflows/release.yml`):
 
-1. Set the version in `meson.build` and `Cargo.toml`, and add a `<release>`
-   with its notes to the metainfo file.
+1. Set the version in `meson.build` and `Cargo.toml`, run
+   `cargo update --workspace --offline` (so `Cargo.lock` names it too; the
+   locked build refuses otherwise), and add a `<release>` with its notes to
+   the metainfo file.
 2. Commit and push, then tag that commit and push the tag:
 
    ```bash

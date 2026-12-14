@@ -47,7 +47,9 @@ cargo_build = custom_target(
   env: {'CARGO_HOME': meson.project_build_root() / 'cargo-home'},
   command: [
     find_program('sh'), '-c',
-    'cargo build ' + cargo_args + ' --manifest-path "$1" --target-dir "$2" && cp "$2"/' + rust_target + '/indiedit "$3"',
+    # --locked: exactly the versions in Cargo.lock, which is committed, or
+    # no build (rather than whatever is newest when it runs).
+    'cargo build --locked ' + cargo_args + ' --manifest-path "$1" --target-dir "$2" && cp "$2"/' + rust_target + '/indiedit "$3"',
     '--',
     meson.project_source_root() / 'Cargo.toml',
     meson.project_build_root() / 'target',

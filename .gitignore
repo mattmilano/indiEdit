@@ -3,9 +3,6 @@
 /build/
 /builddir/
 
-# Cargo
-Cargo.lock
-
 # IDE
 .idea/
 .vscode/

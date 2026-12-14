@@ -107,8 +107,9 @@ Only the first row was reproduced in a focused test. The remaining rows
 are recommendations from source inspection.
 
 Done: folder trust (ab352ce), remote addresses and remote conflict
-detection (1e1c43f), server selection (ecf0cab). Release builds await a
-decision on tracking `Cargo.lock`.
+detection (1e1c43f), server selection (ecf0cab). Release builds: `Cargo.lock` is tracked,
+Meson builds with `--locked`, the release actions are pinned to commits,
+and a clean locked release build was checked to fetch the locked versions.
 
 | Area | Work and acceptance check |
 | --- | --- |
