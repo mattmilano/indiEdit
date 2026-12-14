@@ -25,9 +25,9 @@ upload finishes. A newer local save can change that file while the upload is
 in progress. In the review, the server received A, the cache held B, and
 reopening the document replaced B with A.
 
-- [ ] Record the hash of the bytes submitted to GIO. Serialize uploads for
-  each document and associate every completion with its revision.
-- [ ] In [remote tests](../src/ui/remote_tests.rs), pause the first upload,
+- [x] Record the hash of the bytes submitted to GIO. Serialize uploads for
+  each document and associate every completion with its revision. (c00a1cd)
+- [x] In [remote tests](../src/ui/remote_tests.rs), pause the first upload,
   save B locally, complete A and reopen before B reaches the server. Expect
   B to survive with an offer to send it. Repeat with a failed second upload.
 
@@ -42,9 +42,9 @@ Save wrote the left file and left the right file unchanged. The current
 editor and path both come from the primary notebook. Closing a secondary tab
 can also drop its tracking information while leaving the page visible.
 
-- [ ] Track the last focused editor across both notebooks, including when a
-  menu takes focus. Use `notebook_of()` when removing or selecting a page.
-- [ ] In [widget tests](../src/ui/widget_tests.rs), verify Save, Close, Undo
+- [x] Track the last focused editor across both notebooks, including when a
+  menu takes focus. Use `notebook_of()` when removing or selecting a page. (2868251)
+- [x] In [widget tests](../src/ui/widget_tests.rs), verify Save, Close, Undo
   and tab navigation from each pane. Check file contents, modified markers
   and tracked tabs. Include an empty primary pane.
 
@@ -58,9 +58,9 @@ finish and enable Replace All. In the review, changing the filter to
 `*.rs` while a search was pending allowed replacement in a `.txt` file.
 Closed files have no editor undo history.
 
-- [ ] Invalidate the running search whenever its query, options, filter or
-  root changes. Check the search generation again before applying changes.
-- [ ] Delay worker completion, change the filter and deliver the old results.
+- [x] Invalidate the running search whenever its query, options, filter or
+  root changes. Check the search generation again before applying changes. (8465de8)
+- [x] Delay worker completion, change the filter and deliver the old results.
   Verify Replace All stays disabled and the excluded file remains unchanged.
 
 ### Medium priority — remote drafts can be skipped on restart
@@ -72,9 +72,9 @@ Startup looks for an editor immediately after requesting a remote open.
 The editor arrives later. The review found the original text in a clean tab
 while the unsaved draft remained on disk.
 
-- [ ] Apply the pending draft when its editor is ready. Offer a local recovery
-  tab if the server is unavailable. Preserve the draft until save or discard.
-- [ ] Restart with a cached remote document and an unsaved draft. Check
+- [x] Apply the pending draft when its editor is ready. Offer a local recovery
+  tab if the server is unavailable. Preserve the draft until save or discard. (04b3e0c)
+- [x] Restart with a cached remote document and an unsaved draft. Check
   online, offline and changed-on-server cases with session restore on and off.
 
 ### Medium priority — search and replacement interpret text differently
@@ -96,7 +96,7 @@ The UI only passes files that appeared in the search results to Replace All.
 | UTF-8 with BOM | 0 | 1 |
 | CR-only line endings | 1 | 2 |
 
-- [ ] Share decoding and line splitting between the two paths. Check that
+- [x] Share decoding and line splitting between the two paths. (accd880) Check that
   the preview and applied edits agree for all five fixtures. Keep the
   existing protection for files that cannot round-trip exactly.
 
