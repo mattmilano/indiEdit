@@ -135,10 +135,10 @@ at each edit distance. The edit limit still allows large allocations before
 the fallback runs. [Change bars](../src/editor/git_view.rs#L163-L192)
 compute the diff on the GTK thread.
 
-- [ ] Set a memory budget before allocating history. Use a linear-space
+- [x] Set a memory budget before allocating history. Use a linear-space
   algorithm or fall back to a coarse diff when the budget would be exceeded.
-  Run the comparison off the GTK thread and discard stale results.
-- [ ] Repeat the benchmark with lines `let a0 = 1;` through `let a1999 = 1;`,
+  Run the comparison off the GTK thread and discard stale results. (6756752)
+- [x] Repeat the benchmark with lines `let a0 = 1;` through `let a1999 = 1;`,
   replacing each value with `2` in the second version. Record elapsed time
   and peak memory. Also test identical files and a single changed line.
 
@@ -191,12 +191,13 @@ The final review run on Debian 13 with GTK 4.18.6 reported **265 passed and
 1 failed**. The [failed-save test](../src/editor/safe_write.rs#L242-L254)
 confirmed the original bytes were intact, then expected two directory entries
 and found only the original file. Assert which artifacts may remain instead
-of assuming a cache directory exists.
+of assuming a cache directory exists. (Done: dea80ba.)
 
 An earlier run with a session bus hit a duplicate GTK application registration
 in [project tests](../src/ui/project_tests.rs#L135-L142). The widget suite
 passed without a session bus. Give each test application a distinct ID and
-repeat both configurations. Debugger checks were skipped because GDB was
+repeat both configurations. (Done: dea80ba; the suite passes with and
+without a session bus.) Debugger checks were skipped because GDB was
 unavailable.
 
 The six focused checks ran in a separate source copy. Remote checks used
