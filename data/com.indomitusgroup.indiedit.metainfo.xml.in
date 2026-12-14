@@ -51,6 +51,19 @@
     <color type="primary" scheme_preference="dark">#1a5fb4</color>
   </branding>
   <releases>
+    <release version="0.6.5" date="2026-12-14">
+      <description>
+        <p>Fixes from a review of 0.6.4, most of them to keep your work safe.</p>
+        <ul>
+          <li>With the window split, Save, Undo, Close and switching tabs act on the side you're working in, and closing a tab on the right closes it properly.</li>
+          <li>Saving a remote file again while the last save is still on its way no longer loses the newer version, and unsaved changes to a remote file come back after a crash.</li>
+          <li>A server that keeps no version of its files is no longer overwritten when it has changed, and a password written into an address is never shown.</li>
+          <li>Find in Files finds matches in files saved as UTF-16 or Windows-1252, or with old Mac line endings, and shows exactly what Replace All will change. Replace All never uses a search from before you changed its settings.</li>
+          <li>Git's change bars use far less memory and no longer slow typing in a file changed throughout.</li>
+          <li>Forgetting a trusted folder stops its language servers, and a server command you set up yourself always asks before starting in a folder you haven't trusted.</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.6.4" date="2026-12-09">
       <description>
         <p>Ctrl+K makes a link. In Markdown, the selected words become [words]() with the cursor between the parentheses, ready for the address, and Tab then moves past the link. A selected address becomes the link's address instead, with the cursor where its words go; with nothing selected, Ctrl+K writes []() to fill in. Pressed inside a link, it takes the link off and leaves the words. Outside Markdown it writes an HTML link. Markup ▸ Link has it too.</p>
