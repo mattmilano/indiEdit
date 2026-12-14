@@ -41,6 +41,8 @@ mod script_tests;
 pub use main_window::MainWindow;
 #[cfg(test)]
 pub(crate) use main_window::remember_filter;
+#[cfg(test)]
+pub(crate) use search::find_in_files;
 pub use sidebar::Sidebar;
 pub use tabs::TabView;
 pub use terminal::TerminalPanel;

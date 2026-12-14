@@ -584,13 +584,16 @@ pub(crate) fn search_files(
             }
         }
 
-        // Files that are not valid UTF-8 (binaries, mostly) are skipped.
-        let Ok(content) = std::fs::read_to_string(path) else { continue };
+        // Read as Replace All reads it, so the results show what it would
+        // change: in the file's own encoding (UTF-16, Windows-1252...), with
+        // any line endings. Binary files are skipped.
+        let Ok(bytes) = std::fs::read(path) else { continue };
+        let Ok(content) = crate::editor::codec::decode_text(&bytes) else { continue };
         files_searched += 1;
         let display_path = path.strip_prefix(root).unwrap_or(path).display().to_string();
 
         let mut found = Vec::new();
-        for (line_num, line) in content.lines().enumerate() {
+        for (line_num, line) in crate::editor::replace::lines(&content).enumerate() {
             if cancel.load(Ordering::Relaxed) {
                 return (files_searched, SearchEnd::Cancelled);
             }

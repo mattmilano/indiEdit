@@ -247,6 +247,37 @@ const DETECTION_LIMIT: usize = 4 * 1024 * 1024;
 /// Read `bytes` as text. With `forced`, decode with that encoding instead of
 /// detecting one (for "Reopen with Encoding").
 pub fn decode(bytes: &[u8], forced: Option<&'static Encoding>) -> Result<Decoded, DecodeError> {
+    let (raw, encoding, bom_len, invalid) = read(bytes, forced)?;
+    let (line_ending, mixed) = detect_line_ending(&raw);
+    let text = normalize_newlines(&raw).into_owned();
+    let format = FileFormat { encoding, bom: bom_len > 0, line_ending };
+
+    let inexact = if invalid {
+        Some(Inexact::InvalidBytes)
+    } else if mixed {
+        Some(Inexact::MixedLineEndings)
+    } else if encode(&text, &format).ok().as_deref() != Some(bytes) {
+        Some(Inexact::NotRoundTrip)
+    } else {
+        None
+    };
+
+    Ok(Decoded { text, format, inexact })
+}
+
+/// The text of `bytes` exactly as [`decode`] reads it (in the same
+/// encoding, without a byte order mark, every line break as `\n`), without
+/// checking that it could be written back: for reading only, as Find in
+/// Files does, so that it sees what Replace All will change.
+pub fn decode_text(bytes: &[u8]) -> Result<String, DecodeError> {
+    let (raw, ..) = read(bytes, None)?;
+    Ok(normalize_newlines(&raw).into_owned())
+}
+
+/// `bytes` decoded, before line breaks are touched: the text, its
+/// encoding, the length of its byte order mark, and whether some bytes
+/// were not valid in the encoding.
+fn read(bytes: &[u8], forced: Option<&'static Encoding>) -> Result<(String, &'static Encoding, usize, bool), DecodeError> {
     let (encoding, bom_len) = match forced {
         Some(encoding) => (encoding, bom_length(bytes, encoding)),
         None => match Encoding::for_bom(bytes) {
@@ -263,22 +294,7 @@ pub fn decode(bytes: &[u8], forced: Option<&'static Encoding>) -> Result<Decoded
     if raw.contains('\0') {
         return Err(DecodeError::Binary);
     }
-
-    let (line_ending, mixed) = detect_line_ending(&raw);
-    let text = normalize_newlines(&raw).into_owned();
-    let format = FileFormat { encoding, bom: bom_len > 0, line_ending };
-
-    let inexact = if invalid {
-        Some(Inexact::InvalidBytes)
-    } else if mixed {
-        Some(Inexact::MixedLineEndings)
-    } else if encode(&text, &format).ok().as_deref() != Some(bytes) {
-        Some(Inexact::NotRoundTrip)
-    } else {
-        None
-    };
-
-    Ok(Decoded { text, format, inexact })
+    Ok((raw.into_owned(), encoding, bom_len, invalid))
 }
 
 /// Turn edited text back into bytes for `format`. Line breaks of any kind are

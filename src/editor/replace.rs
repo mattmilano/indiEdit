@@ -22,10 +22,18 @@ pub struct Replacement {
     pub expand_groups: bool,
 }
 
-/// The changed lines of `text` (split on `\n`), as (line index, new line,
+/// The lines of `text`, decoded as [`codec::decode_text`] gives it, as Find
+/// in Files lists them and Replace All changes them: the two must see the
+/// same lines, or the results would not show what is replaced. A final line
+/// break ends the last line; it does not start an empty one after it.
+pub fn lines(text: &str) -> std::str::Split<'_, char> {
+    text.strip_suffix('\n').unwrap_or(text).split('\n')
+}
+
+/// The changed lines of `text` (see [`lines`]), as (line index, new line,
 /// matches replaced in it), in order.
 pub fn changed_lines(text: &str, re: &Regex, with: &Replacement) -> Vec<(usize, String, usize)> {
-    text.split('\n')
+    lines(text)
         .enumerate()
         .filter_map(|(index, line)| {
             let count = re.find_iter(line).count();
@@ -86,6 +94,51 @@ pub fn replace_in_file(path: &Path, re: &Regex, with: &Replacement) -> Result<us
 mod tests {
     use super::*;
     use crate::ui::test_support::TempTree;
+
+    /// Find in Files shows exactly the lines Replace All changes, whatever
+    /// the file's encoding or line endings.
+    #[test]
+    fn search_shows_what_replacing_changes() {
+        let tree = TempTree::new(&[]);
+        let utf16: Vec<u8> = [0xFF, 0xFE].into_iter().chain("old one\nkeep\nold two\n".encode_utf16().flat_map(u16::to_le_bytes)).collect();
+        let fixtures: [(&str, Vec<u8>, usize); 5] = [
+            ("utf8.txt", b"old one\nkeep\n".to_vec(), 1),
+            ("utf16.txt", utf16, 2),
+            ("cp1252.txt", b"old caf\xe9 cr\xe8me\nkeep \xe0 la\n".to_vec(), 1),
+            ("bom.txt", b"\xEF\xBB\xBFold one\nkeep\n".to_vec(), 1),
+            ("cr.txt", b"old one\rold two\rkeep\r".to_vec(), 2),
+        ];
+        for (name, bytes, _) in &fixtures {
+            std::fs::write(tree.path().join(name), bytes).unwrap();
+        }
+        let re = Regex::new("^old").unwrap();
+        let found = crate::ui::find_in_files(tree.path(), &re, "");
+        let with = Replacement { text: "new".into(), expand_groups: false };
+        for (name, bytes, lines) in &fixtures {
+            let shown = found.iter().filter(|m| m.file == *name).count();
+            let path = tree.path().join(name);
+            let replaced = replace_in_file(&path, &re, &with).unwrap();
+            assert_eq!((shown, replaced), (*lines, *lines), "{name}: lines shown, matches replaced");
+            let after = codec::decode(&std::fs::read(&path).unwrap(), None).unwrap();
+            let before = codec::decode(bytes, None).unwrap();
+            assert_eq!(after.format, before.format, "{name} kept its encoding and line endings");
+            assert_eq!(after.text, before.text.replace("old", "new"), "{name}");
+        }
+        // The lines shown are the file's own, numbered as the editor does.
+        let cr: Vec<(u32, &str)> = found.iter().filter(|m| m.file == "cr.txt").map(|m| (m.line, m.text.as_str())).collect();
+        assert_eq!(cr, [(1, "old one"), (2, "old two")]);
+        let bom = found.iter().find(|m| m.file == "bom.txt").unwrap();
+        assert_eq!((bom.line, bom.text.as_str()), (1, "old one"), "no byte order mark in the line");
+
+        // Blank lines: the one between, not an imagined one after the end.
+        let blank = tree.path().join("blank.txt");
+        std::fs::write(&blank, "a\n\nb\n").unwrap();
+        let empty = Regex::new("^$").unwrap();
+        let shown = crate::ui::find_in_files(tree.path(), &empty, "blank.txt").len();
+        let replaced = replace_in_file(&blank, &empty, &Replacement { text: "-".into(), expand_groups: false }).unwrap();
+        assert_eq!((shown, replaced), (1, 1));
+        assert_eq!(std::fs::read_to_string(&blank).unwrap(), "a\n-\nb\n");
+    }
 
     fn literal(text: &str) -> Replacement {
         Replacement { text: text.into(), expand_groups: false }
