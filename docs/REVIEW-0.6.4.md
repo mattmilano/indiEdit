@@ -106,6 +106,10 @@ Follow the [security reporting guidance](SECURITY.md) for private reports.
 Only the first row was reproduced in a focused test. The remaining rows
 are recommendations from source inspection.
 
+Done: folder trust (ab352ce), remote addresses and remote conflict
+detection (1e1c43f), server selection (ecf0cab). Release builds await a
+decision on tracking `Cargo.lock`.
+
 | Area | Work and acceptance check |
 | --- | --- |
 | [Folder trust](../src/ui/preferences.rs#L750-L755) | A test language server continued receiving edits after Forget. Recheck trust for active clients, detach affected documents and stop clients that lose permission. Verify no further edits arrive until trust is granted again. |

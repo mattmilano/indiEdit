@@ -52,7 +52,8 @@ public issue.
 | A restored crash draft could silently undo another program's change | A draft records the file it was made against; a changed file is flagged. |
 | Changes saved for a server that was unreachable could be lost | Unsent changes are kept, and offered to send on the next open. |
 | Other users on the computer could read cached copies of remote files | Copies are 0600 in 0700 folders. |
-| A password in an address could be written to disk | Passwords are stripped from everything indiEdit records. |
+| A password in an address could be written to disk or shown | Passwords are stripped from everything indiEdit records or shows. |
+| A save could replace a newer version on a server that keeps no version tag | What the server has is compared with what it last had; if unknown, you're asked. |
 | The update check could be redirected to plain HTTP | HTTPS on every hop; at most three redirects. |
 | A release build's dependencies could steal a write token | The build job can only read; publishing is a separate job that runs nothing from the build. |
 
@@ -102,13 +103,16 @@ Each control has a test that fails if the control is removed (see
   `runs_project_code()`: only servers that read code without running it
   start in any folder: clangd, pyright, basedpyright, bash, PHP
   (intelephense), HTML, CSS, JSON, YAML, TOML (taplo), LaTeX (texlab),
-  Markdown (marksman), CMake and Dockerfile. Any other server, including
-  one you configure, starts only in a folder you trust.
+  Markdown (marksman), CMake and Dockerfile, by indiEdit's own commands
+  for them. Any other server, and any command you configure (even one
+  naming a program on that list), starts only in a folder you trust.
 - `src/config/trust.rs`: trusted folders, by their real path, in
   `trusted-folders.json`; a trusted folder covers the folders inside it.
   Preferences ▸ Files ▸ Trusted Folders lists them, each with Forget.
 - `src/lsp/manager.rs`, `attach()`: the trust check and the Trust Folder
-  / Not Now banner. `show_document()`: only web pages and files.
+  / Not Now banner. `forget_folder()`: Forget stops the servers the folder
+  allowed, and their documents wait for trust again. `show_document()`:
+  only web pages and files.
 - `src/lsp/actions.rs`, `WorkspaceChanges::from_edit()` and `inside()`:
   a server's edits and new files must be inside its own folder once
   links and `..` are followed; a server can't empty an existing file,
@@ -165,8 +169,12 @@ Each control has a test that fails if the control is removed (see
   folders, written beside the old copy and renamed over it.
   `record_synced()` and `offer_unsent()`: `synced.json` records what the
   server last had, so a copy with unsent changes is kept and offered,
-  never fetched over. `without_password()` and `cache_path()`: no
-  password is stored, and a server named `.` or `..` is refused.
+  never fetched over. `send()` records exactly what it sent, and
+  `send_and_report()` sends one save of a document at a time. With no
+  version tag from the server, `send()` compares what the server has now
+  with what it last had before replacing it, and asks when it can't tell.
+  `without_password()`, `shown()` and `cache_path()`: no password is
+  stored or shown, and a server named `.` or `..` is refused.
 
 ### Update check
 
@@ -204,8 +212,9 @@ Each control has a test that fails if the control is removed (see
 - **Two of the save rules are untested:** "another user's file" and "a
   folder you can't write to" take the same backup path as hard links
   (which is tested), but the tests run as root, which can write anywhere.
-- **Sending a remote file** checks the server's etag and then writes; a
-  change on the server in that moment is not caught.
+- **Sending a remote file** checks the server's version (its tag, or with
+  none, its content) and then writes; a change on the server in that
+  moment is not caught.
 - **The Run tab's `/bin/sh` test** proves it only where `$SHELL` is not
   `/bin/sh` itself (it is bash on the test machine).
 - **Very large files** (hundreds of megabytes) are loaded whole; GTK's
