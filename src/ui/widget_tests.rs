@@ -145,6 +145,7 @@ fn widgets() {
     check_invisible_characters();
     check_markdown_emphasis();
     check_markdown_links();
+    check_split_panes();
     check_drafts();
     check_copy_rich_text();
     check_focus_mode();
@@ -922,6 +923,89 @@ fn check_markdown_emphasis() {
     act("markup-bold");
     assert_eq!(editor.text(), "<strong>word</strong>");
     buffer.set_modified(false);
+    window.close();
+}
+
+/// With the view split, Save, Undo, Close and tab switching act on the pane
+/// being worked in, the second as well as the first, and still do once a
+/// menu has taken the focus. A tab closed in the second pane goes from it,
+/// and with the first pane empty the second's document is the current one.
+fn check_split_panes() {
+    let tree = TempTree::new(&[]);
+    tree.write("left.txt", "left\n");
+    tree.write("right.txt", "right\n");
+    tree.write("third.txt", "third\n");
+    let (left, right, third) = (tree.path().join("left.txt"), tree.path().join("right.txt"), tree.path().join("third.txt"));
+    let app = crate::app::IndiEditApp::new("com.indomitusgroup.indiedit.split");
+    app.set_flags(gtk4::gio::ApplicationFlags::NON_UNIQUE);
+    app.register(gtk4::gio::Cancellable::NONE).unwrap();
+    let window = super::main_window::MainWindow::new(&app, &Settings { session_restore: false, ..Settings::default() });
+    window.present();
+    let act = |name: &str| gtk4::prelude::ActionGroupExt::activate_action(&window, name, None);
+    let read = |path: &std::path::Path| std::fs::read_to_string(path).unwrap();
+    let tabs = window.tab_view_for_test();
+    let type_at_end = |editor: &EditorView, text: &str| {
+        let buffer = editor.text_buffer().unwrap();
+        buffer.insert(&mut buffer.end_iter(), text);
+    };
+    let work_in = |editor: &EditorView| {
+        editor.source_view().unwrap().grab_focus();
+        pump(50);
+    };
+
+    window.open_file(&left);
+    window.open_file(&right);
+    let left_editor = window.open_editor_for(&left).unwrap();
+    let right_editor = window.open_editor_for(&right).unwrap();
+    act("split-horizontal");
+    act("move-to-other-pane");
+    assert_eq!(window.current_editor().as_ref(), Some(&right_editor), "the moved tab's pane is worked in");
+    type_at_end(&left_editor, "L");
+    type_at_end(&right_editor, "R");
+
+    // Working in the right pane, with the focus then gone to a menu.
+    work_in(&right_editor);
+    gtk4::prelude::GtkWindowExt::set_focus(&window, None::<&gtk4::Widget>);
+    act("save-file");
+    assert_eq!(read(&right), "right\nR", "Save wrote the right pane's file");
+    assert_eq!(read(&left), "left\n", "and not the left's");
+    assert!(!right_editor.is_modified() && left_editor.is_modified());
+    assert!(!tabs.tab_marker_for_test(&right_editor).is_visible());
+    assert!(tabs.tab_marker_for_test(&left_editor).is_visible());
+    act("undo");
+    assert_eq!((left_editor.text(), right_editor.text()), ("left\nL".to_string(), "right\n".to_string()), "Undo too");
+
+    // And the left pane, by its keyboard focus.
+    work_in(&left_editor);
+    assert_eq!(window.current_editor().as_ref(), Some(&left_editor));
+    act("save-file");
+    assert_eq!(read(&left), "left\nL");
+    assert_eq!(read(&right), "right\nR");
+
+    // A file opened while working in the right pane opens there; switching
+    // tabs and closing stay in it.
+    work_in(&right_editor);
+    window.open_file(&third);
+    let third_editor = window.open_editor_for(&third).unwrap();
+    assert_eq!(window.current_editor().as_ref(), Some(&third_editor));
+    act("next-tab");
+    assert_eq!(window.current_editor().as_ref(), Some(&right_editor), "next tab, in the right pane");
+    act("next-tab");
+    assert_eq!(window.current_editor().as_ref(), Some(&third_editor));
+    act("close-tab");
+    assert!(third_editor.parent().is_none(), "closed in the right pane, it is gone from it");
+    assert!(!tabs.open_files().iter().any(|(path, _)| path == &third));
+    assert_eq!(window.current_editor().as_ref(), Some(&right_editor));
+    assert_eq!(tabs.open_files().len(), 2, "the others are still tracked");
+
+    // With the left pane emptied, the right one's document is current.
+    work_in(&left_editor);
+    act("close-tab");
+    assert!(left_editor.parent().is_none());
+    assert_eq!(window.current_editor().as_ref(), Some(&right_editor));
+    type_at_end(&right_editor, "!");
+    act("save-file");
+    assert_eq!(read(&right), "right\n!", "its text since the Undo, saved");
     window.close();
 }
 

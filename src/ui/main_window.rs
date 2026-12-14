@@ -2484,6 +2484,12 @@ impl MainWindow {
     }
 
     /// The document open for `path`, without opening it.
+    /// The tabs, for tests.
+    #[cfg(test)]
+    pub(crate) fn tab_view_for_test(&self) -> super::tabs::TabView {
+        self.imp().tab_view.borrow().clone().expect("tabs")
+    }
+
     pub(crate) fn open_editor_for(&self, path: &Path) -> Option<EditorView> {
         let tabs = self.imp().tab_view.borrow().clone()?;
         tabs.open_files().into_iter().find(|(p, _)| same_file(p, path)).map(|(_, e)| e)

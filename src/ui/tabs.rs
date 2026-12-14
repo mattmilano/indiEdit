@@ -48,17 +48,74 @@ impl TabView {
         notebook.connect_switch_page(glib::clone!(
             #[weak(rename_to = tab_view)]
             self,
-            move |_, page, _| {
+            move |notebook, page, _| {
+                tab_view.imp().active_notebook.set(Some(notebook));
                 if let Some(editor) = page.downcast_ref::<EditorView>() {
-                    tab_view.update_active_editor(editor);
                     if let Some(callback) = tab_view.imp().current_changed.borrow().as_ref() {
                         callback(editor);
                     }
                 }
             }
         ));
+        // Clicking or typing in a pane makes it the one commands act on, and
+        // it stays so while a menu or dialog has the focus.
+        let focus = gtk4::EventControllerFocus::new();
+        focus.connect_enter(glib::clone!(
+            #[weak(rename_to = tab_view)]
+            self,
+            #[weak]
+            notebook,
+            move |_| tab_view.set_active_notebook(&notebook)
+        ));
+        notebook.add_controller(focus);
 
         notebook
+    }
+
+    /// Make `notebook` the pane commands act on, telling the window if that
+    /// brings another document forward.
+    fn set_active_notebook(&self, notebook: &gtk4::Notebook) {
+        if self.imp().active_notebook.upgrade().as_ref() == Some(notebook) {
+            return;
+        }
+        self.imp().active_notebook.set(Some(notebook));
+        let editor = notebook.current_page().and_then(|n| notebook.nth_page(Some(n))).and_downcast::<EditorView>();
+        if let (Some(editor), Some(callback)) = (editor, self.imp().current_changed.borrow().as_ref()) {
+            callback(&editor);
+        }
+    }
+
+    /// The panes, the first first; in focus mode, only the one that shows.
+    fn panes(&self) -> Vec<gtk4::Notebook> {
+        let imp = self.imp();
+        let mut panes: Vec<gtk4::Notebook> = imp.primary_notebook.borrow().iter().cloned().collect();
+        if !imp.focus_mode.get() {
+            panes.extend(imp.secondary_notebook.borrow().iter().cloned());
+        }
+        panes
+    }
+
+    /// The pane the user is working in: the one last clicked, typed in or
+    /// switched, while it is still there and has a tab; else the first with
+    /// a tab. Save, Close, Undo and the rest act on its document in front.
+    fn current_notebook(&self) -> Option<gtk4::Notebook> {
+        let panes = self.panes();
+        let active = self.imp().active_notebook.upgrade().filter(|a| panes.contains(a));
+        active.into_iter().chain(panes).find(|notebook| notebook.n_pages() > 0)
+    }
+
+    /// The pane new tabs open in: the one being worked in.
+    fn target_notebook(&self) -> Option<gtk4::Notebook> {
+        let panes = self.panes();
+        self.imp().active_notebook.upgrade().filter(|a| panes.contains(a)).or_else(|| panes.into_iter().next())
+    }
+
+    /// Bring `page` forward in its own pane, and work in that pane.
+    fn bring_forward(&self, page: &gtk4::Widget) {
+        if let Some(notebook) = self.notebook_of(page) {
+            notebook.set_current_page(notebook.page_num(page));
+            self.set_active_notebook(&notebook);
+        }
     }
 
     fn create_tab_label(&self, title: &str, page: &gtk4::Widget) -> gtk4::Box {
@@ -123,10 +180,7 @@ impl TabView {
 
     pub fn open_file(&self, path: &Path) {
         if let Some(existing) = self.find_tab_by_path(path) {
-            if let Some(notebook) = self.imp().primary_notebook.borrow().as_ref() {
-                let page_num = notebook.page_num(&existing);
-                notebook.set_current_page(page_num);
-            }
+            self.bring_forward(&existing);
             return;
         }
 
@@ -173,7 +227,7 @@ impl TabView {
     }
 
     fn append_tab(&self, title: &str, editor: EditorView, path: Option<PathBuf>) {
-        if let Some(notebook) = self.imp().primary_notebook.borrow().as_ref() {
+        if let Some(notebook) = self.target_notebook().as_ref() {
             let label = self.create_tab_label(title, editor.upcast_ref());
             let menu_label = gtk4::Label::new(Some(title));
 
@@ -219,10 +273,7 @@ impl TabView {
 
     pub fn focus_file(&self, path: &Path) {
         if let Some(widget) = self.find_tab_by_path(path) {
-            if let Some(notebook) = self.imp().primary_notebook.borrow().as_ref() {
-                let page_num = notebook.page_num(&widget);
-                notebook.set_current_page(page_num);
-            }
+            self.bring_forward(&widget);
         }
     }
 
@@ -612,9 +663,7 @@ impl TabView {
 
     /// Bring `editor`'s tab forward.
     pub(crate) fn focus_editor(&self, editor: &EditorView) {
-        if let Some(notebook) = self.notebook_of(editor.upcast_ref()) {
-            notebook.set_current_page(notebook.page_num(editor));
-        }
+        self.bring_forward(editor.upcast_ref());
     }
 
     fn tab_label(&self, page: &gtk4::Widget) -> Option<gtk4::Label> {
@@ -674,11 +723,10 @@ impl TabView {
     }
 
     fn remove_tab(&self, page: &gtk4::Widget) {
-        if let Some(notebook) = self.imp().primary_notebook.borrow().as_ref() {
-            let page_num = notebook.page_num(page);
-            if page_num.is_some() {
-                notebook.remove_page(page_num);
-            }
+        // From whichever pane holds it: a tab left showing once forgotten
+        // here would be edited with nothing to save it or ask about it.
+        if let Some(notebook) = self.notebook_of(page) {
+            notebook.remove_page(notebook.page_num(page));
         }
 
         self.imp().file_paths.borrow_mut().remove(page);
@@ -693,30 +741,26 @@ impl TabView {
     }
 
     pub fn close_current_tab(&self) {
-        if let Some(notebook) = self.imp().primary_notebook.borrow().as_ref() {
-            if let Some(page_num) = notebook.current_page() {
-                if let Some(page) = notebook.nth_page(Some(page_num)) {
-                    self.close_tab(&page);
-                }
-            }
+        let page = self.current_notebook().and_then(|n| n.current_page().and_then(|i| n.nth_page(Some(i))));
+        if let Some(page) = page {
+            self.close_tab(&page);
         }
     }
 
+    /// The next tab in the pane being worked in, after the last the first.
     pub fn next_tab(&self) {
-        if let Some(notebook) = self.imp().primary_notebook.borrow().as_ref() {
-            let current = notebook.current_page().unwrap_or(0) as i32;
-            let n_pages = notebook.n_pages() as i32;
-            let next = (current + 1) % n_pages;
-            notebook.set_current_page(Some(next as u32));
-        }
+        self.step_tab(1);
     }
 
     pub fn prev_tab(&self) {
-        if let Some(notebook) = self.imp().primary_notebook.borrow().as_ref() {
+        self.step_tab(-1);
+    }
+
+    fn step_tab(&self, by: i32) {
+        if let Some(notebook) = self.current_notebook() {
+            let pages = notebook.n_pages() as i32;
             let current = notebook.current_page().unwrap_or(0) as i32;
-            let n_pages = notebook.n_pages() as i32;
-            let prev = if current == 0 { n_pages - 1 } else { current - 1 };
-            notebook.set_current_page(Some(prev as u32));
+            notebook.set_current_page(Some((current + by).rem_euclid(pages) as u32));
         }
     }
 
@@ -775,36 +819,23 @@ impl TabView {
             return;
         }
 
-        let primary = self.imp().primary_notebook.borrow();
-        let primary_ref = primary.as_ref();
-        let secondary_ref = secondary.as_ref();
-
-        if let (Some(primary_nb), Some(secondary_nb)) = (primary_ref, secondary_ref) {
-            // Check which notebook currently has focus
-            let primary_has_focus = primary_nb.has_focus() ||
-                primary_nb.current_page()
-                    .and_then(|n| primary_nb.nth_page(Some(n)))
-                    .map(|page| page.has_focus() || page.is_ancestor(primary_nb))
-                    .unwrap_or(false);
-
-            if primary_has_focus {
-                // Focus the secondary pane
-                if let Some(page) = secondary_nb.current_page().and_then(|n| secondary_nb.nth_page(Some(n))) {
-                    page.grab_focus();
-                    if let Some(editor) = page.downcast_ref::<EditorView>() {
-                        self.update_active_editor(editor);
-                    }
-                }
-            } else {
-                // Focus the primary pane
-                if let Some(page) = primary_nb.current_page().and_then(|n| primary_nb.nth_page(Some(n))) {
-                    page.grab_focus();
-                    if let Some(editor) = page.downcast_ref::<EditorView>() {
-                        self.update_active_editor(editor);
-                    }
-                }
+        drop(secondary);
+        if let Some(other) = self.other_pane() {
+            self.set_active_notebook(&other);
+            if let Some(page) = other.current_page().and_then(|n| other.nth_page(Some(n))) {
+                page.grab_focus();
             }
         }
+    }
+
+    /// The pane not being worked in, when the view is split.
+    fn other_pane(&self) -> Option<gtk4::Notebook> {
+        let imp = self.imp();
+        let (Some(primary), Some(secondary)) = (imp.primary_notebook.borrow().clone(), imp.secondary_notebook.borrow().clone()) else {
+            return None;
+        };
+        let working = imp.active_notebook.upgrade().filter(|a| *a == secondary).or_else(|| self.current_notebook());
+        Some(if working.as_ref() == Some(&secondary) { primary } else { secondary })
     }
 
     pub fn move_tab_to_other_pane(&self) {
@@ -813,42 +844,29 @@ impl TabView {
             return;
         }
 
-        let primary = self.imp().primary_notebook.borrow();
-        let primary_ref = primary.as_ref();
-        let secondary_ref = secondary.as_ref();
-
-        if let (Some(primary_nb), Some(secondary_nb)) = (primary_ref, secondary_ref) {
-            // Determine which notebook has the current tab
-            if let Some(page_num) = primary_nb.current_page() {
-                if let Some(page) = primary_nb.nth_page(Some(page_num)) {
-                    let label = primary_nb.tab_label(&page);
-                    primary_nb.detach_tab(&page);
-                    secondary_nb.append_page(&page, label.as_ref());
-                    secondary_nb.set_current_page(Some(secondary_nb.n_pages() - 1));
-                    page.grab_focus();
-                }
-            }
-        }
+        drop(secondary);
+        let (Some(from), Some(to)) = (self.current_notebook(), self.other_pane()) else { return };
+        let Some(page) = from.current_page().and_then(|n| from.nth_page(Some(n))) else { return };
+        let label = from.tab_label(&page);
+        from.detach_tab(&page);
+        to.append_page(&page, label.as_ref());
+        to.set_tab_reorderable(&page, true);
+        to.set_current_page(Some(to.n_pages() - 1));
+        self.set_active_notebook(&to);
+        page.grab_focus();
     }
 
+    /// The document in front in the pane being worked in.
     pub fn current_editor(&self) -> Option<EditorView> {
-        if let Some(notebook) = self.imp().primary_notebook.borrow().as_ref() {
-            notebook.current_page()
-                .and_then(|n| notebook.nth_page(Some(n)))
-                .and_then(|page| page.downcast::<EditorView>().ok())
-        } else {
-            None
-        }
+        self.current_page().and_downcast::<EditorView>()
     }
 
     pub fn current_file_path(&self) -> Option<PathBuf> {
-        if let Some(notebook) = self.imp().primary_notebook.borrow().as_ref() {
-            notebook.current_page()
-                .and_then(|n| notebook.nth_page(Some(n)))
-                .and_then(|page| self.imp().file_paths.borrow().get(&page).cloned())
-        } else {
-            None
-        }
+        self.current_page().and_then(|page| self.imp().file_paths.borrow().get(&page).cloned())
+    }
+
+    fn current_page(&self) -> Option<gtk4::Widget> {
+        self.current_notebook().and_then(|n| n.current_page().and_then(|i| n.nth_page(Some(i))))
     }
 
     /// The documents open from files, in the order of their tabs (those of
@@ -905,10 +923,6 @@ impl TabView {
         for editor in self.imp().editors.borrow().iter() {
             editor.update_settings(settings);
         }
-    }
-
-    fn update_active_editor(&self, editor: &EditorView) {
-        self.imp().active_editor.set(Some(editor));
     }
 
     pub fn show_goto_line_dialog(&self, parent: &impl IsA<gtk4::Window>) {
@@ -1037,8 +1051,8 @@ mod imp {
         pub secondary_notebook: RefCell<Option<gtk4::Notebook>>,
         pub file_paths: RefCell<HashMap<gtk4::Widget, PathBuf>>,
         pub editors: RefCell<Vec<EditorView>>,
-        /// Weak, so a closed tab's editor is freed.
-        pub active_editor: glib::WeakRef<EditorView>,
+        /// The pane last clicked, typed in or switched: see `current_notebook`.
+        pub active_notebook: glib::WeakRef<gtk4::Notebook>,
         pub default_folder: RefCell<Option<Box<dyn Fn() -> Option<PathBuf>>>>,
         pub current_changed: RefCell<Option<Box<dyn Fn(&EditorView)>>>,
         pub saved: RefCell<Option<Box<dyn Fn(&EditorView, &Path)>>>,
@@ -1055,7 +1069,7 @@ mod imp {
                 secondary_notebook: RefCell::new(None),
                 file_paths: RefCell::new(HashMap::new()),
                 editors: RefCell::new(Vec::new()),
-                active_editor: glib::WeakRef::new(),
+                active_notebook: glib::WeakRef::new(),
                 default_folder: RefCell::new(None),
                 current_changed: RefCell::new(None),
                 saved: RefCell::new(None),
