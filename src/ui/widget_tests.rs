@@ -161,6 +161,8 @@ fn widgets() {
     super::remote_tests::check_remote_safety();
     super::remote_tests::check_remote_sends();
     super::remote_tests::check_remote_drafts();
+    super::remote_tests::check_remote_passwords();
+    super::remote_tests::check_remote_without_etags();
     check_draft_after_outside_change();
 }
 

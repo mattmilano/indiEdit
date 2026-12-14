@@ -246,6 +246,80 @@ pub(super) fn check_remote_drafts() {
     let _ = std::fs::remove_dir_all(drafts::folder());
 }
 
+/// A password written into an address appears nowhere on screen: not in
+/// the tab's tooltip, the status bar, or the message when it can't be
+/// opened.
+pub(super) fn check_remote_passwords() {
+    let tree = TempTree::new(&[]);
+    remote::use_cache_root(tree.path().join("cache"));
+    let app = crate::app::IndiEditApp::new("com.indomitusgroup.indiedit.remotepasswords");
+    app.set_flags(gio::ApplicationFlags::NON_UNIQUE);
+    app.register(gio::Cancellable::NONE).unwrap();
+    let window = MainWindow::new(&app, &Settings { session_restore: false, ..Settings::default() });
+    window.present();
+    super::main_window::SHOWN_MESSAGES.with(|m| m.borrow_mut().clear());
+
+    // It can't be opened here (no GVfs, no such server): the message.
+    window.open_location("sftp://me:hunter2@host.invalid/notes.txt");
+    assert!(!window.status_bar_for_test().notice_text().contains("hunter2"));
+    assert!(pump_until(|| super::main_window::SHOWN_MESSAGES.with(|m| !m.borrow().is_empty()), 10000), "no message");
+    let message = super::main_window::SHOWN_MESSAGES.with(|m| m.borrow().join("\n"));
+    assert!(!message.contains("hunter2"), "{message}");
+    assert!(message.contains("sftp://me@host.invalid/notes.txt"), "{message}");
+
+    // A copy opened: its tab's tooltip.
+    let uri = "sftp://me:hunter2@example.com/notes.txt";
+    let copy = remote::cache_path(uri).unwrap();
+    std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+    std::fs::write(&copy, "text\n").unwrap();
+    window.open_copy(&copy, uri);
+    let editor = window.open_editor_for(&copy).unwrap();
+    let tooltip = window.tab_view_for_test().tab_label_for_test(&editor).tooltip_text().unwrap_or_default();
+    assert_eq!(tooltip, "sftp://me@example.com/notes.txt");
+    assert!(!window.status_bar_for_test().notice_text().contains("hunter2"));
+    window.close();
+}
+
+/// A server that keeps no version tag still can't have its newer version
+/// replaced unasked: what it has now is compared with what it last had, and
+/// with no record of that, the user is asked.
+pub(super) fn check_remote_without_etags() {
+    let tree = TempTree::new(&[]);
+    remote::use_cache_root(tree.path().join("cache"));
+    let server = tree.path().join("server");
+    std::fs::create_dir_all(&server).unwrap();
+    std::fs::write(server.join("plain.txt"), "v1\n").unwrap();
+    let uri = gio::File::for_path(server.join("plain.txt")).uri().to_string();
+    let on_server = || std::fs::read_to_string(server.join("plain.txt")).unwrap();
+    let copy = fetch(&uri);
+
+    // Unchanged there: sent.
+    remote::forget_etag_for_test(&copy);
+    std::fs::write(&copy, "mine 1\n").unwrap();
+    assert!(send_result(&copy).is_ok());
+    assert_eq!(on_server(), "mine 1\n");
+
+    // Changed there meanwhile: not replaced.
+    remote::forget_etag_for_test(&copy);
+    std::fs::write(server.join("plain.txt"), "theirs\n").unwrap();
+    std::fs::write(&copy, "mine 2\n").unwrap();
+    assert!(matches!(send_result(&copy), Err(remote::SendError::Changed)), "a newer version on the server was replaced");
+    assert_eq!(on_server(), "theirs\n");
+
+    // No record of what it had: asked, in the document, not replaced.
+    std::fs::remove_file(tree.path().join("cache/synced.json")).unwrap();
+    assert!(matches!(send_result(&copy), Err(remote::SendError::Unverified)));
+    assert_eq!(on_server(), "theirs\n");
+    let editor = crate::editor::EditorView::new(&Settings::default());
+    editor.load_file(&copy).unwrap();
+    remote::saved(&editor, &copy);
+    assert!(pump_until(|| editor.banner_text().is_some(), 5000));
+    assert!(editor.banner_text().unwrap().contains("keeps no version to check"), "{:?}", editor.banner_text());
+    // Replace It sends it anyway.
+    press(&editor, "Replace It");
+    assert!(pump_until(|| on_server() == "mine 2\n", 5000), "Replace It didn't send it");
+}
+
 fn press(editor: &crate::editor::EditorView, label: &str) {
     let button = editor.banner_buttons().into_iter().find(|b| b.label().as_deref() == Some(label));
     button.unwrap_or_else(|| panic!("no {label:?} in {:?}", editor.banner_text())).emit_clicked();

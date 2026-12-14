@@ -25,6 +25,12 @@ glib::wrapper! {
         @implements gio::ActionGroup, gio::ActionMap;
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The messages shown in dialogs, for tests.
+    pub(crate) static SHOWN_MESSAGES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
 impl MainWindow {
     pub fn new(app: &IndiEditApp, settings: &Settings) -> Self {
         let window: Self = glib::Object::builder()
@@ -2988,6 +2994,8 @@ impl MainWindow {
 
     /// Show a simple informational / error message.
     fn show_message(&self, title: &str, message: &str) {
+        #[cfg(test)]
+        SHOWN_MESSAGES.with(|m| m.borrow_mut().push(format!("{title}: {message}")));
         let dialog = gtk4::AlertDialog::builder()
             .modal(true)
             .message(title)
@@ -4878,11 +4886,14 @@ impl MainWindow {
                 }
                 Ok(None) => {
                     remote::remember_location(&uri);
-                    window.open_remote_folder(&file);
+                    // Connected now: the address without its password
+                    // reaches the same server, and is what the dialog shows.
+                    window.open_remote_folder(&gio::File::for_uri(&remote::without_password(&uri)));
                 }
                 Err(e) => {
                     window.recover_pending_draft(&uri);
-                    window.show_message("Open Location", &format!("{} could not be opened. {}", uri, remote::explain(&uri, &e)));
+                    let message = format!("{} could not be opened. {}", uri, remote::explain(&uri, &e));
+                    window.show_message("Open Location", &remote::shown(&message, &uri));
                 }
             }
         });
@@ -4930,7 +4941,7 @@ impl MainWindow {
         tab_view.open_file(copy);
         self.update_status_bar();
         if let Some(editor) = self.open_editor_for(copy) {
-            tab_view.set_tooltip(&editor, uri);
+            tab_view.set_tooltip(&editor, &crate::editor::remote::without_password(uri));
         }
         self.add_to_recent_files(copy);
         self.notice(&format!(

@@ -231,15 +231,40 @@ pub fn remember_location(uri: &str) {
 /// "notes.txt on example.org", for messages.
 pub fn describe(uri: &str) -> String {
     let file = gio::File::for_uri(uri);
-    let name = file.basename().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| uri.to_string());
+    let name = file.basename().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| without_password(uri));
     match glib::Uri::parse(uri, glib::UriFlags::NONE).ok().and_then(|u| u.host()) {
         Some(host) if !host.is_empty() => format!("{} on {}", name, host),
         _ => name,
     }
 }
 
-/// Explain `error` from reaching `uri` in a sentence.
+/// `text` as it may be shown, with the password written into `uri` (if
+/// any) taken out: the address in full, and the password alone, which an
+/// error from GVfs may repeat. Only the user name is ever shown.
+pub fn shown(text: &str, uri: &str) -> String {
+    let clean = without_password(uri);
+    if clean == uri {
+        return text.to_string();
+    }
+    let mut text = text.replace(uri, &clean);
+    let rest = uri.split_once("://").map_or("", |(_, rest)| rest);
+    let authority = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
+    if let Some((_, password)) = authority.rsplit_once('@').and_then(|(info, _)| info.split_once(':')) {
+        let decoded = glib::Uri::unescape_string(password, None::<&str>).map(|p| p.to_string());
+        for form in [Some(password.to_string()), decoded].into_iter().flatten().filter(|p| !p.is_empty()) {
+            text = text.replace(&form, "\u{2022}\u{2022}\u{2022}");
+        }
+    }
+    text
+}
+
+/// Explain `error` from reaching `uri` in a sentence (without any password
+/// written into `uri`).
 pub fn explain(uri: &str, error: &glib::Error) -> String {
+    shown(&explain_raw(uri, error), uri)
+}
+
+fn explain_raw(uri: &str, error: &glib::Error) -> String {
     if error.matches(gio::IOErrorEnum::NotSupported) && is_remote_uri(uri) {
         let scheme = uri.split("://").next().unwrap_or("");
         format!(
@@ -423,7 +448,19 @@ fn record_synced(path: &Path, uri: &str, etag: Option<String>, contents: &[u8]) 
 pub enum SendError {
     /// Changed on the server since it was copied.
     Changed,
+    /// The server keeps no version to check, and indiEdit has no record of
+    /// what it had: whether it changed can't be told.
+    Unverified,
     Failed(String),
+}
+
+/// Forget the server's version tag for `path`, as a server that gives none
+/// would leave it (for tests).
+#[cfg(test)]
+pub fn forget_etag_for_test(path: &Path) {
+    if let Some(remote) = lookup(path) {
+        remember(path, Remote { etag: None, ..remote });
+    }
 }
 
 thread_local! {
@@ -470,6 +507,21 @@ pub async fn send(path: &Path, overwrite: bool) -> Result<(), SendError> {
     }
     let file = gio::File::for_uri(&remote.uri);
     let etag = if overwrite { None } else { remote.etag.clone() };
+    // A server that gives no version tag (some FTP and WebDAV ones) can't
+    // refuse a replacement for being out of date: compare what it has now
+    // with what it last had, as far as indiEdit knows, before replacing it.
+    if !overwrite && etag.is_none() {
+        let known = synced().get(&key(path)).map(|s| s.hash);
+        match file.load_contents_future().await {
+            Ok((now, _)) => match known {
+                Some(known) if known == hash(&now) => {}
+                Some(_) => return Err(SendError::Changed),
+                None => return Err(SendError::Unverified),
+            },
+            Err(e) if e.matches(gio::IOErrorEnum::NotFound) => return Err(SendError::Changed),
+            Err(e) => return Err(SendError::Failed(explain(&remote.uri, &e))),
+        }
+    }
     match file
         .replace_contents_future(contents.clone(), etag.as_deref(), false, gio::FileCreateFlags::NONE)
         .await
@@ -564,7 +616,7 @@ fn report_send(editor: Option<super::EditorView>, path: &Path, remote: &Remote, 
                 Box::new(move |editor: &super::EditorView| send_and_report(editor, &retry_path, false, retry_remote.clone())),
             );
             let (message, actions) = match error {
-                SendError::Changed => {
+                SendError::Changed | SendError::Unverified => {
                     let over_path = path.clone();
                     let over_remote = remote.clone();
                     let overwrite: super::view::BannerAction = (
@@ -575,10 +627,15 @@ fn report_send(editor: Option<super::EditorView>, path: &Path, remote: &Remote, 
                         "Use the Server\u{2019}s".to_string(),
                         Box::new(|editor: &super::EditorView| take_servers(editor)),
                     );
-                    (
-                        format!("{} changed on the server since it was opened, so it was not replaced. Your changes are kept here.", what),
-                        vec![theirs, overwrite],
-                    )
+                    let message = match error {
+                        SendError::Unverified => format!(
+                            "{} was not replaced: its server keeps no version to check, so indiEdit can't tell whether it \
+                             changed there since it was opened. Your changes are kept here.",
+                            what
+                        ),
+                        _ => format!("{} changed on the server since it was opened, so it was not replaced. Your changes are kept here.", what),
+                    };
+                    (message, vec![theirs, overwrite])
                 }
                 SendError::Failed(reason) => (
                     format!("{} was saved on this computer but not sent to the server: {}", what, reason),
@@ -695,6 +752,27 @@ mod tests {
             Ok(()) => println!("write: ok"),
             Err(e) => println!("write: failed: {e}"),
         }
+    }
+
+    /// Nothing shown about a location gives away a password written into
+    /// its address: not the address, nor an error that repeats it.
+    #[test]
+    fn passwords_are_never_shown() {
+        let uri = "sftp://me:hunter%32@example.com/notes.txt";
+        let error = glib::Error::new(gio::IOErrorEnum::NotFound, "nothing at sftp://me:hunter%32@example.com/notes.txt");
+        let failed = glib::Error::new(gio::IOErrorEnum::Failed, "login failed for me with password hunter2");
+        for text in [
+            explain(uri, &error),
+            explain(uri, &failed),
+            shown(&format!("{uri} could not be opened"), uri),
+            describe(uri),
+            describe("sftp://me:hunter%32@example.com"),
+        ] {
+            assert!(!text.contains("hunter"), "{text}");
+        }
+        assert_eq!(explain(uri, &error), "There is no sftp://me@example.com/notes.txt.");
+        assert_eq!(explain(uri, &failed), "login failed for me with password \u{2022}\u{2022}\u{2022}");
+        assert_eq!(shown("untouched", "sftp://me@example.com/x"), "untouched");
     }
 
     #[test]
