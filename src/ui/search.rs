@@ -742,6 +742,8 @@ struct SearchJob {
     /// What is being searched for, kept for replacing once it finishes.
     re: Regex,
     regex_mode: bool,
+    /// The settings it was started with: see `SearchUi::generation`.
+    generation: u64,
 }
 
 /// A search that ran to the end: what Replace All works from.
@@ -749,6 +751,7 @@ struct SearchJob {
 pub(crate) struct Completed {
     re: Regex,
     regex_mode: bool,
+    generation: u64,
     /// The files with matches, in result order.
     files: Vec<PathBuf>,
     /// The number of matching lines.
@@ -761,7 +764,7 @@ pub(crate) struct SearchUi {
     case_check: gtk4::CheckButton,
     pub(crate) regex_check: gtk4::CheckButton,
     word_check: gtk4::CheckButton,
-    filter_entry: gtk4::Entry,
+    pub(crate) filter_entry: gtk4::Entry,
     pub(crate) search_btn: gtk4::Button,
     pub(crate) stop_btn: gtk4::Button,
     root_label: gtk4::Label,
@@ -777,6 +780,11 @@ pub(crate) struct SearchUi {
     files_searched: Cell<usize>,
     /// The last search, while its results still match the search settings.
     completed: RefCell<Option<Completed>>,
+    /// Counts changes to the search settings (the query, its options, the
+    /// file filter): a search, running or finished, stands only for the
+    /// settings of its own generation, so one that finishes after a change
+    /// can't enable Replace All for files the new settings leave out.
+    generation: Cell<u64>,
 }
 
 impl SearchUi {
@@ -834,7 +842,8 @@ impl SearchUi {
             None => glib::ControlFlow::Break,
         });
 
-        self.job.replace(Some(SearchJob { cancel, poll, re, regex_mode }));
+        let generation = self.generation.get();
+        self.job.replace(Some(SearchJob { cancel, poll, re, regex_mode, generation }));
         self.stop_btn.set_sensitive(true);
         self.status_label.set_text(&status_text(0, 0, None));
     }
@@ -911,8 +920,10 @@ impl SearchUi {
                 // Only a search that covered everything can be replaced: one
                 // stopped early or cut off at the limit missed some matches.
                 if let (Some(job), Some(SearchEnd::Finished)) = (job, end) {
-                    if matches > 0 {
-                        self.remember_results(job.re, job.regex_mode);
+                    if job.generation != self.generation.get() {
+                        self.status_label.set_text("The search settings changed: search again to replace.");
+                    } else if matches > 0 {
+                        self.remember_results(job.re, job.regex_mode, job.generation);
                     }
                 }
                 glib::ControlFlow::Break
@@ -923,7 +934,7 @@ impl SearchUi {
 
 impl SearchUi {
     /// Keep the finished search's results for Replace All.
-    fn remember_results(&self, re: Regex, regex_mode: bool) {
+    fn remember_results(&self, re: Regex, regex_mode: bool, generation: u64) {
         let mut files: Vec<PathBuf> = Vec::new();
         for i in 0..self.store.n_items() {
             if let Some(result) = self.store.item(i).and_downcast::<SearchResult>() {
@@ -934,13 +945,14 @@ impl SearchUi {
             }
         }
         let lines = self.store.n_items() as usize;
-        self.completed.replace(Some(Completed { re, regex_mode, files, lines }));
+        self.completed.replace(Some(Completed { re, regex_mode, generation, files, lines }));
         self.replace_btn.set_sensitive(true);
     }
 
     /// The search settings changed, so the results no longer describe what
     /// Replace All would change: it waits for another search.
     fn forget_results(&self) {
+        self.generation.set(self.generation.get() + 1);
         if self.completed.take().is_some() {
             self.replace_btn.set_sensitive(false);
         }
@@ -993,6 +1005,10 @@ impl SearchUi {
     /// rest. The results are cleared afterwards, as they no longer apply.
     pub(crate) fn replace_all(self: &Rc<Self>) {
         let Some(done) = self.completed.take() else { return };
+        if done.generation != self.generation.get() {
+            self.replace_btn.set_sensitive(false);
+            return;
+        }
         let with = crate::editor::replace::Replacement {
             text: self.replace_entry.text().to_string(),
             expand_groups: done.regex_mode,
@@ -1226,6 +1242,7 @@ impl SearchDialog {
             job: RefCell::new(None),
             files_searched: Cell::new(0),
             completed: RefCell::new(None),
+            generation: Cell::new(0),
         });
 
         {

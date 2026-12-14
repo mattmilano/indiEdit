@@ -2656,6 +2656,19 @@ fn check_replace_in_files() {
     ui.search_entry.set_text("older");
     pump(400); // the search field reports changes after a pause
     assert!(!ui.replace_btn.is_sensitive(), "a changed search should disable Replace All");
+    // The filter changed while a search ran: when it finishes, its results
+    // (found before the change) don't enable Replace All.
+    ui.search_entry.set_text("old");
+    ui.search_btn.emit_clicked();
+    ui.filter_entry.set_text("*.rs");
+    assert!(pump_until(|| !ui.is_searching(), 5000), "search did not finish");
+    assert!(ui.store.n_items() > 0, "its results still show");
+    assert!(!ui.replace_btn.is_sensitive(), "a search from before the change enabled Replace All");
+    ui.replace_all();
+    pump(200);
+    assert!(!ui.is_replacing());
+    assert_eq!(read(&tree.path().join("closed.txt")), "old one\nkeep\nold two old\n", "the filter leaves it out");
+    ui.filter_entry.set_text("");
     search("old");
 
     ui.replace_entry.set_text("new");
