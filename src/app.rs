@@ -119,6 +119,14 @@ pub fn register_resources() {
 impl IndiEditApp {
     pub fn new(app_id: &str) -> Self {
         register_resources();
+        // Each test's application is registered as one of its own: on a
+        // session bus, two with the same id in one process export the same
+        // object path, and the second fails.
+        #[cfg(test)]
+        let app_id = &{
+            static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
+            format!("{app_id}.t{}", NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+        };
         glib::Object::builder()
             .property("application-id", app_id)
             .property("flags", gio::ApplicationFlags::HANDLES_OPEN)

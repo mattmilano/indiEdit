@@ -247,7 +247,13 @@ mod tests {
         // 200 KB can't be written where files stop at 100 KB.
         assert!(!write_with_limit(&file, 200_000, 100_000, &dir.join("cache")));
         assert_eq!(fs::read(&file).unwrap(), original, "the original was damaged");
-        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2, "a temporary file was left behind");
+        // Only the file is left, and the child's cache folder if something
+        // in it made one (GLib does on some systems): no temporary file.
+        let mut left: Vec<String> = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        assert!(left == ["notes.txt"] || left == ["cache", "notes.txt"], "left behind: {left:?}");
+        let backups = dir.join("cache/indiedit/save-backups");
+        assert!(fs::read_dir(&backups).map_or(true, |mut b| b.next().is_none()), "a backup was left behind");
         // Within the limit it saves.
         assert!(write_with_limit(&file, 60_000, 100_000, &dir.join("cache")));
         assert_eq!(fs::read(&file).unwrap(), vec![b'n'; 60_000]);
