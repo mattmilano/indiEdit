@@ -2671,11 +2671,20 @@ fn check_replace_in_files() {
         ui.search_entry.set_text(query);
         ui.search_btn.emit_clicked();
         assert!(pump_until(|| !ui.is_searching(), 5000), "search did not finish");
+        // The search field reports its text a moment after it is set, here
+        // after the search for that text: that doesn't make it stale.
+        pump(400);
+        assert!(ui.store.n_items() == 0 || ui.replace_btn.is_sensitive(), "a finished search was taken for stale");
     };
 
     // Replace All needs a finished search, and one matching the settings.
     assert!(!ui.replace_btn.is_sensitive());
     search("old");
+    assert!(ui.replace_btn.is_sensitive());
+    // Searching again, the same: the last results don't stand meanwhile.
+    ui.search_btn.emit_clicked();
+    assert!(!ui.replace_btn.is_sensitive(), "the last search's results stood while the next ran");
+    assert!(pump_until(|| !ui.is_searching(), 5000));
     assert!(ui.replace_btn.is_sensitive());
     ui.search_entry.set_text("older");
     pump(400); // the search field reports changes after a pause
