@@ -46,9 +46,11 @@ impl Hunk {
     }
 }
 
-/// Differences beyond which the middle of the text is called one change,
-/// to bound the work on texts that differ throughout.
-const MAX_EDITS: usize = 4000;
+/// The most the diff keeps of its search to retrace (entries of 4 bytes:
+/// 16 MiB), beyond which the middle of the text is called one change. It
+/// grows with the square of the number of edits, so this allows about 2,000
+/// changed lines; texts that differ more than that differ throughout.
+const MOST_TRACE_ENTRIES: usize = 4 << 20;
 
 /// The changes that turn `old` into `new`, line by line, in order.
 pub fn hunks<'a>(old: &'a str, new: &'a str) -> Vec<Hunk> {
@@ -102,19 +104,30 @@ pub fn hunks<'a>(old: &'a str, new: &'a str) -> Vec<Hunk> {
 }
 
 /// The lines `a` and `b` have in common, as index pairs, by Myers' diff;
-/// `None` if they differ by more than `MAX_EDITS`.
+/// `None` if retracing it would take more than `MOST_TRACE_ENTRIES`.
 fn myers(a: &[u32], b: &[u32]) -> Option<Vec<(usize, usize)>> {
     let (n, m) = (a.len() as isize, b.len() as isize);
     let max = (n + m) as usize;
     if max == 0 {
         return Some(Vec::new());
     }
-    let offset = max as isize;
-    let mut v = vec![0isize; 2 * max + 2];
-    let mut trace: Vec<Vec<isize>> = Vec::new();
+    // Step d reaches diagonals -d..=d and looks one beyond; no more steps
+    // than the budget allows are taken, so the frontier needs no more room.
+    let most_steps = (MOST_TRACE_ENTRIES as f64).sqrt() as usize;
+    let offset = max.min(most_steps) as isize + 1;
+    let mut v = vec![0isize; 2 * offset as usize + 1];
+    // Each step keeps only the diagonals it can reach (-d-1..=d+1), not the
+    // whole frontier: retracing reads no others.
+    let mut trace: Vec<Vec<u32>> = Vec::new();
+    let mut kept_entries = 0;
     let mut found = false;
-    for d in 0..=max.min(MAX_EDITS) as isize {
-        trace.push(v.clone());
+    for d in 0..=max as isize {
+        let reach = (offset - d - 1) as usize..=(offset + d + 1) as usize;
+        kept_entries += reach.clone().count();
+        if kept_entries > MOST_TRACE_ENTRIES || d + 1 >= offset && (d as usize) < max {
+            return None;
+        }
+        trace.push(v[reach].iter().map(|&x| x as u32).collect());
         let mut k = -d;
         while k <= d {
             let index = (k + offset) as usize;
@@ -143,10 +156,11 @@ fn myers(a: &[u32], b: &[u32]) -> Option<Vec<(usize, usize)>> {
     let (mut x, mut y) = (n, m);
     for (d, v) in trace.iter().enumerate().rev() {
         let d = d as isize;
+        // Step d's slice starts at diagonal -d-1.
+        let at = |k: isize| v[(k + d + 1) as usize] as isize;
         let k = x - y;
-        let index = (k + offset) as usize;
-        let previous_k = if k == -d || (k != d && v[index - 1] < v[index + 1]) { k + 1 } else { k - 1 };
-        let previous_x = v[(previous_k + offset) as usize];
+        let previous_k = if k == -d || (k != d && at(k - 1) < at(k + 1)) { k + 1 } else { k - 1 };
+        let previous_x = at(previous_k);
         let previous_y = previous_x - previous_k;
         while x > previous_x && y > previous_y {
             x -= 1;
@@ -571,6 +585,91 @@ mod tests {
         assert_eq!(found.len(), 2);
         assert_eq!((found[0].0, found[0].2), (25000, ChangeKind::Modified));
         assert_eq!((found[1].0, found[1].2), (40000, ChangeKind::Deleted), "marked on the line after");
+    }
+
+    /// On many small random texts, the changes turn the old text into the
+    /// new one, and keep as many lines as could be kept (the longest common
+    /// subsequence): the diff is right and minimal.
+    #[test]
+    fn diffs_are_exact_and_minimal() {
+        let mut seed = 0x2545_f491_u64;
+        let mut next = |bound: u64| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) % bound
+        };
+        for _ in 0..400 {
+            let mut text = || -> Vec<String> { (0..next(25)).map(|_| ["a", "b", "c", "d"][next(4) as usize].to_string()).collect() };
+            let (old, new) = (text(), text());
+            let (old_text, new_text) = (old.join("\n"), new.join("\n"));
+            let changes = hunks(&old_text, &new_text);
+            // Undo every change, last first: back to the old text.
+            let mut undone = new_text.clone();
+            for hunk in changes.iter().rev() {
+                undone = reverted(&undone, hunk);
+            }
+            assert_eq!(undone, old_text, "{old:?} -> {new:?}");
+            // Lines kept = lines not in any change, against the best possible.
+            let a: Vec<&str> = old_text.split('\n').collect();
+            let b: Vec<&str> = new_text.split('\n').collect();
+            let mut best = vec![vec![0usize; b.len() + 1]; a.len() + 1];
+            for i in (0..a.len()).rev() {
+                for j in (0..b.len()).rev() {
+                    best[i][j] = if a[i] == b[j] { best[i + 1][j + 1] + 1 } else { best[i + 1][j].max(best[i][j + 1]) };
+                }
+            }
+            let kept = b.len() - changes.iter().map(|h| h.count).sum::<usize>();
+            assert_eq!(kept, best[0][0], "{old:?} -> {new:?}: not minimal");
+        }
+    }
+
+    /// The review's case: 2,000 lines, every one changed. Its memory is
+    /// measured in a child process (its peak resident size), where it was
+    /// 246 MiB before the budget.
+    #[test]
+    fn a_diff_of_every_line_stays_small() {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "editor::git::tests::diff_memory_child", "--nocapture", "--test-threads=1"])
+            .env("INDIEDIT_DIFF_MEMORY", "1")
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        let field = |name: &str| -> u64 {
+            let at = text.find(name).unwrap_or_else(|| panic!("no {name} in {text}"));
+            text[at + name.len()..].split_whitespace().next().unwrap().parse().unwrap()
+        };
+        let (growth, ms) = (field("grew_kib="), field("ms="));
+        eprintln!("2,000 changed lines: {ms} ms, peak memory grew {} KiB", growth);
+        assert!(growth < 48 * 1024, "the diff took {} MiB", growth / 1024);
+        assert_eq!(field("hunks="), 1, "every line changed: one change");
+        assert_eq!(field("same_hunks="), 0, "identical texts: no change");
+        assert_eq!(field("one_hunks="), 1, "one line changed: one change");
+    }
+
+    /// The child's half of [`a_diff_of_every_line_stays_small`].
+    #[test]
+    fn diff_memory_child() {
+        if std::env::var("INDIEDIT_DIFF_MEMORY").is_err() {
+            return;
+        }
+        let peak = || {
+            let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+            unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) };
+            usage.ru_maxrss as u64
+        };
+        let old: String = (0..2000).map(|i| format!("let a{i} = 1;\n")).collect();
+        let new = old.replace("= 1;", "= 2;");
+        let one = old.replacen("let a1000 = 1;", "let a1000 = 3;", 1);
+        let before = peak();
+        let started = std::time::Instant::now();
+        let changed = hunks(&old, &new);
+        let ms = started.elapsed().as_millis();
+        let grew = peak() - before;
+        println!(
+            "grew_kib={grew} ms={ms} hunks={} same_hunks={} one_hunks={}",
+            changed.len(),
+            hunks(&old, &old).len(),
+            hunks(&old, &one).len()
+        );
     }
 
     #[test]

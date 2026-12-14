@@ -2514,8 +2514,6 @@ fn check_git() {
     assert!(pump_until(|| git_view.bars_visible(), 5000), "the change bars did not appear");
     assert_eq!(git_view.bar_marks(), "         ", "nothing changed yet");
     assert_eq!(editor.git_committed_text().as_deref(), Some("1\n2\n3\n4\n5\n6\n7\n8\n"));
-
-    // A changed line, a removed one, and an added one, as typed.
     let buffer = editor.text_buffer().unwrap();
     let replace_line = |line: i32, text: &str| {
         let mut start = buffer.iter_at_line(line).unwrap();
@@ -2523,6 +2521,23 @@ fn check_git() {
         buffer.delete(&mut start, &mut end);
         buffer.insert(&mut buffer.iter_at_line(line).unwrap(), text);
     };
+
+    // The comparison runs on a thread of its own: the window doesn't wait
+    // for a slow one, and one that finishes after the text changed again
+    // (here, back as it was) is dropped.
+    use crate::editor::git_view::DIFF_DELAY_MS;
+    use std::sync::atomic::Ordering::Relaxed;
+    DIFF_DELAY_MS.store(400, Relaxed);
+    replace_line(2, "three\n");
+    let started = std::time::Instant::now();
+    git_view.recompute();
+    assert!(started.elapsed() < std::time::Duration::from_millis(200), "the window waited for the comparison");
+    DIFF_DELAY_MS.store(0, Relaxed);
+    replace_line(2, "3\n");
+    pump(900);
+    assert_eq!(git_view.bar_marks(), "         ", "a late answer for the text before was shown");
+
+    // A changed line, a removed one, and an added one, as typed.
     replace_line(1, "two\n");
     replace_line(4, "");
     buffer.insert(&mut buffer.end_iter(), "9\n");
@@ -2545,11 +2560,17 @@ fn check_git() {
     buffer.place_cursor(&buffer.iter_at_line(4).unwrap());
     assert!(editor.git_revert_at_cursor());
     assert_eq!(editor.text(), "1\ntwo\n3\n4\n5\n6\n7\n8\n9\n");
-    assert_eq!(git_view.bar_marks(), " ~      + ");
+    assert!(pump_until(|| git_view.bar_marks() == " ~      + ", 3000), "bars: {:?}", git_view.bar_marks());
     buffer.undo();
     assert_eq!(editor.text(), "1\ntwo\n3\n4\n6\n7\n8\n9\n");
     buffer.place_cursor(&buffer.iter_at_line(0).unwrap());
     assert!(!editor.git_revert_at_cursor(), "not on a change");
+    // Reverting a line typed a moment ago, before the bars catch up, finds
+    // it: the change is compared afresh, not taken from the bars.
+    replace_line(5, "seven\n");
+    buffer.place_cursor(&buffer.iter_at_line(5).unwrap());
+    assert!(editor.git_revert_at_cursor(), "the change just typed was not found");
+    assert_eq!(editor.text(), "1\ntwo\n3\n4\n6\n7\n8\n9\n");
 
     // Blame, of the text as it is now.
     editor.set_git_blame(true);

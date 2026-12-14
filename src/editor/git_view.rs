@@ -21,6 +21,11 @@ const CHANGE_DELAY: Duration = Duration::from_millis(250);
 /// And the blame column, which asks git.
 const BLAME_DELAY: Duration = Duration::from_millis(1200);
 
+/// How long every comparison is made to take, for tests of answers that
+/// come late. Read when the comparison starts.
+#[cfg(test)]
+pub static DIFF_DELAY_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// What the document is compared with.
 #[derive(Clone, Debug, PartialEq)]
 enum Base {
@@ -67,6 +72,9 @@ pub struct GitGutter {
     blame_timer: RefCell<Option<glib::SourceId>>,
     /// Counts refreshes and blames, so a late answer to an old one is dropped.
     generation: Cell<u64>,
+    /// Counts comparisons, so one that finishes after a later one started
+    /// (the text changed meanwhile) is dropped.
+    diff_generation: Cell<u64>,
     blame_generation: Cell<u64>,
     enabled: Cell<bool>,
     on_show_commit: RefCell<Option<CommitHandler>>,
@@ -94,6 +102,7 @@ impl GitGutter {
             timer: RefCell::new(None),
             blame_timer: RefCell::new(None),
             generation: Cell::new(0),
+            diff_generation: Cell::new(0),
             blame_generation: Cell::new(0),
             enabled: Cell::new(true),
             on_show_commit: RefCell::new(None),
@@ -179,12 +188,41 @@ impl GitGutter {
         }
     }
 
-    /// Compare the text with the committed version now.
-    pub fn recompute(&self) {
-        let hunks = match (&*self.base.borrow(), self.editor.upgrade()) {
-            (Base::Committed(base), Some(editor)) => git::hunks(base, &editor.text()),
-            _ => Vec::new(),
+    /// Compare the text with the committed version, on a thread of its
+    /// own: a long file changed throughout takes a while, and the window
+    /// mustn't wait. A comparison that finishes after a later one started
+    /// is dropped, as it describes text that has changed since.
+    pub fn recompute(self: &Rc<Self>) {
+        let generation = self.diff_generation.get() + 1;
+        self.diff_generation.set(generation);
+        let base = match &*self.base.borrow() {
+            Base::Committed(base) => Some(base.clone()),
+            Base::None => None,
         };
+        let (Some(base), Some(editor)) = (base, self.editor.upgrade()) else {
+            self.show_hunks(Vec::new());
+            return;
+        };
+        let text = editor.text();
+        #[cfg(test)]
+        let delay = DIFF_DELAY_MS.load(std::sync::atomic::Ordering::Relaxed);
+        let weak = Rc::downgrade(self);
+        glib::MainContext::default().spawn_local(async move {
+            let hunks = gio::spawn_blocking(move || {
+                #[cfg(test)]
+                std::thread::sleep(Duration::from_millis(delay));
+                git::hunks(&base, &text)
+            })
+            .await
+            .unwrap_or_default();
+            let Some(git) = weak.upgrade() else { return };
+            if git.diff_generation.get() == generation {
+                git.show_hunks(hunks);
+            }
+        });
+    }
+
+    fn show_hunks(&self, hunks: Vec<Hunk>) {
         let lines = self.view.buffer().line_count().max(0) as usize;
         self.changes.set_hunks(&hunks, lines);
         self.changes.set_visible(matches!(*self.base.borrow(), Base::Committed(_)));
@@ -231,12 +269,15 @@ impl GitGutter {
 
     /// Put the change at the cursor back as it was committed, in one undoable
     /// step. Returns false if the cursor is not on a change.
-    pub fn revert_at_cursor(&self) -> bool {
+    pub fn revert_at_cursor(self: &Rc<Self>) -> bool {
         let Some(editor) = self.editor.upgrade() else { return false };
+        let Some(base) = self.committed_text() else { return false };
         let buffer = self.view.buffer();
         let line = buffer.iter_at_mark(&buffer.get_insert()).line().max(0) as usize;
-        let Some(hunk) = self.hunks.borrow().iter().find(|h| h.contains(line)).cloned() else { return false };
+        // Compared afresh: the bars may be a moment behind the text, and
+        // reverting from them would put back the wrong lines.
         let text = editor.text();
+        let Some(hunk) = git::hunks(&base, &text).into_iter().find(|h| h.contains(line)) else { return false };
         let (start, end, replacement) = git::minimal_edit(&text, &git::reverted(&text, &hunk));
         buffer.begin_user_action();
         let mut from = buffer.iter_at_offset(start as i32);
