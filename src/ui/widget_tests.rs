@@ -159,6 +159,7 @@ fn widgets() {
     check_preview_links();
     check_project_approval();
     super::remote_tests::check_remote_safety();
+    super::remote_tests::check_remote_sends();
     check_draft_after_outside_change();
 }
 

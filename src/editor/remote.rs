@@ -420,21 +420,57 @@ pub enum SendError {
     Failed(String),
 }
 
+thread_local! {
+    /// Documents being sent, each with whether another save of it waits to
+    /// be sent after (see `send_and_report`).
+    static SENDING: RefCell<HashMap<PathBuf, bool>> = RefCell::new(HashMap::new());
+}
+
+#[cfg(test)]
+thread_local! {
+    static HOLD_SENDS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static HELD_SENDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many sends are being held (for tests).
+#[cfg(test)]
+pub fn held_sends_for_test() -> usize {
+    HELD_SENDS.with(|h| h.get())
+}
+
+/// Hold every send once it has read the copy, until let go, as a slow
+/// connection would (for tests).
+#[cfg(test)]
+pub fn hold_sends_for_test(hold: bool) {
+    HOLD_SENDS.with(|h| h.set(hold));
+}
+
 /// Send the copy at `path` back to its server. Unless `overwrite`, fails
 /// with [`SendError::Changed`] if the server's file changed meanwhile.
+///
+/// What is recorded as the server's is what was sent, not the copy as it
+/// is when the server answers: the copy may have been saved again while
+/// this was on its way, and that later version is not on the server.
 pub async fn send(path: &Path, overwrite: bool) -> Result<(), SendError> {
     let Some(remote) = lookup(path) else { return Err(SendError::Failed("not a remote document".into())) };
     let contents = std::fs::read(path).map_err(|e| SendError::Failed(e.to_string()))?;
+    #[cfg(test)]
+    {
+        HELD_SENDS.with(|h| h.set(h.get() + 1));
+        while HOLD_SENDS.with(|h| h.get()) {
+            glib::timeout_future(std::time::Duration::from_millis(5)).await;
+        }
+        HELD_SENDS.with(|h| h.set(h.get() - 1));
+    }
     let file = gio::File::for_uri(&remote.uri);
     let etag = if overwrite { None } else { remote.etag.clone() };
     match file
-        .replace_contents_future(contents, etag.as_deref(), false, gio::FileCreateFlags::NONE)
+        .replace_contents_future(contents.clone(), etag.as_deref(), false, gio::FileCreateFlags::NONE)
         .await
     {
         Ok((_, new_etag)) => {
             let etag = Some(new_etag.to_string()).filter(|e| !e.is_empty());
-            let sent = std::fs::read(path).unwrap_or_default();
-            record_synced(path, &remote.uri, etag.clone(), &sent);
+            record_synced(path, &remote.uri, etag.clone(), &contents);
             remember(path, Remote { uri: remote.uri, etag });
             Ok(())
         }
@@ -451,55 +487,101 @@ pub fn saved(editor: &super::EditorView, path: &Path) {
     send_and_report(editor, path, false, remote);
 }
 
+/// Send `path`'s copy and say how it went. One send at a time for each
+/// document: a save made while one is on its way is sent after it, from the
+/// copy as it is then and against the server's new version, so neither is
+/// taken for the other nor mistaken for a change on the server.
 fn send_and_report(editor: &super::EditorView, path: &Path, overwrite: bool, remote: Remote) {
-    let target = editor.downgrade();
-    let path = path.to_path_buf();
-    glib::MainContext::default().spawn_local(async move {
-        let result = send(&path, overwrite).await;
-        let Some(editor) = target.upgrade() else { return };
-        let what = describe(&remote.uri);
-        match result {
-            Ok(()) => {
-                editor.hide_banner();
-                notify(&format!("Sent {}", what));
+    let busy = SENDING.with(|sending| {
+        let mut sending = sending.borrow_mut();
+        match sending.get_mut(path) {
+            Some(waiting) => {
+                *waiting = true;
+                true
             }
-            Err(error) => {
-                // Not on the server yet: closing must still ask.
-                if let Some(buffer) = editor.text_buffer() {
-                    buffer.set_modified(true);
-                }
-                let retry_path = path.clone();
-                let retry_remote = remote.clone();
-                let retry: super::view::BannerAction = (
-                    "Try Again".to_string(),
-                    Box::new(move |editor: &super::EditorView| send_and_report(editor, &retry_path, false, retry_remote.clone())),
-                );
-                let (message, actions) = match error {
-                    SendError::Changed => {
-                        let over_path = path.clone();
-                        let over_remote = remote.clone();
-                        let overwrite: super::view::BannerAction = (
-                            "Replace It".to_string(),
-                            Box::new(move |editor: &super::EditorView| send_and_report(editor, &over_path, true, over_remote.clone())),
-                        );
-                        let theirs: super::view::BannerAction = (
-                            "Use the Server\u{2019}s".to_string(),
-                            Box::new(|editor: &super::EditorView| take_servers(editor)),
-                        );
-                        (
-                            format!("{} changed on the server since it was opened, so it was not replaced. Your changes are kept here.", what),
-                            vec![theirs, overwrite],
-                        )
-                    }
-                    SendError::Failed(reason) => (
-                        format!("{} was saved on this computer but not sent to the server: {}", what, reason),
-                        vec![retry],
-                    ),
-                };
-                editor.show_banner(&message, actions);
+            None => {
+                sending.insert(path.to_path_buf(), false);
+                false
             }
         }
     });
+    if busy {
+        return;
+    }
+    let target = editor.downgrade();
+    let path = path.to_path_buf();
+    glib::MainContext::default().spawn_local(async move {
+        let mut overwrite = overwrite;
+        loop {
+            let result = send(&path, overwrite).await;
+            overwrite = false;
+            // Another save came while this was sent: send that too, unless
+            // this failed (the document is then shown unsent, to try again).
+            let again = SENDING.with(|sending| {
+                let mut sending = sending.borrow_mut();
+                let again = result.is_ok() && sending.get(&path).copied().unwrap_or(false);
+                if again {
+                    sending.insert(path.clone(), false);
+                } else {
+                    sending.remove(&path);
+                }
+                again
+            });
+            report_send(target.upgrade(), &path, &remote, result);
+            if !again {
+                break;
+            }
+        }
+    });
+}
+
+/// Say how sending `path`'s copy went, in `editor` if it is still open.
+fn report_send(editor: Option<super::EditorView>, path: &Path, remote: &Remote, result: Result<(), SendError>) {
+    let Some(editor) = editor else { return };
+    let path = path.to_path_buf();
+    let remote = remote.clone();
+    let what = describe(&remote.uri);
+    match result {
+        Ok(()) => {
+            editor.hide_banner();
+            notify(&format!("Sent {}", what));
+        }
+        Err(error) => {
+            // Not on the server yet: closing must still ask.
+            if let Some(buffer) = editor.text_buffer() {
+                buffer.set_modified(true);
+            }
+            let retry_path = path.clone();
+            let retry_remote = remote.clone();
+            let retry: super::view::BannerAction = (
+                "Try Again".to_string(),
+                Box::new(move |editor: &super::EditorView| send_and_report(editor, &retry_path, false, retry_remote.clone())),
+            );
+            let (message, actions) = match error {
+                SendError::Changed => {
+                    let over_path = path.clone();
+                    let over_remote = remote.clone();
+                    let overwrite: super::view::BannerAction = (
+                        "Replace It".to_string(),
+                        Box::new(move |editor: &super::EditorView| send_and_report(editor, &over_path, true, over_remote.clone())),
+                    );
+                    let theirs: super::view::BannerAction = (
+                        "Use the Server\u{2019}s".to_string(),
+                        Box::new(|editor: &super::EditorView| take_servers(editor)),
+                    );
+                    (
+                        format!("{} changed on the server since it was opened, so it was not replaced. Your changes are kept here.", what),
+                        vec![theirs, overwrite],
+                    )
+                }
+                SendError::Failed(reason) => (
+                    format!("{} was saved on this computer but not sent to the server: {}", what, reason),
+                    vec![retry],
+                ),
+            };
+            editor.show_banner(&message, actions);
+        }
+    }
 }
 
 /// Say that `editor`'s document holds changes saved here but never sent to

@@ -93,6 +93,78 @@ pub(super) fn check_remote_safety() {
     let _ = send;
 }
 
+/// Send `copy` back, waiting for the answer.
+fn send_result(copy: &std::path::Path) -> Result<(), remote::SendError> {
+    let done: Rc<RefCell<Option<Result<(), remote::SendError>>>> = Rc::default();
+    let slot = done.clone();
+    let copy = copy.to_path_buf();
+    glib::MainContext::default().spawn_local(async move {
+        slot.replace(Some(remote::send(&copy, false).await));
+    });
+    assert!(pump_until(|| done.borrow().is_some(), 5000));
+    let result = done.borrow_mut().take().unwrap();
+    result
+}
+
+/// A copy saved again while an earlier version is on its way to the server
+/// is not taken for sent: reopened before it gets there, it is kept and
+/// offered, also when its own send then fails. Saves made while a send is on
+/// its way go after it, in order, with no false "changed on the server".
+pub(super) fn check_remote_sends() {
+    let tree = TempTree::new(&[]);
+    remote::use_cache_root(tree.path().join("cache"));
+    let server = tree.path().join("server");
+    std::fs::create_dir_all(&server).unwrap();
+    std::fs::write(server.join("notes.txt"), "server\n").unwrap();
+    let uri = gio::File::for_path(server.join("notes.txt")).uri().to_string();
+    let on_server = || std::fs::read_to_string(server.join("notes.txt")).unwrap();
+    let copy = fetch(&uri);
+
+    // A is sent; B is saved here while A is on its way; A arrives.
+    std::fs::write(&copy, "A\n").unwrap();
+    remote::hold_sends_for_test(true);
+    let done: Rc<RefCell<Option<bool>>> = Rc::default();
+    let (slot, sending) = (done.clone(), copy.clone());
+    glib::MainContext::default().spawn_local(async move {
+        slot.replace(Some(remote::send(&sending, false).await.is_ok()));
+    });
+    pump(100);
+    std::fs::write(&copy, "B\n").unwrap();
+    remote::hold_sends_for_test(false);
+    assert!(pump_until(|| done.borrow().is_some(), 5000));
+    assert_eq!(*done.borrow(), Some(true));
+    assert_eq!(on_server(), "A\n");
+    // Reopened before B got there: B is kept, and offered to send.
+    assert_eq!(fetched(&uri), remote::Fetched::Unsent(copy.clone()), "B was taken for sent");
+    assert_eq!(std::fs::read_to_string(&copy).unwrap(), "B\n");
+    // B's own send fails (the server's file changed meanwhile): still kept.
+    std::fs::write(server.join("notes.txt"), "someone else\n").unwrap();
+    assert!(matches!(send_result(&copy), Err(remote::SendError::Changed)));
+    assert_eq!(fetched(&uri), remote::Fetched::Unsent(copy.clone()));
+    assert_eq!(std::fs::read_to_string(&copy).unwrap(), "B\n");
+
+    // Saved twice in the editor while the first save is on its way.
+    std::fs::write(server.join("two.txt"), "v0\n").unwrap();
+    let uri = gio::File::for_path(server.join("two.txt")).uri().to_string();
+    let copy = fetch(&uri);
+    let editor = crate::editor::EditorView::new(&Settings::default());
+    editor.load_file(&copy).unwrap();
+    remote::hold_sends_for_test(true);
+    std::fs::write(&copy, "one\n").unwrap();
+    remote::saved(&editor, &copy);
+    pump(100);
+    std::fs::write(&copy, "two\n").unwrap();
+    remote::saved(&editor, &copy);
+    pump(100);
+    assert_eq!(remote::held_sends_for_test(), 1, "the second save is sent while the first still is");
+    remote::hold_sends_for_test(false);
+    assert!(pump_until(|| std::fs::read_to_string(server.join("two.txt")).unwrap() == "two\n", 5000), "the second save never got there");
+    pump(200);
+    assert_eq!(editor.banner_text(), None, "a send was taken for a change on the server");
+    assert_eq!(fetched(&uri), remote::Fetched::Fresh(copy.clone()), "the second save is recorded as sent");
+    assert_eq!(std::fs::read_to_string(&copy).unwrap(), "two\n");
+}
+
 fn press(editor: &crate::editor::EditorView, label: &str) {
     let button = editor.banner_buttons().into_iter().find(|b| b.label().as_deref() == Some(label));
     button.unwrap_or_else(|| panic!("no {label:?} in {:?}", editor.banner_text())).emit_clicked();
