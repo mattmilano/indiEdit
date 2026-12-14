@@ -165,6 +165,87 @@ pub(super) fn check_remote_sends() {
     assert_eq!(std::fs::read_to_string(&copy).unwrap(), "two\n");
 }
 
+/// Unsaved changes to remote documents, left by a run that ended without
+/// asking about them, come back once each document arrives from its server
+/// (its fetch takes a while), also when the server's version changed
+/// meanwhile, which is then said; one whose server can't be reached comes
+/// back as a new document. Each draft stays until its document is dealt with.
+pub(super) fn check_remote_drafts() {
+    use crate::editor::drafts;
+    drafts::TESTING.store(true, std::sync::atomic::Ordering::Relaxed);
+    let _ = std::fs::remove_dir_all(drafts::folder());
+    let tree = TempTree::new(&[]);
+    remote::use_cache_root(tree.path().join("cache"));
+    let server = tree.path().join("server");
+    std::fs::create_dir_all(&server).unwrap();
+    let mut documents = Vec::new();
+    for name in ["online.txt", "changed.txt", "offline.txt"] {
+        std::fs::write(server.join(name), "server v1\n").unwrap();
+        let uri = gio::File::for_path(server.join(name)).uri().to_string();
+        let copy = fetch(&uri);
+        let draft = drafts::Draft {
+            id: drafts::new_id(),
+            path: Some(copy.clone()),
+            language: None,
+            text: format!("server v1\nmy edit to {name}\n"),
+            cursor: 0,
+            written: drafts::now(),
+            base: Some(crate::editor::disk::content_hash(b"server v1\n")),
+        };
+        drafts::save(&draft).unwrap();
+        documents.push((uri, copy, draft));
+    }
+    // The run ended; nothing is open now.
+    remote::forget_open_for_test();
+    let app = crate::app::IndiEditApp::new("com.indomitusgroup.indiedit.remotedrafts");
+    app.set_flags(gio::ApplicationFlags::NON_UNIQUE);
+    app.register(gio::Cancellable::NONE).unwrap();
+    let window = MainWindow::new(&app, &Settings { session_restore: false, ..Settings::default() });
+    window.present();
+    window.restore_drafts();
+    pump(100);
+    for (_, copy, _) in &documents {
+        assert!(window.open_editor_for(copy).is_none(), "not fetched yet");
+    }
+    assert_eq!(drafts::load_all().len(), 3, "the drafts are kept meanwhile");
+
+    // Fetched: the changes go into it, unsaved.
+    let (uri, copy, draft) = &documents[0];
+    window.open_fetched(&fetched(uri), uri);
+    let editor = window.open_editor_for(copy).expect("opened");
+    assert_eq!(editor.text(), draft.text, "the unsaved changes were not given back");
+    assert!(editor.is_modified());
+    assert!(!editor.changed_on_disk());
+    assert_eq!(std::fs::read_to_string(copy).unwrap(), "server v1\n", "not saved for the user");
+
+    // Changed on the server meanwhile: given back, and the change is said.
+    let (uri, copy, draft) = &documents[1];
+    std::fs::write(server.join("changed.txt"), "server v2\n").unwrap();
+    window.open_fetched(&fetched(uri), uri);
+    let editor = window.open_editor_for(copy).expect("opened");
+    pump(100);
+    assert_eq!(editor.text(), draft.text);
+    assert!(editor.changed_on_disk(), "the server's change went unnoticed");
+    assert!(editor.banner_text().unwrap_or_default().contains("changed by another program"), "{:?}", editor.banner_text());
+
+    // The server can't be reached: a new document holds the changes.
+    let (uri, copy, draft) = &documents[2];
+    window.recover_pending_draft(uri);
+    assert!(window.open_editor_for(copy).is_none());
+    let recovered = window.current_editor().unwrap();
+    assert_eq!(recovered.text(), draft.text);
+    assert!(recovered.is_modified());
+    assert!(recovered.banner_text().unwrap_or_default().contains("couldn't be reached"), "{:?}", recovered.banner_text());
+    assert_eq!(drafts::load_all().len(), 3, "each draft stays until its document is saved or let go");
+
+    for editor in window.tab_view_for_test().editors() {
+        editor.text_buffer().unwrap().set_modified(false);
+    }
+    window.close();
+    drafts::TESTING.store(false, std::sync::atomic::Ordering::Relaxed);
+    let _ = std::fs::remove_dir_all(drafts::folder());
+}
+
 fn press(editor: &crate::editor::EditorView, label: &str) {
     let button = editor.banner_buttons().into_iter().find(|b| b.label().as_deref() == Some(label));
     button.unwrap_or_else(|| panic!("no {label:?} in {:?}", editor.banner_text())).emit_clicked();

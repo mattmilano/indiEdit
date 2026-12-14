@@ -155,6 +155,12 @@ pub fn lookup(path: &Path) -> Option<Remote> {
     OPEN.with(|o| o.borrow().get(path).cloned())
 }
 
+/// Forget which documents are open, as a restart does (for tests).
+#[cfg(test)]
+pub fn forget_open_for_test() {
+    OPEN.with(|o| o.borrow_mut().clear());
+}
+
 fn remember(path: &Path, remote: Remote) {
     OPEN.with(|o| o.borrow_mut().insert(path.to_path_buf(), remote));
 }

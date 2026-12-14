@@ -2447,6 +2447,17 @@ impl MainWindow {
         let Some(tab_view) = self.imp().tab_view.borrow().clone() else { return };
         let mut restored = 0;
         for draft in drafts {
+            // A remote document's copy: it opens once fetched from its
+            // server (see `open_fetched`), and the changes go in then, or into
+            // a new document if the server can't be reached.
+            if let Some(path) = draft.path.as_deref().filter(|p| {
+                crate::editor::remote::is_cache_path(p) && crate::editor::remote::lookup(p).is_none()
+            }) {
+                let path = path.to_path_buf();
+                self.imp().pending_drafts.borrow_mut().insert(path.clone(), draft);
+                self.open_file(&path);
+                continue;
+            }
             let editor = match draft.path.as_deref().filter(|p| p.is_file()) {
                 Some(path) => {
                     self.open_file(path);
@@ -4869,9 +4880,30 @@ impl MainWindow {
                     remote::remember_location(&uri);
                     window.open_remote_folder(&file);
                 }
-                Err(e) => window.show_message("Open Location", &format!("{} could not be opened. {}", uri, remote::explain(&uri, &e))),
+                Err(e) => {
+                    window.recover_pending_draft(&uri);
+                    window.show_message("Open Location", &format!("{} could not be opened. {}", uri, remote::explain(&uri, &e)));
+                }
             }
         });
+    }
+
+    /// `uri` could not be fetched: unsaved changes to it from the last run
+    /// go into a new document, so they are not lost (its draft stays until
+    /// that is saved or closed).
+    pub(crate) fn recover_pending_draft(&self, uri: &str) {
+        let Some(copy) = crate::editor::remote::cache_path(uri) else { return };
+        let Some(draft) = self.imp().pending_drafts.borrow_mut().remove(&copy) else { return };
+        let Some(tab_view) = self.imp().tab_view.borrow().clone() else { return };
+        tab_view.add_new_file();
+        if let Some(editor) = tab_view.current_editor() {
+            editor.restore_draft(&crate::editor::drafts::Draft { path: None, base: None, ..draft });
+            self.focus_editor_tab(&editor);
+            editor.show_message_banner(&format!(
+                "{} couldn't be reached, so your unsaved changes to it from last time are here, in a new document.",
+                crate::editor::remote::describe(uri)
+            ));
+        }
     }
 
     /// Open the copy at `copy` of the document at `uri`.
@@ -4883,6 +4915,13 @@ impl MainWindow {
             if let Some(editor) = self.open_editor_for(copy) {
                 crate::editor::remote::offer_unsent(&editor);
             }
+        }
+        // Unsaved changes to it from the last run, waiting for it to arrive.
+        let pending = self.imp().pending_drafts.borrow_mut().remove(fetched.path());
+        if let (Some(draft), Some(editor)) = (pending, self.open_editor_for(fetched.path())) {
+            editor.restore_draft(&draft);
+            self.focus_editor_tab(&editor);
+            self.notice(&format!("Restored your unsaved changes to {}", crate::editor::remote::describe(uri)));
         }
     }
 
@@ -7194,6 +7233,9 @@ mod imp {
         pub close_confirmed: std::cell::Cell<bool>,
         /// The document the status bar and Document menu describe.
         pub followed_editor: glib::WeakRef<EditorView>,
+        /// Unsaved changes from the last run to remote documents still being
+        /// fetched, by the copy each is of: see `restore_drafts`.
+        pub pending_drafts: RefCell<std::collections::HashMap<PathBuf, crate::editor::drafts::Draft>>,
         /// The Build tab's output, once created.
         pub build_output: RefCell<Option<std::rc::Rc<BuildOutput>>>,
         /// Counts builds, so documents can tell whose problem marks they show.
