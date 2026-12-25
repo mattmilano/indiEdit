@@ -39,6 +39,9 @@ A high-performance text editor for Linux, built with GTK4 and Rust.
   Escape (or Ctrl+Alt+F again) puts everything back as it was; in Vi mode,
   Escape stays Vi's, so use Ctrl+Alt+F
 - **Terminal**: Built-in terminal emulator
+- **App Boxes**: a project's compilers, language servers and debuggers can
+  come from one of your Distrobox containers instead of this computer (see
+  [App Boxes](#app-boxes))
 - **Global Search**: Search across all files with regular expression support
 - **Unsaved Work Kept Safe**: while a document has unsaved changes (an
   untitled one too), indiEdit keeps a copy of it, written within two seconds
@@ -410,6 +413,49 @@ the change. Language servers can be turned off altogether in Preferences.
   the Go package), its arguments, the folder it runs in, whether to build
   first, and whether to stop at the start. They are kept for each project.
 
+### App Boxes
+
+With Podman and Distrobox installed, a project's tools can run in one of
+your [Distrobox](https://distrobox.it) containers ("boxes"): its builds, the
+program Run starts, terminals, language servers, debuggers, scripts and
+filters. The compilers and tools installed in the box are then the ones
+used, and this computer needs none of them. indiEdit itself, your documents
+and Git stay where they are. Without Podman and Distrobox, nothing here
+shows and everything runs as before.
+
+- **Tools** in the status bar says where the current project's tools run
+  ("Tools: This Computer"). Click it to choose a box. The choice is yours,
+  not the project's: it is kept in your configuration folder, for the
+  project's folder and the folders inside it, and no file in a project can
+  make it. Two projects open at once can use two boxes.
+- **Starting a box**: opening a file never starts one; its language server
+  waits, and the status bar says so. The first build, program, debugging
+  session, script or terminal does, or the Start button in the Tools list.
+  The first start of a new box can take a few minutes, as Distrobox sets it
+  up. indiEdit doesn't make boxes: `distrobox create --name my-box` does.
+- **The Build panel, the terminal tabs** and the debugger say which box they
+  use. Stop ends a build in the box and everything it started, and so does
+  closing the window.
+- **Terminals** open in the box with your shell there, in the project's
+  folder.
+- **Something missing?** The status bar says when the box has no language
+  server for a document ("No language server in my-box"). Click that to open
+  a terminal in the box and install one, then use Code ▸ Restart Language
+  Server. A missing debugger offers the same. Nothing is installed by
+  itself.
+- **If the box can't be used** (it was removed or won't start, or Podman is
+  missing), nothing runs until you say where: Try Again, or Run on This
+  Computer, for this once. A box that was made again under the same name is
+  used only after you agree.
+
+The project has to be in your home folder, which boxes share with this
+computer (or in another folder the box was made with). Documents opened from
+a server (SFTP) use this computer's tools. Go to Definition stays in the
+project: a definition in the box's own system headers is named in the
+status bar, not opened. A box isn't a sandbox: what runs in it can read and
+change your home folder, so the same checks apply as without one (see
+[docs/SECURITY.md](docs/SECURITY.md)).
+
 ### Spelling
 
 Misspelled words are underlined, with a bold red wavy line, as you type: everywhere in prose (plain
@@ -658,6 +704,17 @@ virtual display instead:
 
 ```bash
 xvfb-run -a cargo test --bin indiedit
+```
+
+`INDIEDIT_CHECKS` runs some of that test's checks: a part of them (`2/4`),
+to run all of them in several processes at once, or those with a word in
+their name (`boxes`). App Boxes are tested with stand-ins for Podman and
+Distrobox. To test them with a real box as well, name one of yours that has
+`tcc`, `gcc`, `clangd` and `gdb` (and `python3` with debugpy, and Go with
+Delve, to try those); it is used, not changed:
+
+```bash
+INDIEDIT_TEST_BOX=my-box INDIEDIT_CHECKS=real cargo test --bin indiedit widgets
 ```
 
 ## Installation

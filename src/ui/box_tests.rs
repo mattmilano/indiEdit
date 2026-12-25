@@ -47,7 +47,7 @@ fn build_now(window: &MainWindow) -> Build {
 fn build(window: &MainWindow) -> Build {
     activate(window, "build");
     let output = window.imp().build_output.borrow().clone().unwrap();
-    assert!(pump_until(|| !output.is_running(), 15_000), "still building: {}", output.status.text());
+    assert!(pump_until(|| !output.is_running(), 15_000), "still building: {} {}", output.status.text(), question());
     build_now(window)
 }
 
@@ -535,7 +535,7 @@ pub(super) fn check_debugging_in_boxes() {
     }
     crate::config::use_config_dir(tree.path().join("config"));
     boxes.add_with("dev", "1a", &[tree.path().join("var"), boxes.path().to_path_buf()]);
-    boxes.install("dev", "gdb", "#!/bin/sh\necho \"$IN_BOX $1\" >> \"$(dirname \"$0\")/used\"\nPATH=/usr/bin:/bin:/usr/local/bin exec gdb \"$@\"\n");
+    boxes.install("dev", "gdb", "#!/bin/sh\necho \"$IN_BOX $1\" >> \"$(dirname \"$0\")/used\"\nexport PATH=/usr/bin:/bin:/usr/local/bin\ncase $1 in --version) exec gdb \"$@\" ;; esac\ntee \"$(dirname \"$0\")/input\" | gdb \"$@\"\n");
     let app = crate::app::IndiEditApp::new("com.indomitusgroup.indiedit.boxdebug");
     app.set_flags(gtk4::gio::ApplicationFlags::NON_UNIQUE);
     app.register(gtk4::gio::Cancellable::NONE).unwrap();
@@ -551,6 +551,13 @@ pub(super) fn check_debugging_in_boxes() {
     status_is(&window, paused, "not paused at the breakpoint");
     let used = std::fs::read_to_string(boxes.path().join("dev/bin/used")).unwrap();
     assert_eq!(used, "dev --version\ndev --interpreter=dap\n");
+    // GDB was told of the files by the names they have there.
+    let told = std::fs::read_to_string(boxes.path().join("dev/bin/input")).unwrap();
+    let real = project.canonicalize().unwrap();
+    for file in ["main.c", "main"] {
+        assert!(told.contains(&format!("\"{}\"", real.join(file).display())), "{file}: {told}");
+    }
+    assert!(!told.contains("/link/"), "a name the box doesn't have: {told}");
     // Shown in the tab it is open in, though GDB calls the file by another
     // name.
     assert_eq!(editor.execution_line(), Some(3));
@@ -561,9 +568,13 @@ pub(super) fn check_debugging_in_boxes() {
     let left = || !std::process::Command::new("pgrep").args(["-f", &format!("^{program}")]).output().unwrap().stdout.is_empty();
     assert!(pump_until(|| !left(), 3000), "the program is left running");
 
-    // Closing the window while it is paused leaves nothing either.
+    // Closing the window while it is paused leaves nothing either. The file,
+    // closed by now, is opened by the user's name for it.
+    activate(&window, "close-tab");
+    assert!(pump_until(|| window.open_paths().is_empty(), 3000));
     window.launch_debugger(project.clone(), launch.clone());
     status_is(&window, paused, "not paused the second time");
+    assert_eq!(window.open_paths(), [project.join("main.c")]);
     assert!(left());
     // Too old there: said, whatever is here, and a terminal offered.
     boxes.install("dev", "gdb", "#!/bin/sh\necho 'GNU gdb (Fedora 9.1-1) 9.1'\n");

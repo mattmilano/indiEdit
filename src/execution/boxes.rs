@@ -23,6 +23,9 @@ const ANSWER_LIMIT: Duration = Duration::from_secs(20);
 /// what it needs in it.
 const START_LIMIT: Duration = Duration::from_secs(15 * 60);
 
+/// How long to wait for a box that is stopping, to start it again.
+const STOPPING_LIMIT: Duration = Duration::from_secs(10);
+
 /// A box there is.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BoxInfo {
@@ -279,7 +282,17 @@ pub fn prepare(name: &str, id: &str, dir: Option<&Path>, may_start: bool, cancel
 }
 
 fn get_ready(name: &str, id: &str, dir: Option<&Path>, may_start: bool, cancel: &AtomicBool) -> Result<(), Problem> {
-    let inspected = ask(&["container", "inspect", id], cancel)?;
+    let asked = Instant::now();
+    let inspected = loop {
+        let inspected = ask(&["container", "inspect", id], cancel)?;
+        // One that is just stopping can be started in a moment.
+        let stopping = serde_json::from_slice(&inspected.stdout)
+            .is_ok_and(|answer: Value| answer[0]["State"]["Status"].as_str() == Some("stopping"));
+        if !stopping || !may_start || asked.elapsed() > STOPPING_LIMIT {
+            break inspected;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    };
     if !inspected.status.success() {
         return Err(match list() {
             Listing::Boxes(boxes) if boxes.iter().any(|b| b.id == id) => Problem::Failed(last_words(&inspected)),
@@ -319,6 +332,7 @@ fn get_ready(name: &str, id: &str, dir: Option<&Path>, may_start: bool, cancel: 
         .map(|dir| dir.join("indiedit"))
         .find_map(|dir| make_private(&dir).ok().and_then(|()| place_in(&shared, &dir)).filter(|inside| *inside == dir))
         .ok_or_else(|| Problem::NotShared(glib::user_runtime_dir()))?;
+    clear_old_records(&records);
     let facts = Facts { name: name.to_string(), user, path, home: PathBuf::from(home), shell, shared, records };
     READY.lock().unwrap_or_else(|e| e.into_inner()).insert(id.to_string(), Arc::new(facts));
     Ok(())
@@ -355,6 +369,20 @@ pub fn own_folder() -> io::Result<PathBuf> {
 /// The folder for that the ready box `id` shares.
 pub fn shared_folder(id: &str) -> Option<PathBuf> {
     Some(facts(id)?.records.clone())
+}
+
+/// Remove what an indiEdit that crashed left in `folder` days ago: files
+/// named after a process that is gone.
+fn clear_old_records(folder: &Path) {
+    let day = Duration::from_secs(24 * 60 * 60);
+    for file in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        let name = file.file_name().to_string_lossy().to_string();
+        let Some(process) = name.split_once('-').and_then(|(process, _)| process.parse::<u32>().ok()) else { continue };
+        let old = file.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|age| age > day));
+        if old && !Path::new("/proc").join(process.to_string()).exists() {
+            let _ = std::fs::remove_file(file.path());
+        }
+    }
 }
 
 /// A folder only the user can look into.
@@ -880,7 +908,9 @@ with open(file, "w") as f:
                 let _ = std::fs::create_dir_all(folder);
             }
             let kept = serde_json::json!({ "name": name, "id": id, "state": state, "slow": seconds, "shares": folders });
-            self.tree.write(&format!("boxes/{id}"), &kept.to_string());
+            // At once: it may be being read.
+            self.tree.write(&format!("new-{id}"), &kept.to_string());
+            std::fs::rename(self.path().join(format!("new-{id}")), self.path().join("boxes").join(id)).unwrap();
         }
 
         pub(crate) fn remove(&self, id: &str) {
@@ -981,6 +1011,17 @@ mod tests {
         assert_eq!(get_ready("1a", None, true), Ok(()));
         let started: Vec<_> = boxes.log().into_iter().filter(|asked| asked[0] == "distrobox").collect();
         assert_eq!(started, [["distrobox", "enter", "--no-tty", "--name", "1a", "--", "true", "-"]]);
+
+        // One that is stopping is waited for, if it may be started.
+        boxes.add("dev", "1a", "stopping");
+        assert_eq!(get_ready("1a", None, false), Err(Problem::Stopped));
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(400));
+                boxes.add("dev", "1a", "exited");
+            });
+            assert_eq!(get_ready("1a", None, true), Ok(()));
+        });
 
         boxes.add("dev", "1a", "broken");
         assert_eq!(get_ready("1a", None, true), Err(Problem::Failed("it would not start".into())));
@@ -1092,6 +1133,19 @@ mod tests {
         assert!(!tree.path().join("ran").exists(), "ran though it was stopped");
         inside.ended();
         assert_eq!(records(), 0, "records are tidied up");
+    }
+
+    #[test]
+    fn old_records_are_cleared() {
+        let tree = TempTree::new(&["999999999-1", "999999999-2.socket", "999999999-3", "1-1", "other", "x-1"]);
+        let old = std::time::SystemTime::now() - Duration::from_secs(3 * 24 * 60 * 60);
+        for name in ["999999999-1", "999999999-2.socket", "1-1", "other", "x-1"] {
+            std::fs::File::options().write(true).open(tree.path().join(name)).unwrap().set_modified(old).unwrap();
+        }
+        clear_old_records(tree.path());
+        let mut left: Vec<_> = std::fs::read_dir(tree.path()).unwrap().flatten().map(|e| e.file_name()).collect();
+        left.sort();
+        assert_eq!(left, ["1-1", "999999999-3", "other", "x-1"], "not a running one's, a new one, or anything else");
     }
 
     /// The same folder by the name the box has it by.

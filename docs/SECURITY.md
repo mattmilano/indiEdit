@@ -43,6 +43,8 @@ public issue.
 | Freeze the editor (deep nesting, megabyte lines) | The preview draws 8 levels at most; very long lines aren't spell-checked. |
 | Hide HTML or `javascript:` links in a rich-text copy | Copied HTML holds only what the preview shows. |
 | Hide or rewrite the command shown in the Run tab with escape codes | Control characters are shown, not obeyed. |
+| Choose the box its tools run in, or have them run on this computer instead | The choice is kept in your configuration folder; nothing in a project is read for it, and nothing falls back to this computer by itself. |
+| Have a file name run as a command when it is passed to a box | Names and commands are arguments, never part of a shell's text; `distrobox enter`, which evaluates its arguments here, is never given any. |
 
 | Something else could... | What stops it |
 |---|---|
@@ -145,6 +147,43 @@ Each control has a test that fails if the control is removed (see
   `-c` or on standard input gets `PYTHONSAFEPATH=1`, so it doesn't import
   from the document's folder. A script file keeps its own folder.
 
+### App Boxes
+
+A box (a Distrobox container) is where a project's tools can come from. **It
+is not a security barrier.** It has your home folder, your user's rights in
+it, and your session (its display, sound and message bus), and Distrobox
+gives it many of the computer's devices. Code that runs in a box can do to
+your files what it could do outside. So nothing is allowed in a box that
+isn't allowed on this computer: folder trust, project approvals, quoting and
+the rest above apply to both, and are checked before anything is started in
+either.
+
+- `src/execution/`: the only place that starts or stops a project's
+  programs, told where with each call. `boxes.rs`, `START` and `OWN_GROUP`:
+  the lines that start one in a box are fixed text; the folder, the program
+  and its arguments are passed to them as arguments.
+- `boxes.rs`, `start_box()`: `distrobox enter` ends in an `eval` on this
+  computer (a file named `$(touch PWNED)` ran `touch` here when it was
+  measured), so it only ever gets a box's ID and the word `true`. It can't
+  be made to create a box: the box is seen to exist first, and
+  `DBX_NON_INTERACTIVE` is taken out of its environment.
+- `boxes.rs`, `command()`: programs run as you, not as the container's root,
+  which `podman exec` would use by itself. Variables are passed by name, so
+  that their values aren't in the process list, and those that describe this
+  computer (`PATH`, `LD_LIBRARY_PATH`, `GTK_*`...) aren't passed.
+- `boxes.rs`, `get_ready()`: a box is known by its ID. Another one with the
+  same name is used only once you agree.
+- `src/config/tools.rs`: the choice, by the project folder's real path, in
+  `project-tools.json` in the configuration folder.
+- `src/ui/window_boxes.rs`, `when_ready()`: when a box can't be used, you
+  are asked; running on this computer instead is a button, for that once.
+- Programs are stopped from inside the box, by the process group each writes
+  down in `$XDG_RUNTIME_DIR/indiedit` (0700, files 0600). Delve's socket is
+  there too.
+- `src/lsp/actions.rs`, `those_here()`, and `src/lsp/manager.rs`,
+  `notification()`: a file only the box has (`/usr/include/...`) is never
+  taken for this computer's file of that name.
+
 ### Markdown
 
 - `src/editor/markup.rs`, `link_target()`, and `src/ui/main_window.rs`,
@@ -207,6 +246,14 @@ Each control has a test that fails if the control is removed (see
   were measured not to run project code; the others are on the list by
   their documentation and design, not by measurement. A future version
   of one could change that.
+- **A box isn't a sandbox** (see App Boxes above). Choosing one is choosing
+  where tools come from, not containing them.
+- **If indiEdit crashes or is killed,** what it was running in a box goes on
+  until it ends by itself or the box is stopped (`distrobox stop`). Closing
+  the window or quitting stops it.
+- **What boxes were tested with:** Podman 4.9 and Distrobox 1.7, rootless.
+  Boxes made with `distrobox create --root` belong to another Podman and
+  aren't listed.
 - **Debugging runs the program.** Debug ▸ Start Debugging runs the
   project's program and its debugger in the project's folder, as asked.
 - **`PYTHONSAFEPATH` needs Python 3.11 or later;** older Pythons ignore
