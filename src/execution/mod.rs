@@ -235,6 +235,42 @@ pub fn path_in(target: &Target, path: &Path) -> Option<PathBuf> {
     }
 }
 
+/// Where the names of a project's files here and in its box differ: the same
+/// folder by the one and by the other (`/home`, `/var/home`). Usually they
+/// don't.
+#[derive(Clone, Debug, Default)]
+pub struct Names(Option<(PathBuf, PathBuf)>);
+
+impl Names {
+    /// From a file (or folder) that is `here` on this computer and `there`
+    /// in the box.
+    pub fn new(here: &Path, there: &Path) -> Names {
+        let (mut here, mut there) = (here.to_path_buf(), there.to_path_buf());
+        while here.file_name().is_some() && here.file_name() == there.file_name() {
+            here.pop();
+            there.pop();
+        }
+        Names((here != there).then_some((here, there)))
+    }
+
+    /// The user's name for the file a program calls `path`, so that it is
+    /// opened by the name the project's other documents have.
+    pub fn here(&self, path: PathBuf) -> PathBuf {
+        self.0.as_ref().and_then(|(here, there)| Some(here.join(path.strip_prefix(there).ok()?))).unwrap_or(path)
+    }
+}
+
+/// A name for a socket that `target`'s programs and this one can both
+/// reach, in a folder only the user can look into.
+pub fn new_socket(target: &Target) -> io::Result<PathBuf> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let folder = match target {
+        Target::Host => boxes::own_folder()?,
+        Target::Box { id, .. } => boxes::shared_folder(id).ok_or_else(|| io::Error::other("the box isn\u{2019}t ready"))?,
+    };
+    Ok(folder.join(format!("{}-{}.socket", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed))))
+}
+
 /// Whether `path`, as a program of `target`'s names it, is a file of this
 /// computer, which can be opened here.
 pub fn is_here(target: &Target, path: &Path) -> bool {

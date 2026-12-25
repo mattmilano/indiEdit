@@ -344,6 +344,19 @@ fn start_box(id: &str, cancel: &AtomicBool) -> Result<(), Problem> {
     }
 }
 
+/// A folder of indiEdit's own for the session, that only the user can look
+/// into.
+pub fn own_folder() -> io::Result<PathBuf> {
+    let dir = glib::user_runtime_dir().join("indiedit");
+    make_private(&dir)?;
+    Ok(dir)
+}
+
+/// The folder for that the ready box `id` shares.
+pub fn shared_folder(id: &str) -> Option<PathBuf> {
+    Some(facts(id)?.records.clone())
+}
+
 /// A folder only the user can look into.
 fn make_private(dir: &Path) -> io::Result<()> {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};

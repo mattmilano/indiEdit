@@ -7,6 +7,7 @@ use super::MainWindow;
 use crate::config::Settings;
 use crate::debug::adapters::{self, Kind, Launch};
 use crate::debug::session::{Report, Session, Status};
+use crate::execution::Target;
 use gtk4::prelude::*;
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -41,7 +42,7 @@ fn built() -> Option<(super::test_support::TempTree, PathBuf)> {
         .arg(tree.path().join("prog.c"))
         .status()
         .is_ok_and(|s| s.success());
-    let gdb = adapters::for_program(&program).is_ok_and(|a| a.kind == Kind::Gdb);
+    let gdb = adapters::for_program(&Target::Host, &program).is_ok_and(|a| a.kind == Kind::Gdb);
     if !compiled || !gdb {
         eprintln!("skipping the debugger checks: no C compiler, or no GDB 14 or later");
         return None;
@@ -63,7 +64,7 @@ fn wait<T: 'static>(future: impl std::future::Future<Output = T> + 'static) -> T
 pub(super) fn check_debug_session() {
     let Some((tree, program)) = built() else { return };
     let source = tree.path().join("prog.c");
-    let adapter = adapters::for_program(&program).unwrap();
+    let adapter = adapters::for_program(&Target::Host, &program).unwrap();
     let launch = Launch { program: program.to_string_lossy().to_string(), build_first: false, ..Default::default() };
     let output: Rc<RefCell<String>> = Rc::default();
     let heard = output.clone();
@@ -71,7 +72,7 @@ pub(super) fn check_debug_session() {
     breakpoints.insert(source.clone(), vec![4]);
     let root = tree.path().to_path_buf();
     let session = wait(async move {
-        Session::start(adapter, &launch, &root, &breakpoints, move |_, report| {
+        Session::start(&Target::Host, adapter, &launch, &root, &breakpoints, move |_, report| {
             if let Report::Output(_, text) = report {
                 heard.borrow_mut().push_str(text);
             }
@@ -108,6 +109,42 @@ pub(super) fn check_debug_session() {
     wait(async move { s.continue_().await }).unwrap();
     assert!(pump_until(|| session.status() == Status::Ended(Some(0)), 20_000), "{:?}", session.status());
     assert!(output.borrow().contains("total 14"), "{:?}", output.borrow());
+    pump(400);
+}
+
+/// A Go program with Delve, which speaks its protocol over a socket only
+/// (when Go and Delve are installed).
+pub(super) fn check_go_debugging() {
+    let tree = super::test_support::TempTree::new(&[]);
+    tree.write("go.mod", "module example\n\ngo 1.21\n");
+    tree.write("main.go", "package main\n\nfunc main() {\n\tfour := 4\n\tprintln(\"four\", four)\n}\n");
+    let Ok(adapter) = adapters::for_program(&Target::Host, tree.path()) else {
+        eprintln!("skipping the Go debugger check: no Delve");
+        return;
+    };
+    assert_eq!(adapter.kind, Kind::Delve);
+    let launch = Launch { program: ".".into(), build_first: false, ..Default::default() };
+    let mut breakpoints = crate::debug::session::Breakpoints::new();
+    breakpoints.insert(tree.path().join("main.go"), vec![5]);
+    let output: Rc<RefCell<String>> = Rc::default();
+    let heard = output.clone();
+    let root = tree.path().to_path_buf();
+    let session = wait(async move {
+        Session::start(&Target::Host, adapter, &launch, &root, &breakpoints, move |_, report| {
+            if let Report::Output(_, text) = report {
+                heard.borrow_mut().push_str(text);
+            }
+        })
+        .await
+    })
+    .unwrap();
+    assert!(pump_until(|| matches!(session.status(), Status::Paused { .. }), 60_000), "{:?} {}", session.status(), output.borrow());
+    assert_eq!(session.frames()[0].line, 5);
+    let s = session.clone();
+    wait(async move { s.continue_().await }).unwrap();
+    // (Delve doesn't say with what exit code.)
+    assert!(pump_until(|| matches!(session.status(), Status::Ended(_)), 20_000), "{:?}", session.status());
+    assert!(output.borrow().contains("four 4"), "{:?}", output.borrow());
     pump(400);
 }
 

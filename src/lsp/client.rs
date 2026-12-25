@@ -9,7 +9,7 @@
 
 use super::protocol::{self, Capabilities};
 use super::servers::Server;
-use crate::execution::{self, Job, Request, Target};
+use crate::execution::{self, Job, Names, Request, Target};
 use serde_json::{json, Value};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
@@ -64,9 +64,7 @@ pub struct Client {
     pub root: PathBuf,
     /// Where it runs.
     pub target: Target,
-    /// Where the user's names for the project's files and the server's
-    /// differ: the folder by the one and by the other (`/home`, `/var/home`).
-    names: RefCell<Option<(PathBuf, PathBuf)>>,
+    names: RefCell<Names>,
     job: Job,
     writer: mpsc::Sender<Vec<u8>>,
     next_request: Cell<i64>,
@@ -161,7 +159,7 @@ impl Client {
             server,
             root: root.to_path_buf(),
             target: target.clone(),
-            names: RefCell::new(None),
+            names: RefCell::default(),
             job,
             writer,
             next_request: Cell::new(1),
@@ -222,19 +220,12 @@ impl Client {
 
     /// The document the user knows as `here` is `there` to the server.
     pub fn learn_names(&self, here: &Path, there: &Path) {
-        let (mut here, mut there) = (here.to_path_buf(), there.to_path_buf());
-        while here.file_name().is_some() && here.file_name() == there.file_name() {
-            here.pop();
-            there.pop();
-        }
-        self.names.replace((here != there).then_some((here, there)));
+        self.names.replace(Names::new(here, there));
     }
 
-    /// The user's name for the file the server calls `path`, so that it is
-    /// opened by the name the project's other documents have.
+    /// The user's name for the file the server calls `path`.
     pub fn name_here(&self, path: PathBuf) -> PathBuf {
-        let names = self.names.borrow();
-        names.as_ref().and_then(|(here, there)| Some(here.join(path.strip_prefix(there).ok()?))).unwrap_or(path)
+        self.names.borrow().here(path)
     }
 
     /// Which server this is, of all started.

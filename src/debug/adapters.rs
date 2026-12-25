@@ -3,7 +3,8 @@
 //! built from C, C++, Rust and the like; debugpy for Python; Delve for Go.
 //! And the launch settings kept for each project.
 
-use crate::execution::{probe, Target};
+use crate::execution::programs::{search_path, which_in};
+use crate::execution::{boxes, probe, Target};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -33,10 +34,12 @@ impl Adapter {
         }
     }
 
-    /// The `launch` request's arguments for `config`, run from `root`.
-    pub fn launch_arguments(&self, config: &Launch, root: &Path) -> Value {
-        let program = config.program_path(root);
-        let cwd = config.cwd_path(root);
+    /// The `launch` request's arguments for `config`, run from `root`, its
+    /// files named as they are on `target`.
+    pub fn launch_arguments(&self, target: &Target, config: &Launch, root: &Path) -> Value {
+        let there = |path: PathBuf| crate::execution::path_in(target, &path).unwrap_or(path);
+        let program = there(config.program_path(root));
+        let cwd = there(config.cwd_path(root));
         let args = config.argument_list();
         match self.kind {
             Kind::Gdb => json!({
@@ -58,6 +61,8 @@ impl Adapter {
             Kind::Delve => json!({
                 "request": "launch",
                 "mode": "debug",
+                // What it prints comes from the debugger, as with the others.
+                "outputMode": "remote",
                 "program": program,
                 "args": args,
                 "cwd": cwd,
@@ -74,48 +79,73 @@ fn found(program: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// GDB's major version, if it is installed.
-fn gdb_version() -> Option<u32> {
-    let output = probe(&Target::Host, &["gdb", "--version"])?;
+/// What to run as `program` on `target`, if it is installed there: in a box
+/// its full path, looked for by the box's own rules.
+fn locate(target: &Target, program: &str) -> Option<String> {
+    match target {
+        Target::Host => found(program).then(|| program.to_string()),
+        Target::Box { id, .. } => boxes::first_installed(id, &[program]).ok().flatten().map(|(_, path)| path),
+    }
+}
+
+/// `gdb`'s major version, if it is installed.
+fn gdb_version(target: &Target) -> Option<u32> {
+    let output = probe(target, &["gdb", "--version"])?;
     let first = String::from_utf8_lossy(&output.stdout).lines().next()?.to_string();
     // "GNU gdb (Debian 16.3-1) 16.3": the last word.
     first.split_whitespace().last()?.split('.').next()?.parse().ok()
 }
 
-fn has_debugpy(python: &str) -> bool {
-    probe(&Target::Host, &[python, "-c", "import debugpy"]).is_some_and(|output| output.status.success())
+fn has_debugpy(target: &Target, python: &str) -> bool {
+    probe(target, &[python, "-c", "import debugpy"]).is_some_and(|output| output.status.success())
 }
 
-/// The debugger for `program` (a Python file, a Go package, or a program
-/// built for this machine), or what to install to get one.
-pub fn for_program(program: &Path) -> Result<Adapter, String> {
+/// [`for_program`], without keeping the window waiting for a box.
+pub async fn find(target: &Target, program: &Path) -> Result<Adapter, String> {
+    if !target.is_box() {
+        return for_program(target, program);
+    }
+    let (target, program) = (target.clone(), program.to_path_buf());
+    let found = gio::spawn_blocking(move || for_program(&target, &program)).await;
+    found.unwrap_or_else(|_| Err("The debuggers there could not be looked for.".into()))
+}
+
+/// The debugger on `target` (ready, if it is a box) for `program` (a Python
+/// file, a Go package, or a program built for this machine), or what to
+/// install there to get one.
+pub fn for_program(target: &Target, program: &Path) -> Result<Adapter, String> {
     let extension = program.extension().and_then(|e| e.to_str()).unwrap_or("");
     let go_package = program.is_dir() && std::fs::read_dir(program).is_ok_and(|mut entries| {
         entries.any(|e| e.is_ok_and(|e| e.path().extension().is_some_and(|x| x == "go")))
     });
     if extension == "py" {
-        return if has_debugpy("python3") {
+        return if has_debugpy(target, "python3") {
             Ok(Adapter { kind: Kind::Debugpy, command: vec!["python3".into(), "-m".into(), "debugpy.adapter".into()] })
         } else {
             Err("Debugging Python needs debugpy: install it with \u{201c}pip install debugpy\u{201d} (or the python3-debugpy package).".into())
         };
     }
     if extension == "go" || go_package {
-        return if found("dlv") {
-            Ok(Adapter { kind: Kind::Delve, command: vec!["dlv".into(), "dap".into()] })
-        } else {
-            Err("Debugging Go needs Delve: install it with \u{201c}go install github.com/go-delve/delve/cmd/dlv@latest\u{201d}.".into())
+        // "go install" puts it in ~/go/bin, which PATH may leave out.
+        let dlv = match target {
+            Target::Host => which_in("dlv", &search_path()).map(|path| path.to_string_lossy().to_string()),
+            Target::Box { .. } => locate(target, "dlv"),
+        };
+        return match dlv {
+            Some(dlv) => Ok(Adapter { kind: Kind::Delve, command: vec![dlv, "dap".into()] }),
+            None => Err("Debugging Go needs Delve: install it with \u{201c}go install github.com/go-delve/delve/cmd/dlv@latest\u{201d}.".into()),
         };
     }
-    if gdb_version().is_some_and(|v| v >= 14) {
+    let gdb = gdb_version(target);
+    if gdb.is_some_and(|v| v >= 14) {
         return Ok(Adapter { kind: Kind::Gdb, command: vec!["gdb".into(), "--interpreter=dap".into(), "--quiet".into()] });
     }
     for lldb in ["lldb-dap", "lldb-vscode"] {
-        if found(lldb) {
-            return Ok(Adapter { kind: Kind::Lldb, command: vec![lldb.into()] });
+        if let Some(lldb) = locate(target, lldb) {
+            return Ok(Adapter { kind: Kind::Lldb, command: vec![lldb] });
         }
     }
-    Err(match gdb_version() {
+    Err(match gdb {
         Some(v) => format!("GDB {} is too old to debug from indiEdit (14 or later is needed); install a newer GDB, or lldb-dap.", v),
         None => "Debugging needs GDB 14 or later (or lldb-dap): install the gdb package.".into(),
     })
@@ -312,13 +342,14 @@ mod tests {
     fn launch_arguments() {
         let launch = Launch { program: "/bin/prog".into(), arguments: "-v 'a b'".into(), stop_at_start: true, ..Default::default() };
         let gdb = Adapter { kind: Kind::Gdb, command: vec![] };
-        let args = gdb.launch_arguments(&launch, Path::new("/work"));
+        let args = gdb.launch_arguments(&Target::Host, &launch, Path::new("/work"));
         assert_eq!(args["program"], "/bin/prog");
         assert_eq!(args["args"], json!(["-v", "a b"]));
         assert_eq!(args["cwd"], "/work");
         assert_eq!(args["stopAtBeginningOfMainSubprogram"], true);
         let python = Adapter { kind: Kind::Debugpy, command: vec![] };
-        assert_eq!(python.launch_arguments(&launch, Path::new("/work"))["stopOnEntry"], true);
-        assert!(for_program(Path::new("/tmp/none.py")).is_ok() || for_program(Path::new("/tmp/none.py")).unwrap_err().contains("debugpy"));
+        assert_eq!(python.launch_arguments(&Target::Host, &launch, Path::new("/work"))["stopOnEntry"], true);
+        let python_program = || for_program(&Target::Host, Path::new("/tmp/none.py"));
+        assert!(python_program().is_ok() || python_program().unwrap_err().contains("debugpy"));
     }
 }

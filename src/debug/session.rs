@@ -2,8 +2,9 @@
 //! breakpoints set; following it as it runs and stops; and asking about the
 //! stopped program (its call stack, variables, expressions).
 
-use super::adapters::{Adapter, Launch};
+use super::adapters::{Adapter, Kind, Launch};
 use super::client::Client;
+use crate::execution::{self, Names, Target};
 use serde_json::{json, Value};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -52,6 +53,8 @@ type Listener = Box<dyn Fn(&Rc<Session>, Report)>;
 
 pub struct Session {
     client: Rc<Client>,
+    target: Target,
+    names: Names,
     pub adapter: Adapter,
     status: RefCell<Status>,
     frames: RefCell<Vec<Frame>>,
@@ -66,18 +69,33 @@ pub struct Session {
 pub type Breakpoints = BTreeMap<PathBuf, Vec<u32>>;
 
 impl Session {
-    /// Start debugging `launch` (in the project at `root`) with `adapter`,
-    /// with `breakpoints` set; `listener` hears how it goes.
+    /// Start debugging `launch` (in the project at `root`) with `adapter`, on
+    /// `target` (ready, if it is a box), with `breakpoints` set; `listener`
+    /// hears how it goes.
     pub async fn start(
+        target: &Target,
         adapter: Adapter,
         launch: &Launch,
         root: &Path,
         breakpoints: &Breakpoints,
         listener: impl Fn(&Rc<Session>, Report) + 'static,
     ) -> Result<Rc<Session>, String> {
-        let client = Client::start(&adapter.command, root).map_err(|e| format!("{} could not be started: {}", adapter.name(), e))?;
+        let failed = |e: std::io::Error| format!("{} could not be started: {}", adapter.name(), e);
+        let mut command = adapter.command.clone();
+        // Delve speaks its protocol over a socket only.
+        let socket = match adapter.kind {
+            Kind::Delve => Some(execution::new_socket(target).map_err(failed)?),
+            _ => None,
+        };
+        if let Some(socket) = &socket {
+            command.push(format!("--listen=unix:{}", socket.display()));
+        }
+        let client = Client::start(target, &command, root, socket).map_err(failed)?;
+        let there = execution::path_in(target, root).unwrap_or_else(|| root.to_path_buf());
         let session = Rc::new(Session {
             client: client.clone(),
+            target: target.clone(),
+            names: Names::new(root, &there),
             adapter: adapter.clone(),
             status: RefCell::new(Status::Starting),
             frames: RefCell::new(Vec::new()),
@@ -125,7 +143,7 @@ impl Session {
         // Some debuggers (GDB) are ready for breakpoints straight away and
         // start the program on `launch`; others (debugpy) only after it.
         let ready_first = session.wait_initialized(std::time::Duration::from_millis(300)).await;
-        let arguments = adapter.launch_arguments(launch, root);
+        let arguments = adapter.launch_arguments(target, launch, root);
         if ready_first {
             session.configure(breakpoints).await;
             client.request("launch", arguments).await.map_err(|e| session.failure(&e))?;
@@ -190,6 +208,7 @@ impl Session {
     /// placed them on (it may move them to where code is).
     pub async fn set_breakpoints(&self, path: &Path, lines: &[u32]) -> Result<Vec<u32>, String> {
         let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let path = execution::path_in(&self.target, path).unwrap_or_else(|| path.to_path_buf());
         let body = self
             .client
             .request(
@@ -288,7 +307,13 @@ impl Session {
                     .map(|f| Frame {
                         id: f["id"].as_i64().unwrap_or(0),
                         name: f["name"].as_str().unwrap_or("?").to_string(),
-                        path: f.pointer("/source/path").and_then(Value::as_str).map(PathBuf::from),
+                        // Only a file that is here can be shown.
+                        path: f
+                            .pointer("/source/path")
+                            .and_then(Value::as_str)
+                            .map(PathBuf::from)
+                            .filter(|path| execution::is_here(&self.target, path))
+                            .map(|path| self.names.here(path)),
                         line: f["line"].as_u64().unwrap_or(0) as u32,
                     })
                     .collect()
@@ -334,6 +359,12 @@ impl Session {
         let threads = self.client.request("threads", Value::Null).await?;
         let thread = threads["threads"].as_array().and_then(|t| t.first()).and_then(|t| t["id"].as_i64()).unwrap_or(1);
         self.client.request("pause", json!({ "threadId": thread })).await.map(|_| ())
+    }
+
+    /// End the debugger, and the program with it, without waiting: the
+    /// window is closing.
+    pub fn abandon(&self) {
+        self.client.kill();
     }
 
     /// End the session: the program, then the debugger.

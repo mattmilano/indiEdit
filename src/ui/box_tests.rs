@@ -5,6 +5,8 @@ use super::main_window::{MainWindow, SHOWN_MESSAGES};
 use super::widget_tests::{pump, pump_until};
 use crate::config::{tools, BuildCommands, Settings};
 use crate::editor::build::Commands;
+use crate::debug::adapters::Launch;
+use crate::debug::session::Status;
 use crate::execution::boxes::stand_in::{RealBox, StandIn};
 use crate::execution::Target;
 use crate::ui::test_support::TempTree;
@@ -505,6 +507,151 @@ pub(super) fn check_scripts_in_boxes() {
     pump(200);
     assert_eq!(editor.text(), "filtered in dev\n");
     window.close_without_asking();
+}
+
+fn status_is(window: &MainWindow, check: impl Fn(Option<&Status>) -> bool, what: &str) {
+    let seen = || window.debug_status_for_test();
+    let done = pump_until(|| check(seen().as_ref()), 25_000);
+    assert!(done, "{what}: {:?}, {}\n{}", seen(), window.debug_panel_for_test().status_text(), window.debug_panel_for_test().output_text());
+}
+
+fn paused(status: Option<&Status>) -> bool {
+    matches!(status, Some(Status::Paused { .. }))
+}
+
+/// A program is debugged by its project's box's debugger, which is stopped
+/// there; an unusable one is said to be the box's.
+pub(super) fn check_debugging_in_boxes() {
+    let gdb = std::process::Command::new("gdb").arg("--version").output();
+    let Some(boxes) = StandIn::new() else { return };
+    let tree = TempTree::new(&[]);
+    tree.write("var/app/main.c", "int main(void) {\n  int four = 4;\n  return four - 4;\n}\n");
+    std::os::unix::fs::symlink("var", tree.path().join("link")).unwrap();
+    let project = tree.path().join("link/app");
+    let compiled = std::process::Command::new("cc").args(["-g", "-O0", "-o", "main", "main.c"]).current_dir(&project).status();
+    if gdb.is_err() || !compiled.is_ok_and(|s| s.success()) {
+        eprintln!("skipping debugging in boxes: no C compiler, or no GDB");
+        return;
+    }
+    crate::config::use_config_dir(tree.path().join("config"));
+    boxes.add_with("dev", "1a", &[tree.path().join("var"), boxes.path().to_path_buf()]);
+    boxes.install("dev", "gdb", "#!/bin/sh\necho \"$IN_BOX $1\" >> \"$(dirname \"$0\")/used\"\nPATH=/usr/bin:/bin:/usr/local/bin exec gdb \"$@\"\n");
+    let app = crate::app::IndiEditApp::new("com.indomitusgroup.indiedit.boxdebug");
+    app.set_flags(gtk4::gio::ApplicationFlags::NON_UNIQUE);
+    app.register(gtk4::gio::Cancellable::NONE).unwrap();
+    let window = MainWindow::new(&app, &Settings { session_restore: false, ..Settings::default() });
+    window.present();
+    tools::choose(&project, &in_box("dev", "1a")).unwrap();
+    window.open_file(&project.join("main.c"));
+    let editor = window.current_editor().unwrap();
+    editor.toggle_breakpoint_at(2);
+    question();
+    let launch = Launch { program: "main".into(), build_first: false, ..Default::default() };
+    window.launch_debugger(project.clone(), launch.clone());
+    status_is(&window, paused, "not paused at the breakpoint");
+    let used = std::fs::read_to_string(boxes.path().join("dev/bin/used")).unwrap();
+    assert_eq!(used, "dev --version\ndev --interpreter=dap\n");
+    // Shown in the tab it is open in, though GDB calls the file by another
+    // name.
+    assert_eq!(editor.execution_line(), Some(3));
+    assert_eq!(window.open_paths(), [project.join("main.c")]);
+    activate(&window, "debug-stop");
+    status_is(&window, |s| s.is_none(), "not stopped");
+    let program = project.canonicalize().unwrap().join("main").display().to_string();
+    let left = || !std::process::Command::new("pgrep").args(["-f", &format!("^{program}")]).output().unwrap().stdout.is_empty();
+    assert!(pump_until(|| !left(), 3000), "the program is left running");
+
+    // Closing the window while it is paused leaves nothing either.
+    window.launch_debugger(project.clone(), launch.clone());
+    status_is(&window, paused, "not paused the second time");
+    assert!(left());
+    // Too old there: said, whatever is here, and a terminal offered.
+    boxes.install("dev", "gdb", "#!/bin/sh\necho 'GNU gdb (Fedora 9.1-1) 9.1'\n");
+    let second = MainWindow::new(&app, &Settings { session_restore: false, ..Settings::default() });
+    second.present();
+    second.open_file(&project.join("main.c"));
+    MainWindow::answer_box_questions_for_test(&[0]);
+    second.launch_debugger(project.clone(), launch.clone());
+    assert!(pump_until(|| SHOWN_MESSAGES.with(|m| !m.borrow().is_empty()), 10_000));
+    assert!(question().starts_with("No Debugger in \u{201c}dev\u{201d}: GDB 9 is too old"));
+    // The box gone: asked about, and nothing is debugged here instead.
+    boxes.remove("1a");
+    MainWindow::answer_box_questions_for_test(&[0]);
+    second.launch_debugger(project.clone(), launch);
+    assert!(pump_until(|| second.debug_panel_for_test().status_text().starts_with("Debugging did not start. There is no box"), 10_000));
+    assert!(question().contains("Nothing has run."));
+    assert_eq!(second.debug_status_for_test(), None);
+    second.close_without_asking();
+    boxes.add_with("dev", "1a", &[tree.path().join("var"), boxes.path().to_path_buf()]);
+    window.close_without_asking();
+    assert!(pump_until(|| !left(), 5000), "left running after the window closed");
+}
+
+/// GDB, debugpy and Delve in a real box, those of them that it has.
+pub(super) fn check_real_debuggers() {
+    let Some(real) = RealBox::new() else { return };
+    let tree = TempTree::new(&[]);
+    crate::config::use_config_dir(tree.path().join("config"));
+    let target = in_box(&real.name, &real.id);
+    let app = crate::app::IndiEditApp::new("com.indomitusgroup.indiedit.realdebug");
+    app.set_flags(gtk4::gio::ApplicationFlags::NON_UNIQUE);
+    app.register(gtk4::gio::Cancellable::NONE).unwrap();
+    let cases = [
+        ("c", "main.c", "#include <stdio.h>\nint twice(int n) {\n  int m = n * 2;\n  return m;\n}\nint main(void) {\n  printf(\"said %d\\n\", twice(21));\n  return 0;\n}\n", 4, "main", "GDB"),
+        ("py", "main.py", "def twice(n):\n    m = n * 2\n    return m\n\n\nprint(\"said\", twice(21))\n", 3, "main.py", "debugpy"),
+        ("go", "main.go", "package main\n\nimport \"fmt\"\n\nfunc twice(n int) int {\n\tm := n * 2\n\treturn m\n}\n\nfunc main() {\n\tfmt.Println(\"said\", twice(21))\n}\n", 7, ".", "Delve"),
+    ];
+    tree.write("go/go.mod", "module example\n\ngo 1.21\n");
+    for (folder, file, text, line, program, debugger) in cases {
+        tree.write(&format!("{folder}/{file}"), text);
+        let project = tree.path().join(folder);
+        tools::choose(&project, &target).unwrap();
+        let window = MainWindow::new(&app, &Settings { session_restore: false, ..Settings::default() });
+        window.present();
+        window.open_file(&project.join(file));
+        let editor = window.current_editor().unwrap();
+        editor.toggle_breakpoint_at(line - 1);
+        question();
+        if folder == "c" {
+            set_commands(&project, "gcc -g -O0 -o main main.c", "");
+            assert!(build(&window).status.starts_with("Build succeeded"));
+        }
+        MainWindow::answer_box_questions_for_test(&[0]);
+        let launch = Launch { program: program.into(), build_first: false, ..Default::default() };
+        let started = std::time::Instant::now();
+        window.launch_debugger(project.clone(), launch);
+        let asked = || SHOWN_MESSAGES.with(|m| m.borrow().last().cloned()).unwrap_or_default();
+        assert!(pump_until(|| paused(window.debug_status_for_test().as_ref()) || !asked().is_empty(), 60_000), "{debugger}");
+        if asked().starts_with("No Debugger in ") {
+            println!("{debugger}: not in {}: {}", real.name, question());
+            window.close_without_asking();
+            continue;
+        }
+        assert!(asked().is_empty(), "{debugger}: {}", asked());
+        println!("{debugger}: paused after {:?}", started.elapsed());
+        MainWindow::forget_answers_for_test();
+        let panel = window.debug_panel_for_test();
+        assert!(panel.status_text().contains(&format!("twice ({file}:{line})")) || panel.status_text().contains(&format!("({file}:{line})")), "{}", panel.status_text());
+        assert_eq!(editor.execution_line(), Some(line as u32));
+        assert!(pump_until(|| panel.shown_variables().iter().any(|(_, name, value)| name == "m" && value == "42"), 10_000), "{debugger}: {:?}", panel.shown_variables());
+        activate(&window, "debug-start");
+        assert!(pump_until(|| window.debug_status_for_test().is_none(), 20_000), "{debugger}: {:?}", window.debug_status_for_test());
+        assert!(pump_until(|| panel.output_text().contains("said 42"), 5000), "{debugger}: {}", panel.output_text());
+        // Again, and closed while it is paused: nothing stays behind.
+        let launch = Launch { program: program.into(), build_first: false, ..Default::default() };
+        window.launch_debugger(project.clone(), launch);
+        status_is(&window, paused, debugger);
+        window.close_without_asking();
+        // (Language servers are the application's, not the window's.)
+        crate::lsp::manager().stop_all();
+        let id = real.id.clone();
+        let there = move || {
+            let looked = ["exec", &id, "/bin/sh", "-c", "ls -l /proc/[0-9]*/exe /proc/[0-9]*/cwd 2>/dev/null"].map(String::from);
+            let said = std::process::Command::new("podman").args(looked).output().unwrap();
+            String::from_utf8_lossy(&said.stdout).lines().filter(|l| l.contains("indiedit-test")).map(String::from).collect::<Vec<_>>()
+        };
+        assert!(pump_until(|| there().is_empty(), 10_000), "{debugger}: left behind: {:?}", there());
+    }
 }
 
 /// The same with a real box, when there is one to test with (see

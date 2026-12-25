@@ -11,8 +11,9 @@ use serde_json::{json, Value};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, BufRead, BufReader, Write};
-use std::path::Path;
-use std::process::Stdio;
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::process::{ChildStdout, Stdio};
 use std::rc::{Rc, Weak};
 use std::sync::{mpsc, Arc, Mutex};
 
@@ -27,7 +28,8 @@ type EventHandler = Box<dyn Fn(&str, &Value)>;
 pub struct Client {
     id: u64,
     job: Job,
-    writer: mpsc::Sender<Vec<u8>>,
+    /// Taken away to close the adapter's input.
+    writer: RefCell<Option<mpsc::Sender<Vec<u8>>>>,
     next_seq: Cell<i64>,
     pending: RefCell<HashMap<i64, Reply>>,
     on_event: RefCell<Option<EventHandler>>,
@@ -43,22 +45,70 @@ thread_local! {
 
 const KEPT_ERROR_LINES: usize = 20;
 
+/// An adapter's input over a socket: closed when this is dropped, though
+/// what the adapter says is still being read.
+struct SocketInput(UnixStream);
+
+impl Write for SocketInput {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
+impl Drop for SocketInput {
+    fn drop(&mut self) {
+        let _ = self.0.shutdown(std::net::Shutdown::Write);
+    }
+}
+
+/// Connect to an adapter once it says it is listening on `socket`. What it
+/// prints goes on being read, so that it is never kept waiting; its last
+/// lines are kept with its errors in `said`.
+fn connect(socket: &Path, stdout: ChildStdout, said: &Arc<Mutex<VecDeque<String>>>) -> Option<UnixStream> {
+    let mut lines = BufReader::new(stdout).lines().map_while(Result::ok);
+    let keep = |line: String| {
+        let mut said = said.lock().unwrap_or_else(|e| e.into_inner());
+        if said.len() == KEPT_ERROR_LINES {
+            said.pop_front();
+        }
+        said.push_back(line);
+    };
+    for line in lines.by_ref() {
+        if line.contains("listening at") {
+            let stream = UnixStream::connect(socket);
+            std::thread::spawn(move || lines.for_each(drop));
+            return stream.map_err(|e| keep(format!("{}: {}", socket.display(), e))).ok();
+        }
+        keep(line);
+    }
+    None
+}
+
 impl Client {
-    /// Start the adapter `command` in `dir`.
-    pub fn start(command: &[String], dir: &Path) -> io::Result<Rc<Client>> {
+    /// Start the adapter `command` in `dir`, on `target` (ready, if it is a
+    /// box). It is spoken to over its standard input and output, or, if it
+    /// was told to listen there, over `socket`.
+    pub fn start(target: &Target, command: &[String], dir: &Path, socket: Option<PathBuf>) -> io::Result<Rc<Client>> {
         static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let (mut child, job) = execution::start(&Target::Host, &Request::new(command, dir), |command| {
+        let (mut child, job) = execution::start(target, &Request::new(command, dir), |command| {
             command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         })?;
-        let mut stdin = child.stdin.take().expect("piped stdin");
+        let stdin = child.stdin.take().expect("piped stdin");
         let stdout = child.stdout.take().expect("piped stdout");
         let stderr = child.stderr.take().expect("piped stderr");
 
         let (writer, outgoing) = mpsc::channel::<Vec<u8>>();
+        // What to write to: known at once, or once the socket is there.
+        let (connected, connection) = mpsc::channel::<Box<dyn Write + Send>>();
         std::thread::Builder::new().name("dap-write".into()).spawn(move || {
+            let Ok(mut to) = connection.recv() else { return };
             for bytes in outgoing {
-                if stdin.write_all(&bytes).and_then(|_| stdin.flush()).is_err() {
+                if to.write_all(&bytes).and_then(|_| to.flush()).is_err() {
                     break;
                 }
             }
@@ -87,18 +137,41 @@ impl Client {
                 glib::MainContext::default().invoke(move || drain(id, &inbox));
             }
         };
+        let ended = job.clone();
+        let said = errors.clone();
         std::thread::Builder::new().name("dap-read".into()).spawn(move || {
-            let mut reader = BufReader::new(stdout);
+            let mut reader: Box<dyn BufRead> = match &socket {
+                None => {
+                    let _ = connected.send(Box::new(stdin));
+                    Box::new(BufReader::new(stdout))
+                }
+                Some(socket) => match connect(socket, stdout, &said) {
+                    Some(stream) => {
+                        if let Ok(writer) = stream.try_clone() {
+                            let _ = connected.send(Box::new(SocketInput(writer)));
+                        }
+                        Box::new(BufReader::new(stream))
+                    }
+                    None => Box::new(io::empty()),
+                },
+            };
+            drop(connected);
             while let Ok(Some(message)) = read_message(&mut reader) {
                 deliver(&inbox, Incoming::Message(message));
             }
+            // One spoken to over a socket may not end with the connection.
+            if let Some(socket) = &socket {
+                ended.stop();
+                let _ = std::fs::remove_file(socket);
+            }
             let _ = child.wait();
+            ended.ended();
             deliver(&inbox, Incoming::Exited);
         })?;
         let client = Rc::new(Client {
             id,
             job,
-            writer,
+            writer: RefCell::new(Some(writer)),
             next_seq: Cell::new(1),
             pending: RefCell::new(HashMap::new()),
             on_event: RefCell::new(None),
@@ -130,7 +203,9 @@ impl Client {
     }
 
     fn send(&self, message: Value) {
-        let _ = self.writer.send(encode_message(&message));
+        if let Some(writer) = self.writer.borrow().as_ref() {
+            let _ = writer.send(encode_message(&message));
+        }
     }
 
     /// Send the request `command`; the result is its body, or why it failed.
@@ -204,8 +279,10 @@ impl Client {
         }
     }
 
-    /// Stop the adapter and everything it started.
+    /// Stop the adapter and everything it started. Its input is closed too:
+    /// GDB, with the program paused, ends for that but not for a signal.
     pub fn kill(&self) {
+        self.writer.take();
         if !self.exited.get() {
             self.job.stop();
         }

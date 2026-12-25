@@ -309,6 +309,11 @@ impl MainWindow {
         }, |_, _| {});
     }
 
+    #[cfg(test)]
+    pub(crate) fn forget_answers_for_test() {
+        ANSWERS.with(|a| a.borrow_mut().clear());
+    }
+
     /// How the next questions about boxes are answered (by button), for tests.
     #[cfg(test)]
     pub(crate) fn answer_box_questions_for_test(answers: &[usize]) {

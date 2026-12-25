@@ -2415,6 +2415,9 @@ impl MainWindow {
             if let Some(terminal) = win.imp().terminal.borrow().as_ref() {
                 terminal.close_terminals();
             }
+            if let Some(session) = win.imp().debug_session.take() {
+                session.abandon();
+            }
             // Every document's changes saved, or let go: no drafts to keep.
             if let Some(tab_view) = win.imp().tab_view.borrow().as_ref() {
                 for editor in tab_view.editors() {
@@ -4555,46 +4558,75 @@ impl MainWindow {
             )));
             return;
         }
-        let adapter = match adapters::for_program(&program) {
-            Ok(adapter) => adapter,
-            Err(e) => {
-                self.show_message("Start Debugging", &e);
-                return;
-            }
-        };
-        if let Some(old) = self.imp().debug_session.take() {
-            glib::MainContext::default().spawn_local(async move { old.stop().await });
-        }
-        let panel = self.debug_panel();
-        panel.clear();
-        panel.set_session(None);
         let name = program.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-        panel.set_status(&format!("Starting {} with {}\u{2026}", name, adapter.name()));
-        self.show_debug_panel();
-        let breakpoints = self.all_breakpoints();
-        let window = self.downgrade();
-        glib::MainContext::default().spawn_local(async move {
-            let reports = window.clone();
-            let result = Session::start(adapter, &launch, &root, &breakpoints, move |session, report| {
-                if let Some(window) = reports.upgrade() {
-                    window.debug_report(session, report);
-                }
-            })
-            .await;
-            let Some(window) = window.upgrade() else { return };
-            match result {
-                Ok(session) => {
-                    if !matches!(session.status(), crate::debug::session::Status::Ended(_)) {
-                        window.imp().debug_session.replace(Some(session.clone()));
+        let target = crate::config::tools::target_for(&root);
+        if target.is_box() {
+            let panel = self.debug_panel();
+            panel.clear();
+            panel.set_session(None);
+            panel.set_status(&format!("Starting {} in {}\u{2026}", name, target.label()));
+            self.show_debug_panel();
+        }
+        let dir = root.clone();
+        let go = move |window: &MainWindow, target: &Target| {
+            let (target, root, launch, program, name) = (target.clone(), root.clone(), launch.clone(), program.clone(), name.clone());
+            let window = window.downgrade();
+            let start = async move {
+                let found = adapters::find(&target, &program).await;
+                let Some(this) = window.upgrade() else { return };
+                let adapter = match found {
+                    Ok(adapter) => adapter,
+                    Err(e) if target.is_box() => {
+                        this.debug_panel().set_status(&format!("There is no debugger for {} in {}.", name, target.label()));
+                        this.offer_terminal(&target, &format!("No Debugger in \u{201c}{}\u{201d}", target.label()), &e);
+                        return;
                     }
-                    window.debug_panel().set_session(Some(session));
-                    window.update_debug_actions();
+                    Err(e) => {
+                        this.show_message("Start Debugging", &e);
+                        return;
+                    }
+                };
+                if let Some(old) = this.imp().debug_session.take() {
+                    glib::MainContext::default().spawn_local(async move { old.stop().await });
                 }
-                Err(e) => {
-                    window.debug_panel().set_status(&format!("Debugging did not start: {}", e));
-                    window.show_message("Start Debugging", &e);
+                let panel = this.debug_panel();
+                panel.clear();
+                panel.set_session(None);
+                let place = if target.is_box() { format!(" in {}", target.label()) } else { String::new() };
+                panel.set_status(&format!("Starting {} with {}{}\u{2026}", name, adapter.name(), place));
+                this.show_debug_panel();
+                let breakpoints = this.all_breakpoints();
+                drop(this);
+                let reports = window.clone();
+                let result = Session::start(&target, adapter, &launch, &root, &breakpoints, move |session, report| {
+                    if let Some(window) = reports.upgrade() {
+                        window.debug_report(session, report);
+                    }
+                })
+                .await;
+                let Some(window) = window.upgrade() else { return };
+                match result {
+                    Ok(session) => {
+                        if !matches!(session.status(), crate::debug::session::Status::Ended(_)) {
+                            window.imp().debug_session.replace(Some(session.clone()));
+                        }
+                        window.debug_panel().set_session(Some(session));
+                        window.update_debug_actions();
+                    }
+                    Err(e) => {
+                        window.debug_panel().set_status(&format!("Debugging did not start: {}", e));
+                        window.show_message("Start Debugging", &e);
+                    }
                 }
-            }
+            };
+            glib::MainContext::default().spawn_local(start);
+        };
+        self.when_ready(&target, Some(&dir), Purpose::Run, Default::default(), go, |window, problem| {
+            let why = match problem {
+                Problem::Cancelled => "Debugging was stopped before it started.".to_string(),
+                problem => format!("Debugging did not start. {}", problem.explain(window.tools_target().label())),
+            };
+            window.debug_panel().set_status(&why);
         });
     }
 

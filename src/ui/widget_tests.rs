@@ -132,6 +132,7 @@ fn widgets() {
         super::macro_tests::check_macro_window,
         super::remote_tests::check_remote_documents,
         super::debug_tests::check_debugging_in_window,
+        super::debug_tests::check_go_debugging,
         super::script_tests::check_scripts,
         check_app_icon,
         check_launch_with_file,
@@ -175,6 +176,8 @@ fn widgets() {
         super::box_tests::check_real_box,
         super::box_tests::check_servers_in_boxes,
         super::box_tests::check_scripts_in_boxes,
+        super::box_tests::check_debugging_in_boxes,
+        super::box_tests::check_real_debuggers,
     ];
     let chosen = std::env::var("INDIEDIT_CHECKS").unwrap_or_default();
     let part = chosen.split_once('/').and_then(|(part, of)| Some((part.parse::<usize>().ok()?, of.parse::<usize>().ok()?)));
