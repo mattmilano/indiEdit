@@ -62,6 +62,17 @@ impl StatusBar {
         spacer.set_hexpand(true);
         self.append(&spacer);
 
+        // Where the project's tools run, where there is a choice.
+        let tools_button = gtk4::Button::new();
+        tools_button.add_css_class("flat");
+        tools_button.add_css_class("status-button");
+        style_buttons();
+        tools_button.set_tooltip_text(Some("Where this project\u{2019}s builds, terminals and other tools run"));
+        tools_button.set_visible(false);
+        tools_button.set_action_name(Some("win.choose-tools-place"));
+        self.append(&tools_button);
+        self.imp().tools_button.replace(Some(tools_button));
+
         // The language server and what it reports, when there is one.
         let server_label = gtk4::Label::new(None);
         server_label.add_css_class("dim-label");
@@ -234,6 +245,19 @@ impl StatusBar {
         }
     }
 
+    /// Show where the project's tools run, or nothing.
+    pub fn update_tools(&self, place: Option<&str>) {
+        if let Some(button) = self.imp().tools_button.borrow().as_ref() {
+            button.set_label(&format!("Tools: {}", place.unwrap_or("")));
+            button.set_visible(place.is_some());
+        }
+    }
+
+    /// The button that says where the tools run, where the choice opens.
+    pub fn tools_button(&self) -> Option<gtk4::Button> {
+        self.imp().tools_button.borrow().clone().filter(|b| b.is_visible())
+    }
+
     /// Show `text` about the document's language server, or nothing.
     pub fn update_server(&self, text: Option<&str>) {
         if let Some(label) = self.imp().server_label.borrow().as_ref() {
@@ -323,6 +347,22 @@ impl StatusBar {
     }
 }
 
+/// Buttons in the status bar are as high as the text beside them, so the
+/// bar is no taller with one.
+fn style_buttons() {
+    thread_local! {
+        static STYLE: std::cell::OnceCell<()> = const { std::cell::OnceCell::new() };
+    }
+    let Some(display) = gtk4::gdk::Display::default() else { return };
+    STYLE.with(|style| {
+        style.get_or_init(|| {
+            let provider = gtk4::CssProvider::new();
+            provider.load_from_string("button.status-button { min-height: 0; padding: 0 6px; border: none; font-weight: normal; }");
+            gtk4::style_context_add_provider_for_display(&display, &provider, gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION);
+        });
+    });
+}
+
 impl Default for StatusBar {
     fn default() -> Self {
         Self::new()
@@ -343,6 +383,7 @@ mod imp {
         pub line_ending_label: RefCell<Option<gtk4::Label>>,
         pub indent_label: RefCell<Option<gtk4::Label>>,
         pub server_label: RefCell<Option<gtk4::Label>>,
+        pub tools_button: RefCell<Option<gtk4::Button>>,
         pub notice_label: RefCell<Option<gtk4::Label>>,
         pub branch_label: RefCell<Option<gtk4::Label>>,
         pub notice_timer: RefCell<Option<glib::SourceId>>,

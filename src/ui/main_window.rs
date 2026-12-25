@@ -1,3 +1,5 @@
+use super::window_boxes::Purpose;
+use crate::execution::{boxes::Problem, Target};
 use crate::app::IndiEditApp;
 use crate::config::project::{self, RecentProjects};
 use crate::config::{BuildCommands, Project, RecentFiles, Session, Settings};
@@ -196,6 +198,14 @@ impl MainWindow {
         self.imp().preview_label.replace(Some(preview_label));
         self.imp().status_bar.replace(Some(status_bar));
 
+        let window = self.downgrade();
+        if let Some(terminal) = self.imp().terminal.borrow().as_ref() {
+            terminal.connect_new_terminal(move || {
+                if let Some(window) = window.upgrade() {
+                    window.new_terminal();
+                }
+            });
+        }
         let build_output = BuildOutput::new();
         let window = self.downgrade();
         build_output.connect_open(move |path, line, column| {
@@ -233,6 +243,7 @@ impl MainWindow {
         self.connect_is_active_notify(|window| {
             if window.is_active() {
                 window.register_edit_applier();
+                window.update_tools_button();
                 // A commit or a change of branch may have happened meanwhile.
                 if let Some(editor) = window.current_editor() {
                     editor.git_refresh();
@@ -284,6 +295,7 @@ impl MainWindow {
         self.place_preview(editor);
         // Its language server starts following it, if it has one.
         crate::lsp::manager().attach(editor);
+        self.update_tools_button();
 
         // A document opened since the last build gets that build's marks.
         if editor.build_generation() != self.imp().build_generation.get() {
@@ -519,10 +531,33 @@ impl MainWindow {
         let output = self.imp().build_output.borrow().clone();
         let terminal = self.imp().terminal.borrow().clone();
         if let (Some(output), Some(terminal)) = (output, terminal) {
-            terminal.show_page(&output.widget, "Build");
-            if let Err(e) = output.start(&command, &root) {
-                self.show_message("Could Not Start the Build", &e.to_string());
-            }
+            let target = self.tools_target();
+            let title = |target: &Target| if target.is_box() { format!("Build ({})", target.label()) } else { "Build".to_string() };
+            terminal.show_page(&output.widget, &title(&target));
+            // Waits in the Build tab for a box to be ready.
+            let cancel = if target.is_box() { output.wait_for(&target, &command) } else { Default::default() };
+            let (waiting, gone) = (output.clone(), cancel.clone());
+            self.when_ready(
+                &target,
+                Some(&root.clone()),
+                Purpose::Build,
+                cancel,
+                move |window, target| {
+                    terminal.show_page(&output.widget, &title(target));
+                    if let Err(e) = output.start(target, &command, &root) {
+                        window.show_message("Could Not Start the Build", &e.to_string());
+                    }
+                },
+                move |_, problem| {
+                    if !waiting.is_waiting_with(&gone) {
+                        return;
+                    }
+                    waiting.give_up(&match problem {
+                        Problem::Cancelled => "Build stopped.".to_string(),
+                        problem => format!("The build did not start. {}", problem.explain(waiting.place().label())),
+                    });
+                },
+            );
         }
     }
 
@@ -535,12 +570,18 @@ impl MainWindow {
         if let Some(tab_view) = self.imp().tab_view.borrow().as_ref() {
             tab_view.auto_save();
         }
-        if let Some(terminal) = self.imp().terminal.borrow().as_ref() {
-            terminal.run_program(&command, &root);
-        }
+        let target = self.tools_target();
+        let dir = root.clone();
+        let run = move |window: &MainWindow, target: &Target| {
+            if let Some(terminal) = window.imp().terminal.borrow().as_ref() {
+                terminal.run_program(target, &command, &root);
+            }
+        };
+        self.when_ready(&target, Some(&dir), Purpose::Run, Default::default(), run, |_, _| {});
     }
 
     fn stop_build_and_run(&self) {
+        self.stop_waiting_for_boxes();
         if let Some(output) = self.imp().build_output.borrow().as_ref() {
             output.stop();
         }
@@ -1910,6 +1951,7 @@ impl MainWindow {
         let build_actions = [
             gio::ActionEntry::builder("build").activate(|win: &Self, _, _| win.build_project()).build(),
             gio::ActionEntry::builder("run").activate(|win: &Self, _, _| win.run_project()).build(),
+            gio::ActionEntry::builder("choose-tools-place").activate(|win: &Self, _, _| win.show_box_picker()).build(),
             gio::ActionEntry::builder("stop").activate(|win: &Self, _, _| win.stop_build_and_run()).build(),
             gio::ActionEntry::builder("next-error").activate(|win: &Self, _, _| win.step_problem(true)).build(),
             gio::ActionEntry::builder("previous-error").activate(|win: &Self, _, _| win.step_problem(false)).build(),
@@ -2364,6 +2406,14 @@ impl MainWindow {
                 }
             }
             win.save_state();
+            // What runs for the window ends with it, in boxes too.
+            win.stop_waiting_for_boxes();
+            if let Some(output) = win.imp().build_output.borrow().as_ref() {
+                output.abandon();
+            }
+            if let Some(terminal) = win.imp().terminal.borrow().as_ref() {
+                terminal.close_terminals();
+            }
             // Every document's changes saved, or let go: no drafts to keep.
             if let Some(tab_view) = win.imp().tab_view.borrow().as_ref() {
                 for editor in tab_view.editors() {
@@ -2993,7 +3043,7 @@ impl MainWindow {
     }
 
     /// Show a simple informational / error message.
-    fn show_message(&self, title: &str, message: &str) {
+    pub(super) fn show_message(&self, title: &str, message: &str) {
         #[cfg(test)]
         SHOWN_MESSAGES.with(|m| m.borrow_mut().push(format!("{title}: {message}")));
         let dialog = gtk4::AlertDialog::builder()
@@ -5038,7 +5088,7 @@ impl MainWindow {
     }
 
     /// The open project, if `document` is in it (or there is no document).
-    fn project_for(&self, document: Option<&Path>) -> Option<Project> {
+    pub(super) fn project_for(&self, document: Option<&Path>) -> Option<Project> {
         self.project().filter(|p| document.is_none_or(|d| p.contains(d)))
     }
 
@@ -5055,6 +5105,7 @@ impl MainWindow {
             None => "indiEdit".to_string(),
         };
         self.set_title(Some(&title));
+        self.update_tools_button();
     }
 
     fn populate_recent_projects_menu(&self) {
@@ -5857,10 +5908,9 @@ impl MainWindow {
             },
         );
         let window = self.downgrade();
-        picker.popover.connect_closed(move |popover| {
-            // Gone once closed; the window's settings follow any new default.
-            let popover = popover.clone();
-            glib::idle_add_local_once(move || popover.unparent());
+        crate::utils::remove_once_closed(&picker.popover);
+        picker.popover.connect_closed(move |_| {
+            // The window's settings follow any new default.
             if let Some(window) = window.upgrade() {
                 if let Some(tab_view) = window.imp().tab_view.borrow().as_ref() {
                     tab_view.update_settings(&Settings::load());
@@ -6192,6 +6242,11 @@ impl MainWindow {
             terminal.set_visible(visible);
             if visible {
                 terminal.grab_focus();
+                // A project that uses a box gets a terminal there.
+                let target = self.tools_target();
+                if target.is_box() && !terminal.has_terminal(&target) {
+                    self.new_terminal();
+                }
             }
         }
     }
@@ -6502,7 +6557,7 @@ impl MainWindow {
 /// The Code menu: what language servers know about the code.
 impl MainWindow {
     /// A brief message in the status bar.
-    fn notice(&self, text: &str) {
+    pub(super) fn notice(&self, text: &str) {
         if let Some(status_bar) = self.imp().status_bar.borrow().as_ref() {
             status_bar.show_notice(text);
         }
@@ -6848,10 +6903,7 @@ impl MainWindow {
         let location = view.iter_location(&buffer.iter_at_mark(&buffer.get_insert()));
         let (x, y) = view.buffer_to_window_coords(gtk4::TextWindowType::Widget, location.x(), location.y());
         popover.set_pointing_to(Some(&gtk4::gdk::Rectangle::new(x, y, 1, location.height().max(1))));
-        popover.connect_closed(|popover| {
-            let popover = popover.clone();
-            glib::idle_add_local_once(move || popover.unparent());
-        });
+        crate::utils::remove_once_closed(&popover);
 
         let window = self.downgrade();
         let chosen_editor = editor.clone();
@@ -7249,6 +7301,9 @@ mod imp {
         pub pending_drafts: RefCell<std::collections::HashMap<PathBuf, crate::editor::drafts::Draft>>,
         /// The Build tab's output, once created.
         pub build_output: RefCell<Option<std::rc::Rc<BuildOutput>>>,
+        /// What stops each wait for a box to be ready.
+        pub box_waits: RefCell<Vec<std::sync::Arc<std::sync::atomic::AtomicBool>>>,
+        pub box_picker: RefCell<Option<std::rc::Rc<crate::ui::box_picker::BoxPicker>>>,
         /// Counts builds, so documents can tell whose problem marks they show.
         pub build_generation: std::cell::Cell<u64>,
         /// The References tab, once created.

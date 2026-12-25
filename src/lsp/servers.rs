@@ -17,6 +17,7 @@
 //!
 //! This module is UI-free and unit-tested.
 
+use crate::execution::programs::which_in;
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -200,46 +201,13 @@ pub fn find(language: &str, overrides: &Overrides, search_path: &[PathBuf]) -> L
         },
     };
     for mut command in candidates.clone() {
-        if let Some(program) = which(&command[0], search_path) {
+        if let Some(program) = which_in(&command[0], search_path) {
             let name = Path::new(&command[0]).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
             command[0] = program.to_string_lossy().to_string();
             return Lookup::Found(Server { name, command, language_id, root_markers, builtin: own });
         }
     }
     Lookup::NotInstalled(candidates.into_iter().map(|c| c[0].clone()).collect())
-}
-
-/// Where to look for programs: `$PATH`, then the folders language tools
-/// usually install to, which a desktop session's `PATH` often lacks.
-pub fn search_path() -> Vec<PathBuf> {
-    search_path_from(std::env::var_os("PATH").as_deref(), dirs::home_dir().as_deref())
-}
-
-/// [`search_path`] for the `PATH` `path` and the home folder `home`. Only
-/// full paths are kept: a relative entry (`.`, or the empty one a stray
-/// colon makes) would find a program in whatever folder indiEdit was
-/// started from, and the server is started in the project's folder, so a
-/// project's own `clangd` could run in place of the real one.
-fn search_path_from(path: Option<&std::ffi::OsStr>, home: Option<&Path>) -> Vec<PathBuf> {
-    let mut dirs: Vec<PathBuf> = path.map(|p| std::env::split_paths(p).filter(|dir| dir.is_absolute()).collect()).unwrap_or_default();
-    if let Some(home) = home.filter(|home| home.is_absolute()) {
-        for extra in [".cargo/bin", "go/bin", ".local/bin", ".npm-global/bin", ".dotnet/tools", ".ghcup/bin"] {
-            dirs.push(home.join(extra));
-        }
-    }
-    dirs
-}
-
-/// The full path of `program`, found in `search_path` unless it already
-/// names a file.
-pub fn which(program: &str, search_path: &[PathBuf]) -> Option<PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
-    let executable = |p: &Path| p.metadata().map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0).unwrap_or(false);
-    if program.contains('/') {
-        let path = PathBuf::from(program);
-        return executable(&path).then_some(path);
-    }
-    search_path.iter().map(|dir| dir.join(program)).find(|p| executable(p))
 }
 
 /// The folder a server should work in for `file`: the nearest folder above
@@ -257,23 +225,6 @@ pub fn project_root(file: &Path, markers: &[String]) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    /// Programs are looked for only in folders named in full, so a
-    /// project's own program of a server's name is never found.
-    #[test]
-    fn only_full_paths_are_searched() {
-        let path = std::ffi::OsStr::new("/usr/bin::.:bin:./tools:/opt/x/bin:");
-        assert_eq!(
-            search_path_from(Some(path), Some(Path::new("/home/me"))),
-            [
-                "/usr/bin", "/opt/x/bin", "/home/me/.cargo/bin", "/home/me/go/bin", "/home/me/.local/bin",
-                "/home/me/.npm-global/bin", "/home/me/.dotnet/tools", "/home/me/.ghcup/bin",
-            ]
-            .map(PathBuf::from)
-        );
-        assert_eq!(search_path_from(None, Some(Path::new("home"))), Vec::<PathBuf>::new());
-        assert_eq!(search_path_from(Some(std::ffi::OsStr::new(".:")), None), Vec::<PathBuf>::new());
-    }
-
     use super::*;
     use crate::ui::test_support::TempTree;
     use std::os::unix::fs::PermissionsExt;
@@ -308,13 +259,6 @@ mod tests {
             other => panic!("{other:?}"),
         }
         assert_eq!(find("brainfuck", &Overrides::new(), &path), Lookup::Unknown);
-    }
-
-    #[test]
-    fn programs_must_be_executable() {
-        let tree = TempTree::new(&[]);
-        tree.write("bin/clangd", "not executable");
-        assert_eq!(which("clangd", &[tree.path().join("bin")]), None);
     }
 
     #[test]

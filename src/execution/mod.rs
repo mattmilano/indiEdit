@@ -55,10 +55,16 @@
 //! - A program that ends when its input closes (language servers, debuggers)
 //!   does so in a box too, even when Podman is killed.
 
+pub mod boxes;
+pub mod programs;
+
+use boxes::{Ending, Inside, Problem};
 use std::ffi::OsString;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 /// Where a program runs.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -66,6 +72,23 @@ pub enum Target {
     /// This computer.
     #[default]
     Host,
+    /// An App Box: a Distrobox container of the user's. The ID says which
+    /// one was chosen; another may take the name.
+    Box { name: String, id: String },
+}
+
+impl Target {
+    /// What the interface calls it.
+    pub fn label(&self) -> &str {
+        match self {
+            Target::Host => "This Computer",
+            Target::Box { name, .. } => name,
+        }
+    }
+
+    pub fn is_box(&self) -> bool {
+        matches!(self, Target::Box { .. })
+    }
 }
 
 /// A program to run.
@@ -84,11 +107,27 @@ impl<'a> Request<'a> {
     }
 }
 
+/// Get `target` ready to run things in `dir`. Nothing to do on this
+/// computer. A box is looked for, started if `may_start`, and tried out (see
+/// [`boxes::prepare`]), which programs that speak a protocol need: nothing
+/// starts in a box that wasn't. `cancel` stops the wait.
+pub async fn ready(target: &Target, dir: Option<&Path>, may_start: bool, cancel: Arc<AtomicBool>) -> Result<(), Problem> {
+    let Target::Box { name, id } = target.clone() else { return Ok(()) };
+    let dir = dir.map(PathBuf::from);
+    let stopped = cancel.clone();
+    let result = gio::spawn_blocking(move || boxes::prepare(&name, &id, dir.as_deref(), may_start, &cancel))
+        .await
+        .unwrap_or_else(|_| Err(Problem::Failed("something went wrong".into())));
+    if stopped.load(Ordering::Relaxed) { Err(Problem::Cancelled) } else { result }
+}
+
 /// A program that was started, for stopping it and all it started.
 #[derive(Clone, Debug)]
 pub struct Job {
-    /// Its process group on this computer.
+    /// Its process group on this computer; for a program in a box, that of
+    /// the Podman that started it.
     group: i32,
+    inside: Option<Arc<Inside>>,
 }
 
 impl Job {
@@ -103,40 +142,66 @@ impl Job {
     }
 
     fn signal(&self, signal: i32) {
-        if self.group > 0 {
-            unsafe {
+        match &self.inside {
+            Some(inside) => inside.signal(signal, self.group),
+            None if self.group > 0 => unsafe {
                 libc::killpg(self.group, signal);
-            }
+            },
+            None => {}
         }
+    }
+
+    /// Its terminal has closed. On this computer the kernel tells it so;
+    /// in a box nobody would.
+    pub fn hang_up(&self) {
+        if let Some(inside) = &self.inside {
+            inside.hang_up();
+        }
+    }
+
+    /// Its process has ended: say how that came about. Call it once, after
+    /// waiting for the process.
+    pub fn ended(&self) -> Ending {
+        self.inside.as_ref().map(|inside| inside.ended()).unwrap_or(Ending::Ran)
+    }
+
+    /// Whether a program in a box was stopped from here: whatever its exit
+    /// code then is, it didn't succeed or fail. (On this computer the
+    /// signal that ended a program tells.)
+    pub fn was_stopped(&self) -> bool {
+        self.inside.as_ref().is_some_and(|inside| inside.stopped())
     }
 }
 
 /// Start `request`'s program in a process group of its own, so that
 /// stopping it also stops whatever it started. `pipes` says where its input
-/// and output go.
+/// and output go. A box has to be [`ready`] first.
 pub fn start(target: &Target, request: &Request, pipes: impl FnOnce(&mut Command)) -> io::Result<(Child, Job)> {
     use std::os::unix::process::CommandExt;
-    let mut command = command(target, request)?;
-    pipes(&mut command);
-    let child = command.process_group(0).spawn()?;
-    let job = Job { group: child.id() as i32 };
-    Ok((child, job))
-}
-
-fn command(target: &Target, request: &Request) -> io::Result<Command> {
     let (program, args) = request.argv.split_first().ok_or_else(|| io::Error::other("nothing to run"))?;
-    match target {
+    let (mut command, inside) = match target {
         Target::Host => {
             let mut command = Command::new(program);
             command.args(args).current_dir(request.dir).envs(request.env.iter().map(|(name, value)| (name, value)));
-            Ok(command)
+            (command, None)
         }
-    }
+        Target::Box { id, .. } => {
+            let (command, inside) = boxes::command(id, request, false)?;
+            (command, Some(Arc::new(inside)))
+        }
+    };
+    pipes(&mut command);
+    let child = command.process_group(0).spawn()?;
+    let job = Job { group: child.id() as i32, inside };
+    Ok((child, job))
 }
 
 /// What a terminal starts, for a program that is typed to.
 pub struct InTerminal {
     pub argv: Vec<OsString>,
+    /// The folder the terminal starts it in, on this computer.
+    pub dir: Option<PathBuf>,
+    inside: Option<Arc<Inside>>,
 }
 
 impl InTerminal {
@@ -144,15 +209,20 @@ impl InTerminal {
     /// terminal starts its program in a new session, so its process is also
     /// its process group's.
     pub fn started(self, pid: i32) -> Job {
-        Job { group: pid }
+        Job { group: pid, inside: self.inside }
     }
 }
 
-/// How a terminal starts `request`'s program. The terminal itself sets the
-/// folder on this computer.
-pub fn in_terminal(target: &Target, request: &Request) -> InTerminal {
+/// How a terminal starts `request`'s program. The variables it adds are
+/// left to the terminal. A box has to be [`ready`] first.
+pub fn in_terminal(target: &Target, request: &Request) -> io::Result<InTerminal> {
     match target {
-        Target::Host => InTerminal { argv: request.argv.clone() },
+        Target::Host => Ok(InTerminal { argv: request.argv.clone(), dir: Some(request.dir.to_path_buf()), inside: None }),
+        Target::Box { id, .. } => {
+            let (command, inside) = boxes::command(id, request, true)?;
+            let argv = std::iter::once(command.get_program()).chain(command.get_args()).map(OsString::from).collect();
+            Ok(InTerminal { argv, dir: Some(PathBuf::from("/")), inside: Some(Arc::new(inside)) })
+        }
     }
 }
 
@@ -164,6 +234,7 @@ pub fn probe(target: &Target, argv: &[&str]) -> Option<Output> {
             let (program, args) = argv.split_first()?;
             Command::new(program).args(args).stdin(Stdio::null()).output().ok()
         }
+        Target::Box { id, .. } => boxes::probe(id, argv),
     }
 }
 
@@ -195,7 +266,8 @@ mod tests {
         request.env.push(("ADDED".into(), "x y".into()));
         let expected = format!("{}\n{}\nx y\n", dir.display(), awkward.map(|a| format!("[{a}]")).concat());
         assert_eq!(output(&request), (expected, Some(3)));
-        assert_eq!(in_terminal(&Target::Host, &request).argv, request.argv);
+        let in_terminal = in_terminal(&Target::Host, &request).unwrap();
+        assert_eq!((in_terminal.argv, in_terminal.dir), (request.argv.clone(), Some(dir.clone())));
         assert!(start(&Target::Host, &Request::new(Vec::<OsString>::new(), &dir), |_| {}).is_err());
         assert!(start(&Target::Host, &Request::new(["/no/such/program"], &dir), |_| {}).is_err());
         let said = probe(&Target::Host, &["/bin/sh", "-c", "echo one; echo two >&2; exit 4"]).unwrap();

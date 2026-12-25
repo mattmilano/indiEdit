@@ -125,7 +125,7 @@ impl Manager {
             overrides: RefCell::new(servers::load_overrides(&config_path())),
             enabled: Cell::new(true),
             listeners: RefCell::new(Vec::new()),
-            search_path: RefCell::new(servers::search_path()),
+            search_path: RefCell::new(crate::execution::programs::search_path()),
             fixed_search_path: Cell::new(false),
             edit_applier: RefCell::new(None),
             document_opener: RefCell::new(None),
@@ -534,7 +534,7 @@ impl Manager {
     pub fn restart(&self, editor: &EditorView) {
         if !self.fixed_search_path.get() {
             self.overrides.replace(servers::load_overrides(&config_path()));
-            self.search_path.replace(servers::search_path());
+            self.search_path.replace(crate::execution::programs::search_path());
         }
         let client = editor.lsp_uri().and_then(|uri| self.docs.borrow().get(&uri).map(|d| d.client.clone()));
         let editors: Vec<EditorView> = match &client {

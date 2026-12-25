@@ -171,6 +171,8 @@ fn widgets() {
         super::remote_tests::check_remote_passwords,
         super::remote_tests::check_remote_without_etags,
         check_draft_after_outside_change,
+        super::box_tests::check_boxes,
+        super::box_tests::check_real_box,
     ];
     let chosen = std::env::var("INDIEDIT_CHECKS").unwrap_or_default();
     let part = chosen.split_once('/').and_then(|(part, of)| Some((part.parse::<usize>().ok()?, of.parse::<usize>().ok()?)));
@@ -2774,7 +2776,7 @@ fn check_build_output() {
     let command = "echo 'src/a.c:2:12: error: y undeclared'; \
                    echo 'gone.c:1:1: error: not here'; \
                    echo 'src/a.c:1:5: warning: odd' >&2; exit 2";
-    output.start(command, tree.path()).unwrap();
+    output.start(&crate::execution::Target::Host, command, tree.path()).unwrap();
     assert!(output.is_running());
     assert!(pump_until(|| !output.is_running(), 5000), "build did not finish");
     assert_eq!(finished.get(), 1);
@@ -2797,7 +2799,7 @@ fn check_build_output() {
     assert!(output.status.text().starts_with("Warning 2 of 2"), "{}", output.status.text());
 
     // A new build replaces the output; Stop ends a long one.
-    output.start("echo working; sleep 30", tree.path()).unwrap();
+    output.start(&crate::execution::Target::Host, "echo working; sleep 30", tree.path()).unwrap();
     assert!(output.found().is_empty());
     pump(200);
     output.stop();
@@ -2815,7 +2817,7 @@ fn check_run_tab() {
     window.set_child(Some(&panel));
     window.present();
 
-    panel.run_program("printf 'ready\\n'; read line; exit 4", tree.path());
+    panel.run_program(&crate::execution::Target::Host, "printf 'ready\\n'; read line; exit 4", tree.path());
     assert!(pump_until(|| panel.program_running(), 3000), "program did not start");
     let terminal = panel.run_terminal().expect("run terminal");
     // It waits for input typed into the tab.
@@ -2825,7 +2827,7 @@ fn check_run_tab() {
     assert!(pump_until(|| !panel.program_running(), 3000), "program did not finish");
 
     // Running again replaces the tab's program; Stop ends it.
-    panel.run_program("sleep 30", tree.path());
+    panel.run_program(&crate::execution::Target::Host, "sleep 30", tree.path());
     assert!(pump_until(|| panel.program_running(), 3000));
     panel.stop_program();
     assert!(!panel.program_running());
@@ -2834,7 +2836,7 @@ fn check_run_tab() {
     // the user's own shell. The command shown above the output cannot
     // erase itself: its control characters are shown, not obeyed.
     let sh = std::fs::canonicalize("/bin/sh").unwrap();
-    panel.run_program("readlink /proc/$$/exe # \x1b[2K\rFAKE", tree.path());
+    panel.run_program(&crate::execution::Target::Host, "readlink /proc/$$/exe # \x1b[2K\rFAKE", tree.path());
     assert!(pump_until(|| !panel.program_running(), 3000), "program did not finish");
     let terminal = panel.run_terminal().expect("run terminal");
     let clipboard = gtk4::prelude::WidgetExt::clipboard(&terminal);

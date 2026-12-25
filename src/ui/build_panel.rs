@@ -3,6 +3,7 @@
 //! warnings in it into links to the source.
 
 use crate::editor::build::{self, Diagnostic, Severity};
+use crate::execution::boxes::Ending;
 use crate::execution::{self, Job, Request, Target};
 use gtk4::glib;
 use gtk4::prelude::*;
@@ -12,7 +13,8 @@ use std::os::fd::{FromRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::rc::Rc;
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 /// How often the panel collects new output.
@@ -24,12 +26,14 @@ pub enum ProcessEvent {
     Line(String),
     /// The exit code, or `None` if a signal ended the process.
     Exited(Option<i32>),
+    /// The command never ran, for this reason.
+    NotStarted(String),
 }
 
-/// Start `command` with `sh` in `dir`, in a process group of its own so that
+/// Start `command` with `sh` in `dir`, on `target`, in a process group of its own so that
 /// stopping it also stops whatever it started. Its output and error output
 /// arrive merged, in the order written, as [`ProcessEvent`]s.
-pub fn spawn_command(command: &str, dir: &Path) -> io::Result<(Job, mpsc::Receiver<ProcessEvent>)> {
+pub fn spawn_command(target: &Target, command: &str, dir: &Path) -> io::Result<(Job, mpsc::Receiver<ProcessEvent>)> {
     // One pipe for both outputs keeps them in order.
     let mut fds = [0; 2];
     if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
@@ -39,11 +43,14 @@ pub fn spawn_command(command: &str, dir: &Path) -> io::Result<(Job, mpsc::Receiv
     let errors = writer.try_clone()?;
     // This process's copies of the write end are closed once the command has
     // started, so the reader sees end-of-file when it finishes.
-    let (mut child, job) = execution::start(&Target::Host, &Request::new(["/bin/sh", "-c", command], dir), |cmd| {
+    let (mut child, job) = execution::start(target, &Request::new(["/bin/sh", "-c", command], dir), |cmd| {
         cmd.stdin(Stdio::null()).stdout(Stdio::from(writer)).stderr(Stdio::from(errors));
     })?;
 
     let (sender, receiver) = mpsc::channel();
+    let started = job.clone();
+    let place = target.label().to_string();
+    let folder = dir.to_path_buf();
     std::thread::Builder::new().name("build".into()).spawn(move || {
         let mut reader = BufReader::new(std::fs::File::from(reader));
         let mut buf = Vec::new();
@@ -60,7 +67,11 @@ pub fn spawn_command(command: &str, dir: &Path) -> io::Result<(Job, mpsc::Receiv
             }
         }
         let code = child.wait().ok().and_then(|status| status.code());
-        let _ = sender.send(ProcessEvent::Exited(code));
+        let _ = sender.send(match started.ended() {
+            Ending::Ran => ProcessEvent::Exited(code),
+            Ending::NoFolder => ProcessEvent::NotStarted(format!("the box \u{201c}{place}\u{201d} has no folder {}", folder.display())),
+            Ending::NotStarted => ProcessEvent::NotStarted(format!("Podman could not start it in the box \u{201c}{place}\u{201d}")),
+        });
     })?;
     Ok((job, receiver))
 }
@@ -78,6 +89,12 @@ struct Running {
     stopping: bool,
 }
 
+/// A build waiting for its box to be ready.
+struct Waiting {
+    /// Set to stop waiting.
+    cancel: Arc<AtomicBool>,
+}
+
 #[derive(Default)]
 struct State {
     root: PathBuf,
@@ -85,6 +102,8 @@ struct State {
     found: Vec<Found>,
     current: Option<usize>,
     running: Option<Running>,
+    waiting: Option<Waiting>,
+    target: Target,
     started: Option<Instant>,
     /// Whether the last build finished and succeeded.
     succeeded: bool,
@@ -217,7 +236,8 @@ impl BuildOutput {
     }
 
     pub fn is_running(&self) -> bool {
-        self.state.borrow().running.is_some()
+        let state = self.state.borrow();
+        state.running.is_some() || state.waiting.is_some()
     }
 
     /// The diagnostics found so far whose files exist.
@@ -225,15 +245,56 @@ impl BuildOutput {
         self.state.borrow().found.clone()
     }
 
-    /// Run `command` in `root`, replacing any build in progress.
-    pub fn start(self: &Rc<Self>, command: &str, root: &Path) -> io::Result<()> {
+    /// Show that `command` will run in the box `target` once that is ready.
+    /// Returns what stops the wait: set by Stop, by another build, and when
+    /// the panel goes.
+    pub fn wait_for(&self, target: &Target, command: &str) -> Arc<AtomicBool> {
         self.abandon();
+        self.show_command(target, command);
+        let cancel = Arc::new(AtomicBool::new(false));
+        *self.state.borrow_mut() =
+            State { waiting: Some(Waiting { cancel: cancel.clone() }), target: target.clone(), ..State::default() };
+        self.stop_button.set_sensitive(true);
+        self.status.set_text(&format!("Getting the box \u{201c}{}\u{201d} ready\u{2026}", target.label()));
+        cancel
+    }
+
+    /// Whether the panel still waits for a box, with this to stop it.
+    pub fn is_waiting_with(&self, cancel: &Arc<AtomicBool>) -> bool {
+        self.state.borrow().waiting.as_ref().is_some_and(|w| Arc::ptr_eq(&w.cancel, cancel))
+    }
+
+    /// Where the latest build runs, or was to.
+    pub fn place(&self) -> Target {
+        self.state.borrow().target.clone()
+    }
+
+    /// The build waited for didn't come about: say why.
+    pub fn give_up(&self, why: &str) {
+        self.state.borrow_mut().waiting.take();
+        self.stop_button.set_sensitive(false);
+        self.status.set_text(why);
+        if let Some(f) = self.on_finished.borrow().as_ref() {
+            f();
+        }
+    }
+
+    /// Start the output with the command, and where it runs if that isn't
+    /// this computer.
+    fn show_command(&self, target: &Target, command: &str) {
         let buffer = self.view.buffer();
         buffer.set_text("");
         let mut end = buffer.end_iter();
-        buffer.insert_with_tags_by_name(&mut end, &format!("$ {}\n", command), &["command"]);
+        let place = if target.is_box() { format!("[{}] ", target.label()) } else { String::new() };
+        buffer.insert_with_tags_by_name(&mut end, &format!("{}$ {}\n", place, command), &["command"]);
+    }
 
-        let (job, events) = spawn_command(command, root)?;
+    /// Run `command` in `root`, on `target`, replacing any build in progress.
+    pub fn start(self: &Rc<Self>, target: &Target, command: &str, root: &Path) -> io::Result<()> {
+        self.abandon();
+        self.show_command(target, command);
+
+        let (job, events) = spawn_command(target, command, root)?;
         let orphan = job.clone();
         let weak = Rc::downgrade(self);
         let poll = glib::timeout_add_local(POLL_INTERVAL, move || match weak.upgrade() {
@@ -247,15 +308,19 @@ impl BuildOutput {
             root: root.to_path_buf(),
             running: Some(Running { job, poll, stopping: false }),
             started: Some(Instant::now()),
+            target: target.clone(),
             ..State::default()
         };
         self.stop_button.set_sensitive(true);
-        self.status.set_text(&format!("Building: {}", command));
+        self.status.set_text(&format!("Building{}: {}", in_box(target), command));
         Ok(())
     }
 
     /// Stop the build in progress. Its exit is reported as usual.
     pub fn stop(&self) {
+        if let Some(waiting) = self.state.borrow().waiting.as_ref() {
+            waiting.cancel.store(true, Ordering::Relaxed);
+        }
         if let Some(running) = self.state.borrow_mut().running.as_mut() {
             running.stopping = true;
             running.job.stop();
@@ -265,7 +330,10 @@ impl BuildOutput {
     }
 
     /// Stop the build in progress and stop listening to it.
-    fn abandon(&self) {
+    pub fn abandon(&self) {
+        if let Some(waiting) = self.state.borrow_mut().waiting.take() {
+            waiting.cancel.store(true, Ordering::Relaxed);
+        }
         if let Some(running) = self.state.borrow_mut().running.take() {
             running.job.stop();
             running.poll.remove();
@@ -285,6 +353,11 @@ impl BuildOutput {
                 Ok(ProcessEvent::Exited(code)) => {
                     exit = Some(code);
                     break;
+                }
+                Ok(ProcessEvent::NotStarted(why)) => {
+                    self.state.borrow_mut().running.take();
+                    self.give_up(&format!("The build did not start: {}.", why));
+                    return glib::ControlFlow::Break;
                 }
                 Err(mpsc::TryRecvError::Empty) => break,
                 Err(mpsc::TryRecvError::Disconnected) => {
@@ -341,14 +414,15 @@ impl BuildOutput {
     fn show_progress(&self) {
         let (errors, warnings) = self.counts();
         if errors + warnings > 0 {
-            self.status.set_text(&format!("Building\u{2026} {}", tally(errors, warnings)));
+            let place = in_box(&self.state.borrow().target);
+            self.status.set_text(&format!("Building{}\u{2026} {}", place, tally(errors, warnings)));
         }
     }
 
     fn finish(&self, code: Option<i32>) {
         let (stopped, seconds) = {
             let mut state = self.state.borrow_mut();
-            let stopped = state.running.take().map(|r| r.stopping).unwrap_or(false);
+            let stopped = state.running.take().map(|r| r.stopping || r.job.was_stopped()).unwrap_or(false);
             state.succeeded = !stopped && code == Some(0);
             (stopped, state.started.map(|s| s.elapsed().as_secs_f64()).unwrap_or(0.0))
         };
@@ -364,6 +438,8 @@ impl BuildOutput {
                 None => "Build ended by a signal.".to_string(),
             }
         };
+        let place = in_box(&self.state.borrow().target);
+        let text = if place.is_empty() { text } else { format!("{}{}.", text.trim_end_matches('.'), place) };
         let hint = if errors + warnings > 0 && !stopped { " Click one to open it, or press F8." } else { "" };
         self.status.set_text(&format!("{}{}", text, hint));
         if let Some(f) = self.on_finished.borrow().as_ref() {
@@ -438,10 +514,14 @@ impl BuildOutput {
 
 impl Drop for BuildOutput {
     fn drop(&mut self) {
-        if let Some(running) = self.state.get_mut().running.take() {
-            running.job.stop();
-        }
+        self.abandon();
     }
+}
+
+/// " in devtools", for a message about a program running there; nothing for
+/// this computer.
+fn in_box(target: &Target) -> String {
+    if target.is_box() { format!(" in {}", target.label()) } else { String::new() }
 }
 
 /// "2 errors, 1 warning", or "no errors".
@@ -460,12 +540,13 @@ mod tests {
     use super::*;
 
     fn run(command: &str) -> (Vec<String>, Option<i32>) {
-        let (_, events) = spawn_command(command, Path::new("/")).unwrap();
+        let (_, events) = spawn_command(&Target::Host, command, Path::new("/")).unwrap();
         let mut lines = Vec::new();
         loop {
             match events.recv_timeout(Duration::from_secs(10)).expect("command finishes") {
                 ProcessEvent::Line(line) => lines.push(line),
                 ProcessEvent::Exited(code) => return (lines, code),
+                ProcessEvent::NotStarted(why) => panic!("{why}"),
             }
         }
     }
@@ -487,7 +568,7 @@ mod tests {
     fn stopping_ends_everything_the_command_started() {
         // A marker no other process would have.
         let marker = format!("sleep 3{}.5", std::process::id() % 10_000);
-        let (job, events) = spawn_command(&format!("{marker} & {marker}; wait"), Path::new("/")).unwrap();
+        let (job, events) = spawn_command(&Target::Host, &format!("{marker} & {marker}; wait"), Path::new("/")).unwrap();
         std::thread::sleep(Duration::from_millis(200));
         job.stop();
         let mut exited = None;

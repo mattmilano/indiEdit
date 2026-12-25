@@ -1,8 +1,11 @@
+use crate::execution::boxes::Ending;
 use crate::execution::{self, Job, Request, Target};
 use glib::subclass::prelude::ObjectSubclassIsExt;
 use gtk4::prelude::*;
 use gtk4::glib;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::path::Path;
+use std::rc::Rc;
 use vte4::prelude::*;
 use vte4::Terminal;
 
@@ -61,8 +64,9 @@ impl TerminalPanel {
         self.add_terminal_tab();
 
         let panel = self.clone();
-        new_tab_btn.connect_clicked(move |_| {
-            panel.add_terminal_tab();
+        new_tab_btn.connect_clicked(move |_| match panel.imp().on_new_terminal.borrow().as_ref() {
+            Some(open) => open(),
+            None => panel.add_terminal_tab(),
         });
 
         let panel = self.clone();
@@ -71,48 +75,121 @@ impl TerminalPanel {
         });
     }
 
+    /// Have the New Terminal button do `f`, which opens one where the
+    /// project's tools run.
+    pub fn connect_new_terminal(&self, f: impl Fn() + 'static) {
+        self.imp().on_new_terminal.replace(Some(Box::new(f)));
+    }
+
+    /// Open a terminal on this computer.
     fn add_terminal_tab(&self) {
-        if let Some(notebook) = self.imp().notebook.borrow().as_ref() {
-            let terminal = Terminal::new();
+        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".to_string());
+        self.add_shell(&Target::Host, &[&shell], None);
+    }
 
-            terminal.set_cursor_blink_mode(vte4::CursorBlinkMode::On);
-            terminal.set_mouse_autohide(true);
-            terminal.set_scroll_on_output(false);
-            terminal.set_scroll_on_keystroke(true);
-            terminal.set_scrollback_lines(10000);
+    /// Open a terminal in the ready box `target`, in the folder `dir`, with
+    /// the user's own shell there. On this computer, one like the first.
+    pub fn open_terminal(&self, target: &Target, dir: &Path) {
+        let Target::Box { id, .. } = target else {
+            self.add_terminal_tab();
+            return;
+        };
+        // The one the panel starts with is on this computer: unless it has
+        // been typed in, this one takes its place.
+        let untouched = self.imp().shells.borrow().iter().position(|s| s.target == Target::Host && !s.touched.get());
+        self.add_shell(target, &[&execution::boxes::shell(id), "-l"], Some(dir));
+        if let Some(old) = untouched {
+            let old = self.imp().shells.borrow_mut().remove(old);
+            self.remove_page(&old.page);
+        }
+    }
 
-            let font = pango::FontDescription::from_string("Monospace 11");
-            terminal.set_font(Some(&font));
+    /// Whether a terminal where `target`'s tools run is open.
+    pub fn has_terminal(&self, target: &Target) -> bool {
+        self.imp().shells.borrow().iter().any(|s| s.target == *target && !s.ended.get())
+    }
 
-            let scrolled = gtk4::ScrolledWindow::new();
-            scrolled.set_child(Some(&terminal));
-            scrolled.set_vexpand(true);
+    fn add_shell(&self, target: &Target, argv: &[&str], dir: Option<&Path>) {
+        let Some(notebook) = self.imp().notebook.borrow().clone() else { return };
+        let terminal = Terminal::new();
 
-            let label = gtk4::Label::new(Some("Terminal"));
-            notebook.append_page(&scrolled, Some(&label));
+        terminal.set_cursor_blink_mode(vte4::CursorBlinkMode::On);
+        terminal.set_mouse_autohide(true);
+        terminal.set_scroll_on_output(false);
+        terminal.set_scroll_on_keystroke(true);
+        terminal.set_scrollback_lines(10000);
 
-            let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".to_string());
-            let start = execution::in_terminal(&Target::Host, &Request::new([shell], std::path::Path::new("")));
-            let argv = words(&start.argv);
-            let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+        let font = pango::FontDescription::from_string("Monospace 11");
+        terminal.set_font(Some(&font));
 
-            terminal.spawn_async(
-                vte4::PtyFlags::DEFAULT,
-                None,
-                &argv,
-                &[],
-                glib::SpawnFlags::DEFAULT,
-                || {},
-                -1,
-                gtk4::gio::Cancellable::NONE,
-                |_result| {},
-            );
+        let scrolled = gtk4::ScrolledWindow::new();
+        scrolled.set_child(Some(&terminal));
+        scrolled.set_vexpand(true);
 
-            self.imp().terminals.borrow_mut().push(terminal);
+        let label = gtk4::Label::new(Some(&title_in(target, "Terminal")));
+        notebook.append_page(&scrolled, Some(&label));
 
-            let n_pages = notebook.n_pages();
-            notebook.set_show_tabs(n_pages > 1);
-            notebook.set_current_page(Some(n_pages - 1));
+        let shell = Rc::new(Shell {
+            terminal: terminal.clone(),
+            page: scrolled,
+            target: target.clone(),
+            job: RefCell::new(None),
+            touched: Cell::new(false),
+            ended: Cell::new(false),
+        });
+        let weak = Rc::downgrade(&shell);
+        terminal.connect_commit(move |_, _, _| {
+            if let Some(shell) = weak.upgrade() {
+                shell.touched.set(true);
+            }
+        });
+        let weak = Rc::downgrade(&shell);
+        terminal.connect_child_exited(move |terminal, _| {
+            let Some(shell) = weak.upgrade() else { return };
+            shell.ended.set(true);
+            if let Some(job) = shell.job.take() {
+                if let Some(message) = did_not_run(&job, &shell.target) {
+                    terminal.feed(format!("\r\n\x1b[1m[{}]\x1b[0m\r\n", message).as_bytes());
+                }
+            }
+        });
+
+        let weak = Rc::downgrade(&shell);
+        spawn(&terminal, target, &Request::new(argv, dir.unwrap_or(Path::new(""))), move |job| {
+            match weak.upgrade() {
+                Some(shell) => {
+                    shell.job.replace(Some(job));
+                }
+                // Closed before it had started.
+                None => job.hang_up(),
+            }
+        });
+
+        self.imp().shells.borrow_mut().push(shell);
+
+        let n_pages = notebook.n_pages();
+        notebook.set_show_tabs(n_pages > 1);
+        notebook.set_current_page(Some(n_pages - 1));
+    }
+
+    fn remove_page(&self, page: &gtk4::ScrolledWindow) {
+        let Some(notebook) = self.imp().notebook.borrow().clone() else { return };
+        if let Some(n) = notebook.page_num(page) {
+            notebook.remove_page(Some(n));
+        }
+        notebook.set_show_tabs(notebook.n_pages() > 1);
+    }
+
+    /// The window is closing. What runs in the terminals here is told so by
+    /// their closing; in a box it has to be told.
+    pub fn close_terminals(&self) {
+        for shell in self.imp().shells.borrow().iter() {
+            if let Some(job) = shell.job.take() {
+                job.hang_up();
+            }
+        }
+        if let Some(job) = self.imp().run_job.take() {
+            job.hang_up();
         }
     }
 
@@ -135,7 +212,10 @@ impl TerminalPanel {
     pub fn show_page(&self, widget: &impl IsA<gtk4::Widget>, title: &str) {
         let Some(notebook) = self.imp().notebook.borrow().clone() else { return };
         let page = match notebook.page_num(widget) {
-            Some(n) => n,
+            Some(n) => {
+                notebook.set_tab_label_text(widget, title);
+                n
+            }
             None => {
                 let n = notebook.append_page(widget, Some(&gtk4::Label::new(Some(title))));
                 notebook.set_show_tabs(notebook.n_pages() > 1);
@@ -153,10 +233,10 @@ impl TerminalPanel {
         self.is_visible() && notebook.page_num(widget).is_some() && notebook.current_page() == notebook.page_num(widget)
     }
 
-    /// Run `command` with the shell in `dir`, in the panel's Run tab, where
-    /// it can be typed to. A program still running from last time is stopped
+    /// Run `command` with the shell in `dir`, on `target` (ready, if it is a
+    /// box), in the panel's Run tab, where it can be typed to. A program still running from last time is stopped
     /// first. When it ends, its exit status is shown below its output.
-    pub fn run_program(&self, command: &str, dir: &std::path::Path) {
+    pub fn run_program(&self, target: &Target, command: &str, dir: &Path) {
         self.stop_program();
 
         let terminal = Terminal::new();
@@ -164,11 +244,22 @@ impl TerminalPanel {
         terminal.set_font(Some(&pango::FontDescription::from_string("Monospace 11")));
         terminal.set_vexpand(true);
         // Show what is being run, as a shell prompt would.
-        terminal.feed(format!("\x1b[1m$ {}\x1b[0m\r\n", visible(command)).as_bytes());
+        let place = if target.is_box() { format!("[{}] ", target.label()) } else { String::new() };
+        terminal.feed(format!("\x1b[1m{}$ {}\x1b[0m\r\n", place, visible(command)).as_bytes());
 
+        // The one running here, whatever the panel runs by the time it ends.
+        let running: Rc<RefCell<Option<Job>>> = Rc::default();
         let panel = self.downgrade();
+        let ended = running.clone();
+        let place = target.clone();
         terminal.connect_child_exited(move |terminal, status| {
-            let message = if libc::WIFEXITED(status) {
+            let job = ended.take();
+            let problem = job.as_ref().and_then(|job| did_not_run(job, &place));
+            let message = if let Some(problem) = problem {
+                problem
+            } else if job.is_some_and(|job| job.was_stopped()) {
+                "Stopped.".to_string()
+            } else if libc::WIFEXITED(status) {
                 match libc::WEXITSTATUS(status) {
                     0 => "Finished.".to_string(),
                     code => format!("Exited with code {}.", code),
@@ -185,29 +276,16 @@ impl TerminalPanel {
         // The command's file names are quoted for a POSIX shell, which a
         // user's own shell (fish, csh) may read differently. Build runs
         // with /bin/sh too.
-        let start = execution::in_terminal(&Target::Host, &Request::new(["/bin/sh", "-c", command], dir));
-        let argv = words(&start.argv);
-        let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
-        let dir = dir.to_string_lossy().to_string();
         let panel = self.downgrade();
-        terminal.spawn_async(
-            vte4::PtyFlags::DEFAULT,
-            Some(&dir),
-            &argv,
-            &[],
-            glib::SpawnFlags::DEFAULT,
-            || {},
-            -1,
-            gtk4::gio::Cancellable::NONE,
-            move |result| match result {
-                Ok(pid) => {
-                    if let Some(panel) = panel.upgrade() {
-                        panel.imp().run_job.replace(Some(start.started(pid.0)));
-                    }
+        spawn(&terminal, target, &Request::new(["/bin/sh", "-c", command], dir), move |job| {
+            running.replace(Some(job.clone()));
+            match panel.upgrade() {
+                Some(panel) => {
+                    panel.imp().run_job.replace(Some(job));
                 }
-                Err(e) => log::error!("Could not run the program: {}", e),
-            },
-        );
+                None => job.hang_up(),
+            }
+        });
 
         let scrolled = gtk4::ScrolledWindow::new();
         scrolled.set_child(Some(&terminal));
@@ -219,7 +297,7 @@ impl TerminalPanel {
             }
         }
         self.imp().run_terminal.replace(Some(terminal.clone()));
-        self.show_page(&scrolled, "Run");
+        self.show_page(&scrolled, &title_in(target, "Run"));
         terminal.grab_focus();
     }
 
@@ -235,6 +313,21 @@ impl TerminalPanel {
         self.imp().run_job.borrow().is_some()
     }
 
+    /// The tabs' titles, for tests.
+    #[cfg(test)]
+    pub(crate) fn titles(&self) -> Vec<String> {
+        let notebook = self.imp().notebook.borrow().clone().unwrap();
+        (0..notebook.n_pages())
+            .filter_map(|n| notebook.nth_page(Some(n)).and_then(|page| notebook.tab_label_text(&page)))
+            .map(|t| t.to_string())
+            .collect()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn last_terminal_for_test(&self) -> Terminal {
+        self.imp().shells.borrow().last().unwrap().terminal.clone()
+    }
+
     /// The Run tab's terminal, for tests.
     #[cfg(test)]
     pub(crate) fn run_terminal(&self) -> Option<Terminal> {
@@ -242,14 +335,14 @@ impl TerminalPanel {
     }
 
     pub fn run_command(&self, command: &str) {
-        if let Some(terminal) = self.imp().terminals.borrow().last() {
-            terminal.feed_child(format!("{}\n", command).as_bytes());
+        if let Some(shell) = self.imp().shells.borrow().last() {
+            shell.terminal.feed_child(format!("{}\n", command).as_bytes());
         }
     }
 
     pub fn get_working_directory(&self) -> Option<String> {
-        self.imp().terminals.borrow().last()
-            .and_then(|t| t.current_directory_uri())
+        self.imp().shells.borrow().last()
+            .and_then(|s| s.terminal.current_directory_uri())
             .map(|uri| uri.to_string())
     }
 }
@@ -260,9 +353,58 @@ impl Default for TerminalPanel {
     }
 }
 
-/// The words of a command, as the terminal takes them.
-fn words(argv: &[std::ffi::OsString]) -> Vec<String> {
-    argv.iter().map(|word| word.to_string_lossy().to_string()).collect()
+/// A terminal with a shell in it.
+pub struct Shell {
+    terminal: Terminal,
+    page: gtk4::ScrolledWindow,
+    target: Target,
+    job: RefCell<Option<Job>>,
+    /// Whether the user has typed in it.
+    touched: Cell<bool>,
+    ended: Cell<bool>,
+}
+
+/// Start `request`'s program in `terminal`, on `target`, and pass on its
+/// job once it has started. Why it can't is shown in the terminal.
+fn spawn(terminal: &Terminal, target: &Target, request: &Request, started: impl FnOnce(Job) + 'static) {
+    let start = match execution::in_terminal(target, request) {
+        Ok(start) => start,
+        Err(e) => {
+            terminal.feed(format!("\x1b[1m[{}: {}]\x1b[0m\r\n", target.label(), e).as_bytes());
+            return;
+        }
+    };
+    let argv: Vec<String> = start.argv.iter().map(|word| word.to_string_lossy().to_string()).collect();
+    let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
+    let dir = start.dir.as_ref().map(|dir| dir.to_string_lossy().to_string()).filter(|dir| !dir.is_empty());
+    terminal.spawn_async(
+        vte4::PtyFlags::DEFAULT,
+        dir.as_deref(),
+        &argv,
+        &[],
+        glib::SpawnFlags::DEFAULT,
+        || {},
+        -1,
+        gtk4::gio::Cancellable::NONE,
+        move |result| match result {
+            Ok(pid) => started(start.started(pid.0)),
+            Err(e) => log::error!("Could not start a program in a terminal: {}", e),
+        },
+    );
+}
+
+/// "Run (devtools)" for a tab whose program is in a box.
+fn title_in(target: &Target, title: &str) -> String {
+    if target.is_box() { format!("{} ({})", title, target.label()) } else { title.to_string() }
+}
+
+/// Why `job`, which has ended, never ran, if it didn't.
+fn did_not_run(job: &Job, target: &Target) -> Option<String> {
+    match job.ended() {
+        Ending::Ran => None,
+        Ending::NoFolder => Some(format!("The box \u{201c}{}\u{201d} doesn\u{2019}t have the project\u{2019}s folder.", target.label())),
+        Ending::NotStarted => Some(format!("Podman could not start it in the box \u{201c}{}\u{201d}.", target.label())),
+    }
 }
 
 /// `command` as the Run tab shows it above the program's output: control
@@ -304,7 +446,8 @@ mod imp {
     #[derive(Default)]
     pub struct TerminalPanel {
         pub notebook: RefCell<Option<gtk4::Notebook>>,
-        pub terminals: RefCell<Vec<Terminal>>,
+        pub shells: RefCell<Vec<Rc<Shell>>>,
+        pub on_new_terminal: RefCell<Option<Box<dyn Fn()>>>,
         pub title: RefCell<Option<gtk4::Label>>,
         /// The Run tab, and its terminal.
         pub run_page: RefCell<Option<gtk4::ScrolledWindow>>,

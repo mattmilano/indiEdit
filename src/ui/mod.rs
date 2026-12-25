@@ -1,6 +1,8 @@
 pub(crate) mod build_panel;
 pub(crate) mod file_dialogs;
 mod main_window;
+mod box_picker;
+mod window_boxes;
 mod sidebar;
 mod tabs;
 mod terminal;
@@ -37,6 +39,8 @@ mod cursor_tests;
 mod debug_tests;
 #[cfg(test)]
 mod script_tests;
+#[cfg(test)]
+mod box_tests;
 
 pub use main_window::MainWindow;
 #[cfg(test)]
