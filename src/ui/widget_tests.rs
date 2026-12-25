@@ -85,85 +85,104 @@ fn widgets() {
     // Real language servers stay out of these tests.
     crate::lsp::manager().use_servers_in(Vec::new());
 
-    check_closed_editors_are_freed();
-    check_git();
-    check_spelling();
-    check_snippets();
-    check_closing_brackets();
-    super::macro_tests::check_macro_playback();
-    super::cursor_tests::check_cursors();
-    super::debug_tests::check_debug_session();
-    check_sidebar();
-    check_results_table();
-    check_goto_line_on_fresh_editor();
-    check_find_in_files_dialog();
-    check_unsaved_changes();
-    check_blank_tab_replaced();
-    check_language_picker();
-    check_new_document_language();
-    check_file_formats();
-    check_disk_changes();
-    check_word_completion();
-    check_bookmarks();
-    check_printing();
-    check_indentation();
-    check_vim_mode();
-    check_build_output();
-    check_run_tab();
-    check_build_marks();
-    check_replace_in_files();
-    super::lsp_tests::check_language_server_sync();
-    super::lsp_tests::check_language_server_completion();
-    super::lsp_tests::check_language_server_navigation();
-    super::lsp_tests::check_language_server_code_actions();
-    super::lsp_tests::check_signature_hints();
-    super::lsp_tests::check_workspace_symbols();
-    super::lsp_tests::check_outline();
-    super::lsp_tests::check_problems_panel();
-    // Last: it moves the configuration folder.
-    super::project_tests::check_projects();
-    super::macro_tests::check_macro_window();
-    super::remote_tests::check_remote_documents();
-    super::debug_tests::check_debugging_in_window();
-    super::script_tests::check_scripts();
-    check_app_icon();
-    check_launch_with_file();
-    check_sidebar_layout();
-    check_header_bar();
-    check_choosing_language();
-    check_custom_shortcuts();
-    check_bracket_preferences();
-    check_window_place();
-    check_preview_colors();
-    check_preview_place();
-    check_searching();
-    check_word_count();
-    check_tab_widths();
-    check_new_document_focus();
-    check_recent_files();
-    check_preview_width();
-    check_invisible_characters();
-    check_markdown_emphasis();
-    check_markdown_links();
-    check_split_panes();
-    check_drafts();
-    check_copy_rich_text();
-    check_focus_mode();
-    check_text_menu_shortcuts();
-    check_down_after_paste();
-    check_file_dialog_folders();
-    check_support_page();
-    check_update_check();
-    check_auto_save_safety();
-    super::lsp_tests::check_folder_trust();
-    check_preview_links();
-    check_project_approval();
-    super::remote_tests::check_remote_safety();
-    super::remote_tests::check_remote_sends();
-    super::remote_tests::check_remote_drafts();
-    super::remote_tests::check_remote_passwords();
-    super::remote_tests::check_remote_without_etags();
-    check_draft_after_outside_change();
+    // Each check with its name. INDIEDIT_CHECKS runs some of them: a part
+    // ("2/4"), for running all of them in several processes at once, or
+    // those whose names contain a word ("remote").
+    macro_rules! checks {
+        ($($check:path,)*) => { [$((stringify!($check), $check as fn())),*] };
+    }
+    let checks = checks![
+        check_closed_editors_are_freed,
+        check_git,
+        check_spelling,
+        check_snippets,
+        check_closing_brackets,
+        super::macro_tests::check_macro_playback,
+        super::cursor_tests::check_cursors,
+        super::debug_tests::check_debug_session,
+        check_sidebar,
+        check_results_table,
+        check_goto_line_on_fresh_editor,
+        check_find_in_files_dialog,
+        check_unsaved_changes,
+        check_blank_tab_replaced,
+        check_language_picker,
+        check_new_document_language,
+        check_file_formats,
+        check_disk_changes,
+        check_word_completion,
+        check_bookmarks,
+        check_printing,
+        check_indentation,
+        check_vim_mode,
+        check_build_output,
+        check_run_tab,
+        check_build_marks,
+        check_replace_in_files,
+        super::lsp_tests::check_language_server_sync,
+        super::lsp_tests::check_language_server_completion,
+        super::lsp_tests::check_language_server_navigation,
+        super::lsp_tests::check_language_server_code_actions,
+        super::lsp_tests::check_signature_hints,
+        super::lsp_tests::check_workspace_symbols,
+        super::lsp_tests::check_outline,
+        super::lsp_tests::check_problems_panel,
+        // Last: it moves the configuration folder.
+        super::project_tests::check_projects,
+        super::macro_tests::check_macro_window,
+        super::remote_tests::check_remote_documents,
+        super::debug_tests::check_debugging_in_window,
+        super::script_tests::check_scripts,
+        check_app_icon,
+        check_launch_with_file,
+        check_sidebar_layout,
+        check_header_bar,
+        check_choosing_language,
+        check_custom_shortcuts,
+        check_bracket_preferences,
+        check_window_place,
+        check_preview_colors,
+        check_preview_place,
+        check_searching,
+        check_word_count,
+        check_tab_widths,
+        check_new_document_focus,
+        check_recent_files,
+        check_preview_width,
+        check_invisible_characters,
+        check_markdown_emphasis,
+        check_markdown_links,
+        check_split_panes,
+        check_drafts,
+        check_copy_rich_text,
+        check_focus_mode,
+        check_text_menu_shortcuts,
+        check_down_after_paste,
+        check_file_dialog_folders,
+        check_support_page,
+        check_update_check,
+        check_auto_save_safety,
+        super::lsp_tests::check_folder_trust,
+        check_preview_links,
+        check_project_approval,
+        super::remote_tests::check_remote_safety,
+        super::remote_tests::check_remote_sends,
+        super::remote_tests::check_remote_drafts,
+        super::remote_tests::check_remote_passwords,
+        super::remote_tests::check_remote_without_etags,
+        check_draft_after_outside_change,
+    ];
+    let chosen = std::env::var("INDIEDIT_CHECKS").unwrap_or_default();
+    let part = chosen.split_once('/').and_then(|(part, of)| Some((part.parse::<usize>().ok()?, of.parse::<usize>().ok()?)));
+    for (i, (name, check)) in checks.into_iter().enumerate() {
+        let run = match part {
+            Some((part, of)) => i % of == part % of,
+            None => name.contains(&chosen),
+        };
+        if run {
+            check();
+        }
+    }
 }
 
 /// File dialogs start in the folder a file was last opened from, never in a
@@ -2381,6 +2400,7 @@ fn check_spelling() {
     let long = open(&huge, None);
     pump(300);
     long.spell_view().unwrap().recheck();
+    pump_until(|| !words(&long).is_empty(), 5000);
     assert!(started.elapsed() < Duration::from_secs(20), "checking a huge line took {:?}", started.elapsed());
     assert_eq!(words(&long), ["lne"], "the huge line was checked, or the short one wasn't");
     column.remove(&long);
