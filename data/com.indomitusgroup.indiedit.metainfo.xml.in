@@ -51,6 +51,20 @@
     <color type="primary" scheme_preference="dark">#1a5fb4</color>
   </branding>
   <releases>
+    <release version="0.7.0" date="2026-12-25">
+      <description>
+        <p>App Boxes: a project's tools can come from one of your Distrobox containers instead of this computer.</p>
+        <ul>
+          <li>Tools in the status bar chooses where a project's builds, programs, terminals, language servers, debuggers, scripts and filters run. The compilers and tools installed in the box are then the ones used. Without Podman and Distrobox it doesn't show, and everything runs as before.</li>
+          <li>Opening a file never starts a box: the first build, program, terminal, script or debugging session does. When a box can't be used, nothing runs until you say where.</li>
+          <li>Stop, and closing the window, end what runs in a box along with everything it started.</li>
+          <li>Debugging Go programs works. It never started before, with or without a box.</li>
+          <li>Stopping the debugger while the program is paused no longer leaves GDB and the program running.</li>
+          <li>A file already open is no longer opened in a second tab when it is reached by another name, such as /var/home for /home.</li>
+          <li>Fixed a rare crash as a list closes under the pointer.</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.6.5" date="2026-12-14">
       <description>
         <p>Fixes from a review of 0.6.4, most of them to keep your work safe.</p>
