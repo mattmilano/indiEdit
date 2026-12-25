@@ -849,6 +849,8 @@ with open(file) as f:
 time.sleep(box["slow"])
 if box["state"] == "broken":
     sys.exit("\x1b[31mError: it would not start")
+if box["state"] == "stopping":
+    sys.exit("Error: must be in Created or Stopped state to be started")
 box["state"] = "running"
 with open(file, "w") as f:
     json.dump(box, f)
