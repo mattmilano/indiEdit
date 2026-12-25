@@ -3,6 +3,7 @@
 //! on a thread of its own so the editor stays responsive.
 
 use super::Command;
+use crate::execution::boxes::Ending;
 use crate::execution::{self, Request, Target};
 use std::io::{Read, Write};
 use std::path::PathBuf;
@@ -63,7 +64,7 @@ pub fn environment(context: &Context) -> Vec<(String, String)> {
 
 /// Where a command runs: the document's folder, else the project's, else
 /// the home folder.
-fn folder(context: &Context) -> PathBuf {
+pub fn folder(context: &Context) -> PathBuf {
     context
         .file
         .as_ref()
@@ -119,18 +120,22 @@ fn python_without_script(program: &[String]) -> bool {
     true
 }
 
-/// Run `program` (a program and its arguments) for `context`, with `input`
-/// on its standard input, waiting at most `limit`. Blocks: call it on a
-/// thread of its own.
-pub fn run_blocking(program: &[String], context: &Context, input: Option<&str>, limit: Duration) -> Result<Finished, String> {
+/// Run `program` (a program and its arguments) on `target` (ready, if it is
+/// a box) for `context`, with `input` on its standard input, waiting at most
+/// `limit`. Blocks: call it on a thread of its own.
+pub fn run_blocking(target: &Target, program: &[String], context: &Context, input: Option<&str>, limit: Duration) -> Result<Finished, String> {
     let first = program.first().ok_or("nothing to run")?;
     let dir = folder(context);
     let mut request = Request::new(program, &dir);
     if python_without_script(program) {
         request.env.push(("PYTHONSAFEPATH".into(), "1".into()));
     }
+    // The document by the name it has there.
+    let there = |path: &PathBuf| execution::path_in(target, path).unwrap_or_else(|| path.clone());
+    let context =
+        &Context { file: context.file.as_ref().map(there), project: context.project.as_ref().map(there), ..context.clone() };
     request.env.extend(environment(context).into_iter().map(|(name, value)| (name.into(), value.into())));
-    let (mut child, job) = execution::start(&Target::Host, &request, |command| {
+    let (mut child, job) = execution::start(target, &request, |command| {
         command
             .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
             .stdout(Stdio::piped())
@@ -160,12 +165,21 @@ pub fn run_blocking(program: &[String], context: &Context, input: Option<&str>, 
             Ok(None) if started.elapsed() > limit => {
                 job.kill();
                 let _ = child.wait();
+                job.ended();
                 return Err(format!("it took longer than {} seconds, so it was stopped", limit.as_secs()));
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(10)),
             Err(e) => return Err(e.to_string()),
         }
     };
+    match job.ended() {
+        Ending::Ran => {}
+        Ending::NoFolder => return Err(format!("the box \u{201c}{}\u{201d} has no folder {}", target.label(), dir.display())),
+        Ending::NotStarted => {
+            let said = errors.join().unwrap_or_default();
+            return Err(format!("Podman could not start it in the box \u{201c}{}\u{201d}: {}", target.label(), said.trim()));
+        }
+    }
     Ok(Finished {
         code: status.code(),
         output: output.join().unwrap_or_default(),
@@ -173,20 +187,22 @@ pub fn run_blocking(program: &[String], context: &Context, input: Option<&str>, 
     })
 }
 
-/// Run `command` for `context` in the background.
-pub async fn run(command: &Command, context: &Context, input: Option<String>) -> Result<Finished, String> {
+/// Run `command` on `target` for `context` in the background.
+pub async fn run(target: &Target, command: &Command, context: &Context, input: Option<String>) -> Result<Finished, String> {
     let program = command.run.clone();
     let context = context.clone();
-    gio::spawn_blocking(move || run_blocking(&program, &context, input.as_deref(), TIME_LIMIT))
+    let target = target.clone();
+    gio::spawn_blocking(move || run_blocking(&target, &program, &context, input.as_deref(), TIME_LIMIT))
         .await
         .unwrap_or_else(|_| Err("the command failed".into()))
 }
 
-/// Run a shell command line (Apply Filter) for `context`.
-pub async fn run_shell(line: &str, context: &Context, input: Option<String>) -> Result<Finished, String> {
+/// Run a shell command line (Apply Filter) on `target` for `context`.
+pub async fn run_shell(target: &Target, line: &str, context: &Context, input: Option<String>) -> Result<Finished, String> {
     let program = vec!["sh".to_string(), "-c".to_string(), line.to_string()];
     let context = context.clone();
-    gio::spawn_blocking(move || run_blocking(&program, &context, input.as_deref(), TIME_LIMIT))
+    let target = target.clone();
+    gio::spawn_blocking(move || run_blocking(&target, &program, &context, input.as_deref(), TIME_LIMIT))
         .await
         .unwrap_or_else(|_| Err("the command failed".into()))
 }
@@ -222,12 +238,12 @@ mod tests {
             (words("env LC_ALL=C python3 -m json.tool --indent 1"), Some("{\"a\":1}"), "{\n \"a\": 1\n}\n"),
         ];
         for (program, input, expected) in cases {
-            let done = run_blocking(program, &context, *input, TIME_LIMIT).unwrap();
+            let done = run_blocking(&Target::Host, program, &context, *input, TIME_LIMIT).unwrap();
             assert!(!tree.path().join("docs/PWNED").exists(), "{program:?} imported the folder's json.py");
             assert_eq!(done.output, *expected, "{program:?}: {}", done.errors);
         }
         let main = tree.path().join("plugin/main.py").to_string_lossy().to_string();
-        let done = run_blocking(&["python3".to_string(), main], &context, None, TIME_LIMIT).unwrap();
+        let done = run_blocking(&Target::Host, &["python3".to_string(), main], &context, None, TIME_LIMIT).unwrap();
         assert_eq!(done.output, "helped 1\n", "{}", done.errors);
     }
 
@@ -243,18 +259,18 @@ mod tests {
             project: None,
         };
         let sh = |line: &str| vec!["sh".to_string(), "-c".to_string(), line.to_string()];
-        let done = run_blocking(&sh("sort"), &context, Some("b\na\n"), TIME_LIMIT).unwrap();
+        let done = run_blocking(&Target::Host, &sh("sort"), &context, Some("b\na\n"), TIME_LIMIT).unwrap();
         assert_eq!(done, Finished { code: Some(0), output: "a\nb\n".into(), errors: String::new() });
-        let done = run_blocking(&sh("echo $INDIEDIT_FILE_NAME $INDIEDIT_LINE:$INDIEDIT_COLUMN $INDIEDIT_WORD $INDIEDIT_LANGUAGE; pwd"), &context, None, TIME_LIMIT).unwrap();
+        let done = run_blocking(&Target::Host, &sh("echo $INDIEDIT_FILE_NAME $INDIEDIT_LINE:$INDIEDIT_COLUMN $INDIEDIT_WORD $INDIEDIT_LANGUAGE; pwd"), &context, None, TIME_LIMIT).unwrap();
         assert_eq!(done.output, "notes.txt 3:5 hello markdown\n/tmp\n");
-        let failed = run_blocking(&sh("echo oops >&2; exit 3"), &context, None, TIME_LIMIT).unwrap();
+        let failed = run_blocking(&Target::Host, &sh("echo oops >&2; exit 3"), &context, None, TIME_LIMIT).unwrap();
         assert_eq!((failed.code, failed.errors.as_str(), failed.succeeded()), (Some(3), "oops\n", false));
         // A command that reads nothing but prints a lot does not stall.
         let big = "x".repeat(1_000_000);
-        let done = run_blocking(&sh("head -c 10; cat > /dev/null"), &context, Some(&big), TIME_LIMIT).unwrap();
+        let done = run_blocking(&Target::Host, &sh("head -c 10; cat > /dev/null"), &context, Some(&big), TIME_LIMIT).unwrap();
         assert_eq!(done.output.len(), 10);
-        let slow = run_blocking(&sh("sleep 5"), &context, None, Duration::from_millis(200));
+        let slow = run_blocking(&Target::Host, &sh("sleep 5"), &context, None, Duration::from_millis(200));
         assert!(slow.unwrap_err().contains("longer than"));
-        assert!(run_blocking(&["/no/such/program".to_string()], &context, None, TIME_LIMIT).is_err());
+        assert!(run_blocking(&Target::Host, &["/no/such/program".to_string()], &context, None, TIME_LIMIT).is_err());
     }
 }

@@ -5,6 +5,8 @@
 use super::client::{Client, State};
 use super::protocol::{self, Diagnostic, Encoding, Severity};
 use super::servers::{self, Lookup, Overrides};
+use crate::config::tools;
+use crate::execution::{self, boxes, Target};
 use crate::editor::EditorView;
 use gtk4::prelude::*;
 use serde_json::{json, Value};
@@ -12,7 +14,20 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+/// How long it is before a box that couldn't be used, or that lacked a
+/// server, is asked again when one of its documents comes to the front.
+const ASK_AGAIN: Duration = Duration::from_secs(5);
+
+/// What is known of a box whose servers documents want.
+enum BoxState {
+    /// Being asked something.
+    Asking,
+    Ready,
+    /// It can't be used, for this reason, found then.
+    Unusable(String, Instant),
+}
 
 /// How long after typing stops the server is sent the new text. Requests
 /// such as completion send any pending text first, whatever the timer.
@@ -59,8 +74,15 @@ pub struct Manager {
     clients: RefCell<Vec<Rc<Client>>>,
     docs: RefCell<HashMap<String, Rc<Doc>>>,
     /// Problems reported for files that are not open, shown if they open,
-    /// with the encoding of their positions.
-    unopened: RefCell<HashMap<PathBuf, (Vec<Diagnostic>, Encoding)>>,
+    /// with the encoding of their positions and the server that did.
+    unopened: RefCell<HashMap<PathBuf, (Vec<Diagnostic>, Encoding, u64)>>,
+    /// The boxes documents want servers in, by ID.
+    boxes: RefCell<HashMap<String, BoxState>>,
+    /// The servers found in boxes, by the box's ID and the language, and
+    /// when.
+    in_boxes: RefCell<HashMap<(String, String), (Lookup, Instant)>>,
+    /// Documents waiting for a box, by its ID.
+    box_waiting: RefCell<Vec<(String, glib::WeakRef<EditorView>)>>,
     overrides: RefCell<Overrides>,
     enabled: Cell<bool>,
     listeners: RefCell<Vec<Box<dyn Fn()>>>,
@@ -122,6 +144,9 @@ impl Manager {
             clients: RefCell::new(Vec::new()),
             docs: RefCell::new(HashMap::new()),
             unopened: RefCell::new(HashMap::new()),
+            boxes: RefCell::new(HashMap::new()),
+            in_boxes: RefCell::new(HashMap::new()),
+            box_waiting: RefCell::new(Vec::new()),
             overrides: RefCell::new(servers::load_overrides(&config_path())),
             enabled: Cell::new(true),
             listeners: RefCell::new(Vec::new()),
@@ -267,22 +292,41 @@ impl Manager {
         } else {
             None
         };
-        let uri = target.as_ref().map(|(path, _)| protocol::path_to_uri(path));
-        if uri.is_some() && editor.lsp_uri() == uri && self.docs.borrow().contains_key(uri.as_ref().unwrap()) {
+        // Where its project's tools run, and what it is called there.
+        let place = target.as_ref().map(|(path, _)| tools::target_for(path)).unwrap_or_default();
+        let there = target.as_ref().map(|(path, _)| execution::path_in(&place, path).unwrap_or_else(|| path.clone()));
+        let uri = there.as_ref().map(|path| protocol::path_to_uri(path));
+        if uri.is_some()
+            && editor.lsp_uri() == uri
+            && self.docs.borrow().get(uri.as_ref().unwrap()).is_some_and(|doc| doc.client.target == place)
+        {
             return;
         }
         self.detach(editor);
-        let (Some((path, language)), Some(uri)) = (target, uri) else {
+        let (Some((path, language)), Some(there), Some(uri)) = (target, there, uri) else {
             editor.set_lsp_note(None);
             self.changed();
             return;
         };
 
-        let lookup = servers::find(&language, &self.overrides.borrow(), &self.search_path.borrow());
+        let lookup = match &place {
+            Target::Host => servers::find(&language, &self.overrides.borrow(), &self.search_path.borrow()),
+            Target::Box { name, id } => match self.find_in_box(editor, name, id, &language, &path) {
+                Ok(lookup) => lookup,
+                Err(note) => {
+                    editor.set_lsp_note(Some(note));
+                    self.changed();
+                    return;
+                }
+            },
+        };
         let server = match lookup {
             Lookup::Found(server) => server,
             Lookup::NotInstalled(names) => {
-                editor.set_lsp_note(Some(format!("No language server (install {})", names.join(" or "))));
+                editor.set_lsp_note(Some(match &place {
+                    Target::Host => format!("No language server (install {})", names.join(" or ")),
+                    Target::Box { name, .. } => format!("No language server in {} (install {} there)", name, names.join(" or ")),
+                }));
                 self.changed();
                 return;
             }
@@ -292,7 +336,7 @@ impl Manager {
                 return;
             }
         };
-        let root = servers::project_root(&path, &server.root_markers);
+        let root = servers::project_root(&there, &server.root_markers);
         // A server that can run the project's code starts only in a folder
         // the user trusts: the folder may have come from anywhere.
         if servers::runs_project_code(&server) && !crate::config::trust::is_trusted(&root) {
@@ -305,7 +349,7 @@ impl Manager {
             self.changed();
             return;
         }
-        let client = match self.client_for(&server, &root) {
+        let client = match self.client_for(&place, &server, &root) {
             Ok(client) => client,
             Err(e) => {
                 editor.set_lsp_note(Some(format!("{} could not start: {}", server.name, e)));
@@ -314,6 +358,7 @@ impl Manager {
             }
         };
 
+        client.learn_names(&path, &there);
         client.notify(
             "textDocument/didOpen",
             json!({ "textDocument": {
@@ -343,11 +388,191 @@ impl Manager {
         self.docs.borrow_mut().insert(uri.clone(), doc.clone());
         editor.set_lsp_uri(Some(uri));
         editor.set_lsp_note(None);
-        let reported = self.unopened.borrow_mut().remove(&path);
+        let reported = self.take_unopened(&path);
         if let Some((diagnostics, encoding)) = reported {
             editor.show_lsp_diagnostics(&diagnostics, encoding);
         }
         self.changed();
+    }
+
+    /// The server for `language` in the box `name`, `id`, for the document
+    /// `path`. While that isn't known, or if the box can't be used, a note
+    /// for the document, which is attached again once there is more to say.
+    /// This never starts a box: opening a document mustn't.
+    fn find_in_box(&self, editor: &EditorView, name: &str, id: &str, language: &str, path: &Path) -> Result<Lookup, String> {
+        let candidates = match servers::candidates(language, &self.overrides.borrow()) {
+            Ok(candidates) => candidates,
+            Err(none) => return Ok(none),
+        };
+        let looking = format!("Looking in {}\u{2026}", name);
+        let wait = || {
+            let mut waiting = self.box_waiting.borrow_mut();
+            waiting.retain(|(_, e)| e.upgrade().is_some_and(|e| &e != editor));
+            waiting.push((id.to_string(), editor.downgrade()));
+        };
+        let known = match self.boxes.borrow().get(id) {
+            Some(BoxState::Ready) if boxes::is_ready(id) => Ok(()),
+            Some(BoxState::Ready) => Err((looking.clone(), true)),
+            Some(BoxState::Asking) => Err((looking.clone(), false)),
+            Some(BoxState::Unusable(why, when)) => Err((why.clone(), when.elapsed() > ASK_AGAIN)),
+            None => Err((looking.clone(), true)),
+        };
+        if let Err((note, ask)) = known {
+            wait();
+            if ask {
+                self.ask_box(name, id, None);
+            }
+            return Err(note);
+        }
+        if execution::boxes::path_in(id, path).is_none() {
+            return Err(boxes::Problem::NotShared(path.parent().unwrap_or(path).to_path_buf()).explain(name));
+        }
+        let key = (id.to_string(), language.to_string());
+        let found = self.in_boxes.borrow().get(&key).cloned();
+        match found {
+            Some((lookup @ Lookup::Found(_), _)) => Ok(lookup),
+            // One may have been installed since.
+            Some((lookup, when)) if when.elapsed() < ASK_AGAIN => Ok(lookup),
+            other => {
+                wait();
+                self.ask_box(name, id, Some((language.to_string(), candidates)));
+                other.map(|(lookup, _)| lookup).ok_or(looking)
+            }
+        }
+    }
+
+    /// Ask the box `name`, `id`, whether it is ready, or, once it is, which
+    /// of a language's servers it has. Then its documents are attached
+    /// again.
+    fn ask_box(&self, name: &str, id: &str, find: Option<(String, servers::Candidates)>) {
+        self.boxes.borrow_mut().insert(id.to_string(), BoxState::Asking);
+        let target = Target::Box { name: name.to_string(), id: id.to_string() };
+        glib::MainContext::default().spawn_local(async move {
+            let Target::Box { name, id } = &target else { return };
+            let answer = match find {
+                None => execution::ready(&target, None, false, Default::default()).await,
+                Some((language, candidates)) => {
+                    let (box_id, wanted) = (id.clone(), candidates.clone());
+                    let found = gio::spawn_blocking(move || boxes::first_installed(&box_id, &wanted.programs())).await;
+                    found.unwrap_or(Err(boxes::Problem::Stopped)).map(|found| {
+                        let found = (candidates.found(found), Instant::now());
+                        manager().in_boxes.borrow_mut().insert((id.clone(), language), found);
+                    })
+                }
+            };
+            let manager = manager();
+            // Chosen anew or restarted meanwhile: what was asked is old.
+            if !matches!(manager.boxes.borrow().get(id), Some(BoxState::Asking)) {
+                return;
+            }
+            let state = match answer {
+                Ok(()) => BoxState::Ready,
+                Err(boxes::Problem::Stopped) => {
+                    BoxState::Unusable(format!("Language servers wait for the box {} to be started", name), Instant::now())
+                }
+                Err(problem) => BoxState::Unusable(problem.explain(name), Instant::now()),
+            };
+            manager.boxes.borrow_mut().insert(id.clone(), state);
+            manager.attach_waiting(id);
+        });
+    }
+
+    /// Attach the documents waiting for the box `id` again.
+    fn attach_waiting(&self, id: &str) {
+        let mut waiting = self.box_waiting.borrow_mut();
+        let ours: Vec<EditorView> = waiting.iter().filter(|(of, _)| of == id).filter_map(|(_, e)| e.upgrade()).collect();
+        waiting.retain(|(of, e)| of != id && e.upgrade().is_some());
+        drop(waiting);
+        for editor in ours {
+            self.attach(&editor);
+        }
+    }
+
+    /// The box `target` is running: its documents needn't wait any longer.
+    pub fn box_ready(&self, target: &Target) {
+        let Target::Box { id, .. } = target else { return };
+        if matches!(self.boxes.borrow().get(id), Some(BoxState::Unusable(..))) {
+            self.boxes.borrow_mut().insert(id.clone(), BoxState::Ready);
+            self.attach_waiting(id);
+        }
+        // Servers that ended with the box, when it was stopped.
+        let gone: Vec<EditorView> = self
+            .docs
+            .borrow()
+            .values()
+            .filter(|doc| doc.client.target == *target && doc.client.state() == State::Stopped)
+            .filter_map(|doc| doc.editor.upgrade())
+            .collect();
+        for editor in gone {
+            self.detach(&editor);
+            self.attach(&editor);
+        }
+    }
+
+    fn forget_box(&self, id: &str) {
+        self.boxes.borrow_mut().remove(id);
+        self.in_boxes.borrow_mut().retain(|(of, _), _| of != id);
+    }
+
+    /// Where the tools of the project in `folder` run was changed: stop the
+    /// servers that ran elsewhere, forget what they found, and have the
+    /// documents they followed, and `editor`'s, followed by those of the new
+    /// place.
+    pub fn place_changed(&self, folder: &Path, editor: Option<&EditorView>) {
+        if let Target::Box { id, .. } = tools::target_for(folder) {
+            self.forget_box(&id);
+        }
+        let moved: Vec<Rc<Doc>> =
+            self.docs.borrow().values().filter(|doc| tools::target_for(&doc.path) != doc.client.target).cloned().collect();
+        let mut editors: Vec<EditorView> = moved.iter().filter_map(|doc| doc.editor.upgrade()).collect();
+        for editor in &editors {
+            self.detach(editor);
+        }
+        let in_use = |client: &Rc<Client>| self.docs.borrow().values().any(|doc| Rc::ptr_eq(&doc.client, client));
+        let left: Vec<Rc<Client>> = self
+            .clients
+            .borrow()
+            .iter()
+            .filter(|client| !in_use(client) && tools::target_for(&client.root) != client.target)
+            .chain(moved.iter().map(|doc| &doc.client).filter(|client| !in_use(client)))
+            .cloned()
+            .collect();
+        for client in left {
+            if client.state() != State::Stopped {
+                client.stop();
+            }
+            self.unopened.borrow_mut().retain(|_, (_, _, by)| *by != client.id());
+            self.clients.borrow_mut().retain(|c| !Rc::ptr_eq(c, &client));
+        }
+        editors.extend(editor.filter(|e| !editors.contains(e)).cloned().into_iter().collect::<Vec<_>>());
+        for editor in &editors {
+            self.attach(editor);
+        }
+        self.changed();
+    }
+
+    /// The servers `editor`'s document could use, if the box its project
+    /// uses has none of them.
+    pub fn missing_in_box(&self, editor: &EditorView) -> Option<(Target, Vec<String>)> {
+        let path = editor.file_path()?;
+        let target = tools::target_for(&path);
+        let Target::Box { id, .. } = &target else { return None };
+        match self.in_boxes.borrow().get(&(id.clone(), editor.language_id()?)) {
+            Some((Lookup::NotInstalled(names), _)) => Some((target.clone(), names.clone())),
+            _ => None,
+        }
+    }
+
+    /// What was reported for `path` before it was open, whatever name the
+    /// server gave it.
+    fn take_unopened(&self, path: &Path) -> Option<(Vec<Diagnostic>, Encoding)> {
+        let mut unopened = self.unopened.borrow_mut();
+        let key = if unopened.contains_key(path) {
+            path.to_path_buf()
+        } else {
+            unopened.keys().find(|key| same_file(key, path))?.clone()
+        };
+        unopened.remove(&key).map(|(diagnostics, encoding, _)| (diagnostics, encoding))
     }
 
     /// Stop following `editor`'s document (its tab closed, or it changed
@@ -413,7 +638,7 @@ impl Manager {
                 });
             }
         }
-        for (path, (diagnostics, encoding)) in self.unopened.borrow().iter() {
+        for (path, (diagnostics, encoding, _)) in self.unopened.borrow().iter() {
             for d in diagnostics.iter().filter(|d| d.severity != Severity::Hint) {
                 problems.push(Problem {
                     path: path.clone(),
@@ -453,13 +678,15 @@ impl Manager {
     }
 
     /// Show what a server asks to (`window/showDocument`): a file in a tab,
-    /// or a web page in the browser.
-    pub fn show_document(&self, encoding: Encoding, params: &Value) -> bool {
+    /// or a web page in the browser. `here` gives the name here of a file
+    /// the server names, if it is here.
+    pub fn show_document(&self, encoding: Encoding, params: &Value, here: impl Fn(PathBuf) -> Option<PathBuf>) -> bool {
         let Some(uri) = params["uri"].as_str() else { return false };
         let external = params["external"].as_bool().unwrap_or(false);
         let opener = self.document_opener.borrow().clone();
         match (protocol::uri_to_path(uri), opener) {
             (Some(path), Some(opener)) if !external => {
+                let Some(path) = here(path) else { return false };
                 let start = params["selection"]["start"].clone();
                 let position = start["line"].as_u64().map(|line| protocol::Position {
                     line: line as u32,
@@ -536,6 +763,9 @@ impl Manager {
             self.overrides.replace(servers::load_overrides(&config_path()));
             self.search_path.replace(crate::execution::programs::search_path());
         }
+        if let Target::Box { id, .. } = editor.file_path().map(|path| tools::target_for(&path)).unwrap_or_default() {
+            self.forget_box(&id);
+        }
         let client = editor.lsp_uri().and_then(|uri| self.docs.borrow().get(&uri).map(|d| d.client.clone()));
         let editors: Vec<EditorView> = match &client {
             Some(client) => self
@@ -567,17 +797,17 @@ impl Manager {
         }
     }
 
-    fn client_for(&self, server: &servers::Server, root: &Path) -> std::io::Result<Rc<Client>> {
+    fn client_for(&self, target: &Target, server: &servers::Server, root: &Path) -> std::io::Result<Rc<Client>> {
         let existing = self
             .clients
             .borrow()
             .iter()
-            .find(|c| c.server.command == server.command && c.root == root && c.state() != State::Stopped)
+            .find(|c| c.target == *target && c.server.command == server.command && c.root == root && c.state() != State::Stopped)
             .cloned();
         if let Some(client) = existing {
             return Ok(client);
         }
-        let client = Client::start(server.clone(), root)?;
+        let client = Client::start(target, server.clone(), root)?;
         let manager: Weak<Manager> = MANAGER.with(Rc::downgrade);
         let weak = manager.clone();
         client.connect_notification(move |client, method, params| {
@@ -591,7 +821,9 @@ impl Manager {
         });
         let weak = manager.clone();
         client.connect_show_document(move |client, params| {
-            weak.upgrade().is_some_and(|m| m.show_document(client.capabilities().encoding, params))
+            weak.upgrade().is_some_and(|m| m.show_document(client.capabilities().encoding, params, |path| {
+                execution::is_here(&client.target, &path).then(|| client.name_here(path))
+            }))
         });
         client.connect_state_changed(move |_| {
             if let Some(manager) = manager.upgrade() {
@@ -608,6 +840,11 @@ impl Manager {
             return;
         }
         let Some((path, diagnostics)) = protocol::parse_diagnostics(params) else { return };
+        // Of a file only its box has: not to be taken for one here.
+        if !execution::is_here(&client.target, &path) {
+            return;
+        }
+        let path = client.name_here(path);
         // Servers may name a file differently (resolving links, say), so
         // match by the file itself.
         let doc = self.docs.borrow().values().find(|d| same_file(&d.path, &path)).cloned();
@@ -618,7 +855,7 @@ impl Manager {
                 if diagnostics.is_empty() {
                     unopened.remove(&path);
                 } else {
-                    unopened.insert(path, (diagnostics, client.capabilities().encoding));
+                    unopened.insert(path, (diagnostics, client.capabilities().encoding, client.id()));
                 }
             }
         }
@@ -688,11 +925,11 @@ mod tests {
         for uri in ["evilscheme:payload", "file:///proc/self/cwd/evil.jar", "smb://host/share", "javascript:alert(1)", "ms-word:ofe|u|https://x/y.docx", "mailto:a@b.c"] {
             for external in [true, false] {
                 let params = json!({ "uri": uri, "external": external });
-                assert!(!servers.show_document(Encoding::Utf16, &params), "{uri} was opened");
+                assert!(!servers.show_document(Encoding::Utf16, &params, Some), "{uri} was opened");
             }
         }
         assert!(SHOWN_PAGES.with(|shown| shown.borrow().is_empty()));
-        assert!(servers.show_document(Encoding::Utf16, &json!({ "uri": "https://example.com/docs", "external": true })));
+        assert!(servers.show_document(Encoding::Utf16, &json!({ "uri": "https://example.com/docs", "external": true }), Some));
         assert_eq!(SHOWN_PAGES.with(|shown| shown.borrow().clone()), ["https://example.com/docs"]);
     }
 }

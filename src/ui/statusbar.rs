@@ -78,11 +78,11 @@ impl StatusBar {
         server_label.add_css_class("dim-label");
         server_label.set_ellipsize(pango::EllipsizeMode::End);
         server_label.set_max_width_chars(48);
-        // Clicking it shows every problem.
+        // Clicking it shows every problem, or how to get a server.
         let click = gtk4::GestureClick::new();
         click.connect_released(|gesture, _, _, _| {
             if let Some(widget) = gesture.widget() {
-                let _ = widget.activate_action("win.show-problems", None);
+                let _ = widget.activate_action("win.language-server-status", None);
             }
         });
         server_label.add_controller(click);

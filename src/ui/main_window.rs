@@ -1951,6 +1951,7 @@ impl MainWindow {
         let build_actions = [
             gio::ActionEntry::builder("build").activate(|win: &Self, _, _| win.build_project()).build(),
             gio::ActionEntry::builder("run").activate(|win: &Self, _, _| win.run_project()).build(),
+            gio::ActionEntry::builder("language-server-status").activate(|win: &Self, _, _| win.show_server_status()).build(),
             gio::ActionEntry::builder("choose-tools-place").activate(|win: &Self, _, _| win.show_box_picker()).build(),
             gio::ActionEntry::builder("stop").activate(|win: &Self, _, _| win.stop_build_and_run()).build(),
             gio::ActionEntry::builder("next-error").activate(|win: &Self, _, _| win.step_problem(true)).build(),
@@ -2949,7 +2950,7 @@ impl MainWindow {
         // Only jump if the file is now the active tab. If it failed to open
         // (deleted since the search, say), moving the cursor in whichever
         // document happens to be current would be wrong.
-        if self.current_file_path().as_deref() != Some(path) {
+        if !self.current_file_path().is_some_and(|current| same_file(&current, path)) {
             return;
         }
         if let Some(editor) = self.current_editor() {
@@ -4016,9 +4017,9 @@ impl MainWindow {
         let name = command.name.clone();
         let input = command.input;
         let output = command.output;
-        self.run_on_document(&editor, &name, input, output, false, move |context, text| {
+        self.run_on_document(&editor, &name, input, output, false, move |target, context, text| {
             let command = command.clone();
-            Box::pin(async move { crate::scripts::run::run(&command, &context, text).await })
+            Box::pin(async move { crate::scripts::run::run(&target, &command, &context, text).await })
         });
     }
 
@@ -4047,16 +4048,18 @@ impl MainWindow {
             };
             let name = command.name.clone();
             let input = if command.input == crate::scripts::Input::None { command.input } else { crate::scripts::Input::Document };
-            self.run_on_document(editor, &name, input, output, true, move |context, text| {
+            self.run_on_document(editor, &name, input, output, true, move |target, context, text| {
                 let command = command.clone();
-                Box::pin(async move { crate::scripts::run::run(&command, &context, text).await })
+                Box::pin(async move { crate::scripts::run::run(&target, &command, &context, text).await })
             });
         }
     }
 
     /// Run something on `editor`'s text (`input` of it) and put what it
     /// prints where `output` says. Quietly (in the status bar and the
-    /// Output tab, not in a dialog) if `quiet`.
+    /// Output tab, not in a dialog) if `quiet`. It runs where the project's
+    /// tools do; a box is started for it only if the user asked for it to
+    /// run (which `quiet` says they didn't).
     fn run_on_document(
         &self,
         editor: &EditorView,
@@ -4065,6 +4068,54 @@ impl MainWindow {
         output: crate::scripts::Output,
         quiet: bool,
         runner: impl FnOnce(
+                Target,
+                crate::scripts::run::Context,
+                Option<String>,
+            ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<crate::scripts::run::Finished, String>>>>
+            + 'static,
+    ) {
+        let context = self.script_context(editor);
+        let path = context.file.clone().or_else(|| context.project.clone());
+        let target = path.map(|path| crate::config::tools::target_for(&path)).unwrap_or_default();
+        if !target.is_box() {
+            self.run_on_document_in(target, editor, name, input, output, quiet, runner);
+            return;
+        }
+        let folder = crate::scripts::run::folder(&context);
+        let (editor, name) = (editor.downgrade(), name.to_string());
+        if quiet {
+            let window = self.downgrade();
+            glib::MainContext::default().spawn_local(async move {
+                let ready = crate::execution::ready(&target, Some(&folder), false, Default::default()).await;
+                let (Some(window), Some(editor)) = (window.upgrade(), editor.upgrade()) else { return };
+                match ready {
+                    Ok(()) => window.run_on_document_in(target, &editor, &name, input, output, quiet, runner),
+                    Err(problem) => window.notice(&format!("{} did not run: {}", name, problem.explain(target.label()))),
+                }
+            });
+            return;
+        }
+        let once = std::cell::Cell::new(Some(runner));
+        let go = move |window: &MainWindow, target: &Target| {
+            if let (Some(runner), Some(editor)) = (once.take(), editor.upgrade()) {
+                window.run_on_document_in(target.clone(), &editor, &name, input, output, quiet, runner);
+            }
+        };
+        self.when_ready(&target, Some(&folder), Purpose::Run, Default::default(), go, |_, _| {});
+    }
+
+    /// [`Self::run_on_document`], in the place `target`, which is ready.
+    #[allow(clippy::too_many_arguments)]
+    fn run_on_document_in(
+        &self,
+        place: Target,
+        editor: &EditorView,
+        name: &str,
+        input: crate::scripts::Input,
+        output: crate::scripts::Output,
+        quiet: bool,
+        runner: impl FnOnce(
+                Target,
                 crate::scripts::run::Context,
                 Option<String>,
             ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<crate::scripts::run::Finished, String>>>>
@@ -4092,7 +4143,7 @@ impl MainWindow {
         self.notice(&format!("Running {}\u{2026}", name));
         let ended_with_newline = text.as_deref().is_some_and(|t| t.ends_with('\n'));
         glib::MainContext::default().spawn_local(async move {
-            let result = runner(context, text).await;
+            let result = runner(place, context, text).await;
             let (Some(window), Some(editor)) = (window.upgrade(), target.upgrade()) else { return };
             let finish = |buffer: &gtk4::TextBuffer| {
                 buffer.delete_mark(&start_mark);
@@ -4291,7 +4342,7 @@ impl MainWindow {
             crate::scripts::Input::Selection,
             crate::scripts::Output::Replace,
             false,
-            move |context, text| Box::pin(async move { crate::scripts::run::run_shell(&command, &context, text).await }),
+            move |target, context, text| Box::pin(async move { crate::scripts::run::run_shell(&target, &command, &context, text).await }),
         );
     }
 
@@ -6990,7 +7041,7 @@ impl MainWindow {
     }
 
     /// Show the Problems tab.
-    fn show_problems(&self) {
+    pub(super) fn show_problems(&self) {
         self.refresh_problems();
         let panel = self.imp().problems.borrow().clone();
         let terminal = self.imp().terminal.borrow().clone();

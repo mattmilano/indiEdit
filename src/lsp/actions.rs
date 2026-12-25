@@ -149,12 +149,30 @@ fn places(locations: &[Location], encoding: Encoding) -> Vec<Place> {
         .collect()
 }
 
+/// The locations that are in files of this computer. A server in a box also
+/// names files only the box has, such as its own `/usr/include`: a file of
+/// that name here would be another one. If there are only such ones, say
+/// where the first is.
+fn those_here(client: &super::client::Client, locations: Vec<Location>) -> Result<Vec<Location>, String> {
+    let first = locations.first().cloned();
+    let here: Vec<Location> = locations.into_iter().filter(|l| crate::execution::is_here(&client.target, &l.path)).collect();
+    match first {
+        Some(l) if here.is_empty() => Err(format!(
+            "That is in the box \u{201c}{}\u{201d}, at {}:{}",
+            client.target.label(),
+            l.path.display(),
+            l.range.start.line + 1
+        )),
+        _ => Ok(here.into_iter().map(|l| Location { path: client.name_here(l.path), ..l }).collect()),
+    }
+}
+
 /// Where the symbol at the cursor is defined (several places, for some
 /// symbols in some languages).
 pub async fn definition(editor: &EditorView) -> Result<Vec<Place>, String> {
     let doc = server_for(editor, Feature::Definition)?;
     let result = doc.client.call("textDocument/definition", at_cursor(editor, &doc)).await?;
-    Ok(places(&protocol::parse_locations(&result), doc.encoding()))
+    Ok(places(&those_here(&doc.client, protocol::parse_locations(&result))?, doc.encoding()))
 }
 
 /// Everywhere the symbol at the cursor is used, its definition included, in
@@ -164,7 +182,7 @@ pub async fn references(editor: &EditorView) -> Result<Vec<Place>, String> {
     let mut params = at_cursor(editor, &doc);
     params["context"] = json!({ "includeDeclaration": true });
     let result = doc.client.call("textDocument/references", params).await?;
-    let mut found = places(&protocol::parse_locations(&result), doc.encoding());
+    let mut found = places(&those_here(&doc.client, protocol::parse_locations(&result))?, doc.encoding());
     found.sort_by(|a, b| (&a.path, a.line, a.column).cmp(&(&b.path, b.line, b.column)));
     found.dedup();
     Ok(found)
@@ -462,7 +480,7 @@ pub async fn locate(found: &FoundSymbol) -> Result<Place, String> {
     // Without a place, the top of its file.
     let range = symbol.range.unwrap_or_default();
     let location = Location { path: symbol.path.clone(), range };
-    places(&[location], found.client.capabilities().encoding).pop().ok_or_else(|| "Not found".to_string())
+    places(&those_here(&found.client, vec![location])?, found.client.capabilities().encoding).pop().ok_or_else(|| "Not found".to_string())
 }
 
 /// The document's outline as the server sees it, with the server's name

@@ -13,7 +13,7 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-const FAKE_SERVER: &str = include_str!("../lsp/testdata/fake_server.py");
+pub(super) const FAKE_SERVER: &str = include_str!("../lsp/testdata/fake_server.py");
 
 /// A project whose C files are served by the fake server, installed under
 /// clangd's name.

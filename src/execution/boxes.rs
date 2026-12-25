@@ -237,6 +237,7 @@ fn parse_listing(json: &[u8]) -> Option<Vec<BoxInfo>> {
 /// What is known of a box that is ready.
 #[derive(Debug)]
 struct Facts {
+    name: String,
     /// The user things run as: this one, by number.
     user: String,
     /// `PATH` as the box's own login shell sets it.
@@ -318,7 +319,7 @@ fn get_ready(name: &str, id: &str, dir: Option<&Path>, may_start: bool, cancel: 
         .map(|dir| dir.join("indiedit"))
         .find_map(|dir| make_private(&dir).ok().and_then(|()| place_in(&shared, &dir)).filter(|inside| *inside == dir))
         .ok_or_else(|| Problem::NotShared(glib::user_runtime_dir()))?;
-    let facts = Facts { user, path, home: PathBuf::from(home), shell, shared, records };
+    let facts = Facts { name: name.to_string(), user, path, home: PathBuf::from(home), shell, shared, records };
     READY.lock().unwrap_or_else(|e| e.into_inner()).insert(id.to_string(), Arc::new(facts));
     Ok(())
 }
@@ -463,6 +464,8 @@ pub fn command(id: &str, request: &Request, on_terminal: bool) -> io::Result<(Co
         command.arg("--env").arg(name);
     }
     command.envs(request.env.iter().map(|(name, value)| (name, value)));
+    // As Distrobox says it: its tools for use in a box ask for this.
+    command.arg("--env").arg(format!("CONTAINER_ID={}", facts.name));
     command.arg("--env").arg(format!("PATH={}", facts.path)).arg(id);
     if on_terminal {
         command.args(["/bin/sh", "-c", START, "indiedit"]);
@@ -648,16 +651,37 @@ exit 1"#;
 /// The first of `programs` installed in the ready box `id`: which one, and
 /// its full path there. They are looked for in the box's own `PATH` and the
 /// folders [`super::programs::search_path`] adds, never this computer's.
-pub fn first_installed(id: &str, programs: &[&str]) -> Option<(usize, String)> {
-    let facts = facts(id)?;
+/// An error means the box could not be asked.
+pub fn first_installed(id: &str, programs: &[&str]) -> Result<Option<(usize, String)>, Problem> {
+    let facts = facts(id).ok_or(Problem::Stopped)?;
     let dirs = search_path_from(Some(OsStr::new(&facts.path)), Some(&facts.home));
     let dirs = dirs.iter().map(|d| d.to_string_lossy()).collect::<Vec<_>>().join(":");
     let mut argv = vec!["/bin/sh", "-c", FIND, "indiedit", &dirs];
     argv.extend(programs);
-    let said = probe(id, &argv)?;
-    let said = String::from_utf8_lossy(&said.stdout).to_string();
-    let (place, path) = said.lines().find_map(|l| l.strip_prefix("INDIEDIT-FOUND="))?.split_once(' ')?;
-    Some((place.parse().ok()?, path.to_string()))
+    let answer = probe(id, &argv).ok_or_else(|| Problem::Failed("Podman did not answer".into()))?;
+    let said = String::from_utf8_lossy(&answer.stdout).to_string();
+    let found = said.lines().find_map(|l| l.strip_prefix("INDIEDIT-FOUND=")).and_then(|l| l.split_once(' '));
+    match (found.and_then(|(n, path)| Some((n.parse().ok()?, path.to_string()))), answer.status.code()) {
+        (Some(found), _) => Ok(Some(found)),
+        (None, Some(1)) => Ok(None),
+        _ => Err(Problem::Failed(last_words(&answer))),
+    }
+}
+
+/// Whether the box `id` was ready when it was last asked.
+pub fn is_ready(id: &str) -> bool {
+    facts(id).is_some()
+}
+
+/// What `path` is called in the ready box `id`, if the box has it.
+pub fn path_in(id: &str, path: &Path) -> Option<PathBuf> {
+    place_in(&facts(id)?.shared, path)
+}
+
+/// Whether `path`, as a program in the box `id` names it, is a file of this
+/// computer too, rather than one only the box has (its own `/usr`, say).
+pub fn is_here(id: &str, path: &Path) -> bool {
+    facts(id).is_some_and(|facts| facts.shared.iter().any(|(_, inside)| path.starts_with(inside)))
 }
 
 /// Stand-ins for Podman and Distrobox, for tests: they keep boxes as files,
@@ -827,7 +851,18 @@ with open(file, "w") as f:
 
         /// One that takes `seconds` to start.
         pub(crate) fn add_slow(&self, name: &str, id: &str, state: &str, seconds: f64) {
-            let folders = [std::env::temp_dir(), glib::user_runtime_dir(), glib::user_cache_dir()];
+            self.keep(name, id, state, seconds, &[std::env::temp_dir()]);
+        }
+
+        /// A running one that has only the folders `shares` (and that
+        /// records are kept in).
+        pub(crate) fn add_with(&self, name: &str, id: &str, shares: &[PathBuf]) {
+            self.keep(name, id, "running", 0.0, shares);
+        }
+
+        fn keep(&self, name: &str, id: &str, state: &str, seconds: f64, shares: &[PathBuf]) {
+            let mut folders = vec![glib::user_runtime_dir(), glib::user_cache_dir()];
+            folders.extend_from_slice(shares);
             for folder in &folders {
                 let _ = std::fs::create_dir_all(folder);
             }
@@ -979,14 +1014,14 @@ mod tests {
             assert!(!dir.join("PWNED").exists() && !tree.path().join("PWNED").exists());
         }
 
-        let mut request = Request::new(["sh", "-c", "echo \"$PATH|$ADDED|$HOME|${CARGO_MANIFEST_DIR+passed}|${XDG_DATA_DIRS-none}|$IN_BOX\""], tree.path());
+        let mut request = Request::new(["sh", "-c", "echo \"$PATH|$ADDED|$HOME|${CARGO_MANIFEST_DIR+passed}|${XDG_DATA_DIRS-none}|$IN_BOX|$CONTAINER_ID\""], tree.path());
         request.env.push(("ADDED".into(), "x \"y\" $z".into()));
         let (said, ..) = run_there(&request);
         // Whatever else this computer's profile adds for a login shell.
         let path = format!("{}/dev/bin:/usr/local/bin:/usr/bin:/bin", boxes.path().display());
         let said = said[said.find(&path).unwrap_or(0)..].to_string();
         let passed = if std::env::var_os("CARGO_MANIFEST_DIR").is_some() { "passed" } else { "" };
-        assert_eq!(said, format!("{path}|x \"y\" $z|{}|{passed}|none|dev\n", std::env::var("HOME").unwrap()));
+        assert_eq!(said, format!("{path}|x \"y\" $z|{}|{passed}|none|dev|dev\n", std::env::var("HOME").unwrap()));
         let asked = boxes.log().pop().unwrap();
         assert!(!asked.iter().any(|word| word.contains("\"y\"")), "a value was in Podman's arguments: {asked:?}");
         let user = unsafe { libc::getuid() }.to_string();

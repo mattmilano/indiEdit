@@ -226,6 +226,24 @@ pub fn in_terminal(target: &Target, request: &Request) -> io::Result<InTerminal>
     }
 }
 
+/// What `path` is called where `target`'s programs run; None if a box
+/// doesn't have it (or isn't [`ready`]).
+pub fn path_in(target: &Target, path: &Path) -> Option<PathBuf> {
+    match target {
+        Target::Host => Some(path.to_path_buf()),
+        Target::Box { id, .. } => boxes::path_in(id, path),
+    }
+}
+
+/// Whether `path`, as a program of `target`'s names it, is a file of this
+/// computer, which can be opened here.
+pub fn is_here(target: &Target, path: &Path) -> bool {
+    match target {
+        Target::Host => true,
+        Target::Box { id, .. } => boxes::is_here(id, path),
+    }
+}
+
 /// Run a short command to find something out, and return what it said.
 /// None if it could not be run. Waits for it.
 pub fn probe(target: &Target, argv: &[&str]) -> Option<Output> {

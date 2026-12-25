@@ -173,6 +173,8 @@ fn widgets() {
         check_draft_after_outside_change,
         super::box_tests::check_boxes,
         super::box_tests::check_real_box,
+        super::box_tests::check_servers_in_boxes,
+        super::box_tests::check_scripts_in_boxes,
     ];
     let chosen = std::env::var("INDIEDIT_CHECKS").unwrap_or_default();
     let part = chosen.split_once('/').and_then(|(part, of)| Some((part.parse::<usize>().ok()?, of.parse::<usize>().ok()?)));

@@ -62,6 +62,11 @@ pub struct Client {
     id: u64,
     pub server: Server,
     pub root: PathBuf,
+    /// Where it runs.
+    pub target: Target,
+    /// Where the user's names for the project's files and the server's
+    /// differ: the folder by the one and by the other (`/home`, `/var/home`).
+    names: RefCell<Option<(PathBuf, PathBuf)>>,
     job: Job,
     writer: mpsc::Sender<Vec<u8>>,
     next_request: Cell<i64>,
@@ -91,12 +96,13 @@ thread_local! {
 const KEPT_ERROR_LINES: usize = 20;
 
 impl Client {
-    /// Start `server` for the project at `root` and begin initializing it.
-    pub fn start(server: Server, root: &Path) -> io::Result<Rc<Client>> {
+    /// Start `server` on `target` (ready, if it is a box) for the project
+    /// at `root`, as that is called there, and begin initializing it.
+    pub fn start(target: &Target, server: Server, root: &Path) -> io::Result<Rc<Client>> {
         static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
-        let (mut child, job) = execution::start(&Target::Host, &Request::new(&server.command, root), |command| {
+        let (mut child, job) = execution::start(target, &Request::new(&server.command, root), |command| {
             command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         })?;
         let mut stdin = child.stdin.take().expect("piped stdin");
@@ -139,12 +145,14 @@ impl Client {
                 glib::MainContext::default().invoke(move || drain(id, &inbox));
             }
         };
+        let ended = job.clone();
         std::thread::Builder::new().name(format!("lsp-read-{}", server.name)).spawn(move || {
             let mut reader = BufReader::new(stdout);
             while let Ok(Some(message)) = protocol::read_message(&mut reader) {
                 deliver(&inbox, Event::Message(message));
             }
             let _ = child.wait();
+            ended.ended();
             deliver(&inbox, Event::Exited);
         })?;
 
@@ -152,6 +160,8 @@ impl Client {
             id,
             server,
             root: root.to_path_buf(),
+            target: target.clone(),
+            names: RefCell::new(None),
             job,
             writer,
             next_request: Cell::new(1),
@@ -175,7 +185,9 @@ impl Client {
         let root_uri = protocol::path_to_uri(&self.root);
         let name = self.root.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
         let params = json!({
-            "processId": std::process::id(),
+            // Some servers watch this process and quit when it is gone; in a
+            // box they may not be able to see it, and would quit at once.
+            "processId": if self.target.is_box() { Value::Null } else { json!(std::process::id()) },
             "clientInfo": { "name": "indiEdit", "version": env!("CARGO_PKG_VERSION") },
             "rootUri": root_uri,
             "rootPath": self.root,
@@ -206,6 +218,28 @@ impl Client {
             }),
         );
         self.write(&json!({ "jsonrpc": "2.0", "id": id, "method": "initialize", "params": params }));
+    }
+
+    /// The document the user knows as `here` is `there` to the server.
+    pub fn learn_names(&self, here: &Path, there: &Path) {
+        let (mut here, mut there) = (here.to_path_buf(), there.to_path_buf());
+        while here.file_name().is_some() && here.file_name() == there.file_name() {
+            here.pop();
+            there.pop();
+        }
+        self.names.replace((here != there).then_some((here, there)));
+    }
+
+    /// The user's name for the file the server calls `path`, so that it is
+    /// opened by the name the project's other documents have.
+    pub fn name_here(&self, path: PathBuf) -> PathBuf {
+        let names = self.names.borrow();
+        names.as_ref().and_then(|(here, there)| Some(here.join(path.strip_prefix(there).ok()?))).unwrap_or(path)
+    }
+
+    /// Which server this is, of all started.
+    pub fn id(&self) -> u64 {
+        self.id
     }
 
     pub fn state(&self) -> State {
@@ -300,6 +334,8 @@ impl Client {
 
     fn handle(&self, event: Event) {
         let message = match event {
+            // One that was told to stop may still be answering.
+            Event::Message(_) if self.state.get() == State::Stopped => return,
             Event::Message(message) => message,
             Event::Exited => {
                 self.state.set(State::Stopped);
@@ -415,6 +451,12 @@ impl Client {
             self.write(&json!({ "jsonrpc": "2.0", "method": "exit" }));
         }
         self.state.set(State::Stopped);
+        // Nothing it still says counts (see `handle`), so nobody waits.
+        // (Taken first: a callback may stop this server again.)
+        let pending = self.pending.take();
+        for (_, callback) in pending {
+            callback(Err(format!("{} was stopped", self.server.name)));
+        }
         let job = self.job.clone();
         // Give it a moment to exit by itself, then end it and its helpers.
         std::thread::spawn(move || {

@@ -264,6 +264,249 @@ fn terminal_text(terminal: &vte4::Terminal) -> String {
     text.ok().flatten().map(|t| t.to_string()).unwrap_or_default()
 }
 
+/// The messages a fake language server in `folder` has received.
+fn received(folder: &Path) -> Vec<serde_json::Value> {
+    let text = std::fs::read_to_string(folder.join("log.jsonl")).unwrap_or_default();
+    text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
+}
+
+fn count(folder: &Path, method: &str) -> usize {
+    received(folder).iter().filter(|m| m["method"] == method).count()
+}
+
+/// Language servers in a box: found and started there, never by opening a
+/// file in a box that isn't running, and told apart from those here.
+pub(super) fn check_servers_in_boxes() {
+    use super::lsp_tests::FAKE_SERVER;
+    let Some(boxes) = StandIn::new() else { return };
+    let tree = TempTree::new(&["srv/lib.h"]);
+    crate::config::use_config_dir(tree.path().join("config"));
+    let servers = crate::lsp::manager();
+    let install_here = |name: &str| {
+        use std::os::unix::fs::PermissionsExt;
+        tree.write(&format!("bin/{name}"), FAKE_SERVER);
+        std::fs::set_permissions(tree.path().join(format!("bin/{name}")), std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    install_here("clangd");
+    install_here("rust-analyzer");
+    servers.use_servers_in(vec![tree.path().join("bin")]);
+    // This one says one more thing after it is told to stop.
+    let slow_to_stop = FAKE_SERVER.replace(
+        "    if method == \"shutdown\":\n",
+        "    if method == \"shutdown\":\n        for uri in docs:\n            docs[uri] = \"bad\\nbad\\nbad\\nbad\"\n            publish(uri)\n",
+    );
+    assert_ne!(slow_to_stop, FAKE_SERVER);
+    boxes.add("dev", "1a", "exited");
+    boxes.install("dev", "clangd", &slow_to_stop);
+    boxes.install("dev", "rust-analyzer", FAKE_SERVER);
+    let (here, there) = (tree.path().join("bin"), boxes.path().join("dev/bin"));
+
+    // As on Fedora Atomic: home is a link to var/home, and the box has the
+    // home folder under its real name only.
+    tree.write("var/home/me/app/compile_commands.json", "[]");
+    tree.write("var/home/me/app/main.c", "bad\nint x;\ndef local\nlocal\nsee other.c\nelsewhere\nsee /usr/include/box-only.h\nboxed\n");
+    tree.write("var/home/me/app/other.c", "def elsewhere\n");
+    tree.write("var/home/me/app/tool.py", "x = 1\n");
+    tree.write("var/home/me/app/Cargo.toml", "[package]\nname = \"x\"\n");
+    tree.write("var/home/me/app/src/main.rs", "fn main() {}\n");
+    std::os::unix::fs::symlink("var/home", tree.path().join("home")).unwrap();
+    let (linked, real) = (tree.path().join("home/me/app"), tree.path().join("var/home/me/app"));
+
+    let app = crate::app::IndiEditApp::new("com.indomitusgroup.indiedit.boxservers");
+    app.set_flags(gtk4::gio::ApplicationFlags::NON_UNIQUE);
+    app.register(gtk4::gio::Cancellable::NONE).unwrap();
+    let window = MainWindow::new(&app, &Settings { session_restore: false, ..Settings::default() });
+    window.present();
+    tools::choose(&linked, &in_box("dev", "1a")).unwrap();
+    window.open_file(&linked.join("main.c"));
+    let editor = window.current_editor().unwrap();
+    let note = |editor: &crate::editor::EditorView| servers.status(editor).unwrap_or_default();
+    // Opening it starts neither the box, nor a server here instead.
+    assert!(pump_until(|| note(&editor) == "Language servers wait for the box dev to be started", 5000), "{}", note(&editor));
+    assert!(!boxes.log().iter().any(|asked| asked[0] == "distrobox"), "opening a file started the box");
+    pump(200);
+    assert!(received(&here).is_empty(), "a server ran here instead");
+
+    // Once something starts the box, its server follows the document, by
+    // the name the file has there.
+    boxes.add_with("dev", "1a", &[tree.path().join("var/home/me"), boxes.path().to_path_buf()]);
+    set_commands(&linked, "true", "");
+    set_commands(&real, "true", "");
+    build(&window);
+    assert!(pump_until(|| note(&editor).contains("1 error"), 5000), "{}", note(&editor));
+    let hello = received(&there).into_iter().find(|m| m["method"] == "initialize").unwrap();
+    assert!(hello["params"]["processId"].is_null(), "a process the server may not see");
+    assert_eq!(hello["params"]["rootPath"], real.to_str().unwrap());
+    let opened = received(&there).into_iter().find(|m| m["method"] == "textDocument/didOpen").unwrap();
+    assert_eq!(opened["params"]["textDocument"]["uri"], crate::lsp::protocol::path_to_uri(&real.join("main.c")));
+    assert_eq!(count(&there, "initialize"), 1);
+    assert!(received(&here).is_empty());
+
+    // A problem in it opens the tab it is open in already, by either name;
+    // so does a definition in it, and one elsewhere opens that file.
+    assert_eq!(window.open_paths(), [linked.join("main.c")]);
+    for name in [&linked, &real] {
+        window.open_file(&name.join("main.c"));
+        assert_eq!(window.open_paths(), [linked.join("main.c")], "a second tab for the same file");
+    }
+    let go = |line: i32| {
+        let buffer = editor.text_buffer().unwrap();
+        buffer.place_cursor(&buffer.iter_at_line(line).unwrap());
+        activate(&window, "go-to-definition");
+    };
+    go(3);
+    assert!(pump_until(|| editor.cursor_position().0 == 3, 5000), "no definition: {:?}", editor.cursor_position());
+    assert_eq!(window.open_paths().len(), 1);
+    go(5);
+    assert!(pump_until(|| window.open_paths().len() == 2, 5000), "{}", window.status_bar_for_test().notice_text());
+    window.open_file(&linked.join("main.c"));
+    // One only the box has isn't looked for here.
+    boxes.install("dev", "clangd", &slow_to_stop.replace("open(path_of(uri), encoding", "open(path_of(uri).replace('/usr/include/', HERE + '/'), encoding"));
+    boxes.install("dev", "box-only.h", "def boxed\n");
+    activate(&window, "restart-language-server");
+    assert!(pump_until(|| note(&editor).contains("1 error"), 5000), "{}", note(&editor));
+    go(7);
+    let said = || window.status_bar_for_test().notice_text();
+    assert!(pump_until(|| said().contains("box-only.h"), 5000), "{}", said());
+    assert_eq!(said(), "That is in the box \u{201c}dev\u{201d}, at /usr/include/box-only.h:1");
+
+    // Another place: the box's server is stopped, and what it says after
+    // that is ignored; one here takes over, and can watch this process.
+    let before = received(&here).len();
+    window.choose_tools(&linked, &Target::Host);
+    assert!(pump_until(|| count(&there, "exit") >= 1 && note(&editor).contains("1 error"), 5000), "{}", note(&editor));
+    pump(600);
+    assert_eq!(note(&editor), "clangd: 1 error", "a stopped server was listened to");
+    let hello = received(&here)[before..].iter().find(|m| m["method"] == "initialize").cloned().unwrap();
+    assert_eq!(hello["params"]["processId"], std::process::id());
+    assert_eq!(hello["params"]["rootPath"], linked.to_str().unwrap());
+    let seen = received(&there).len();
+    let buffer = editor.text_buffer().unwrap();
+    buffer.insert(&mut buffer.end_iter(), "more\n");
+    assert!(pump_until(|| count(&here, "textDocument/didChange") > 0, 5000));
+    assert_eq!(received(&there).len(), seen, "the box's server still hears of the document");
+    buffer.undo();
+
+    // A folder nobody trusts runs no server that can run its code, there
+    // either.
+    window.choose_tools(&linked, &in_box("dev", "1a"));
+    let _ = std::fs::remove_file(there.join("log.jsonl"));
+    window.open_file(&linked.join("src/main.rs"));
+    let rust = window.current_editor().unwrap();
+    assert!(pump_until(|| note(&rust).contains("trust"), 5000), "{}", note(&rust));
+    pump(400);
+    assert_eq!(note(&rust), "rust-analyzer waits until you trust this folder");
+    assert!(!received(&there).iter().any(|m| m.to_string().contains("rust")), "started in a folder nobody trusts");
+    servers.trust_folder(&linked);
+    assert!(pump_until(|| received(&there).iter().any(|m| m.to_string().contains("main.rs")), 5000), "{}", note(&rust));
+
+    // None installed there: that is said, and a terminal offered.
+    window.open_file(&linked.join("tool.py"));
+    let python = window.current_editor().unwrap();
+    assert!(pump_until(|| note(&python).starts_with("No language server in dev (install pyright-langserver or "), 5000), "{}", note(&python));
+    question();
+    MainWindow::answer_box_questions_for_test(&[1]);
+    window.show_server_status();
+    assert!(question().starts_with("No Language Server in \u{201c}dev\u{201d}: None of these is installed there: pyright-langserver, "));
+    let panel = window.imp().terminal.borrow().clone().unwrap();
+    assert!(pump_until(|| panel.has_terminal(&in_box("dev", "1a")), 5000));
+    // Once it is installed, it is found when the document is next shown.
+    boxes.install("dev", "pylsp", FAKE_SERVER);
+    pump(5100);
+    window.open_file(&linked.join("main.c"));
+    window.open_file(&linked.join("tool.py"));
+    servers.trust_folder(&linked);
+    assert!(pump_until(|| note(&python).starts_with("pylsp"), 5000), "{}", note(&python));
+
+    // The box stopped and started again: its servers are started again.
+    boxes.add("dev", "1a", "exited");
+    window.open_file(&linked.join("main.c"));
+    let client = servers.client_of(&editor).unwrap();
+    client.notify("fake/crash", serde_json::json!({}));
+    assert!(pump_until(|| note(&editor).contains("stopped"), 5000), "{}", note(&editor));
+    build(&window);
+    assert!(pump_until(|| note(&editor).contains("1 error"), 5000), "{}", note(&editor));
+
+    // The box gone: said, and nothing runs here instead.
+    let before = received(&here).len();
+    boxes.remove("1a");
+    activate(&window, "restart-language-server");
+    assert!(pump_until(|| note(&editor).contains("no box named"), 5000), "{}", note(&editor));
+    pump(200);
+    assert_eq!(received(&here).len(), before, "a server ran here instead");
+    window.close_without_asking();
+    servers.stop_all();
+    servers.use_servers_in(Vec::new());
+    question();
+}
+
+/// Scripts and filters run where the project's tools do. One the user asks
+/// for starts the box; one that runs on saving doesn't.
+pub(super) fn check_scripts_in_boxes() {
+    use std::os::unix::fs::PermissionsExt;
+    let Some(boxes) = StandIn::new() else { return };
+    let tree = TempTree::new(&[]);
+    crate::config::use_config_dir(tree.path().join("config"));
+    let project = tree.path().join("app");
+    tree.write("app/notes.txt", "b\na\n");
+    let scripts = crate::scripts::scripts_folder();
+    std::fs::create_dir_all(&scripts).unwrap();
+    for (name, text) in [
+        ("where.sh", "#!/bin/sh\n# indiedit-name: Where\n# indiedit-input: none\n# indiedit-output: insert\nprintf 'in %s for %s ' \"${IN_BOX-here}\" \"$INDIEDIT_FILE\"\n"),
+        ("saved.sh", "#!/bin/sh\n# indiedit-name: On Save\n# indiedit-on: save\n# indiedit-output: nothing\necho saved >> \"$INDIEDIT_FILE_DIR/saved-${IN_BOX-here}\"\n"),
+    ] {
+        std::fs::write(scripts.join(name), text).unwrap();
+        std::fs::set_permissions(scripts.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    boxes.add("dev", "1a", "exited");
+    tools::choose(&project, &in_box("dev", "1a")).unwrap();
+    let app = crate::app::IndiEditApp::new("com.indomitusgroup.indiedit.boxscripts");
+    app.set_flags(gtk4::gio::ApplicationFlags::NON_UNIQUE);
+    app.register(gtk4::gio::Cancellable::NONE).unwrap();
+    let window = MainWindow::new(&app, &Settings { session_restore: false, ..Settings::default() });
+    window.present();
+    window.open_file(&project.join("notes.txt"));
+    pump(100);
+    let editor = window.current_editor().unwrap();
+    let saved = |place: &str| std::fs::remove_file(project.join(format!("saved-{place}"))).is_ok();
+    question();
+
+    activate(&window, "save-file");
+    let said = || window.status_bar_for_test().notice_text();
+    assert!(pump_until(|| said().contains("did not run"), 5000), "{}", said());
+    assert_eq!(said(), "On Save did not run: The box \u{201c}dev\u{201d} isn\u{2019}t running.");
+    assert!(!saved("here") && !saved("dev"));
+    assert!(!boxes.log().iter().any(|asked| asked[0] == "distrobox"), "saving started the box");
+
+    window.run_script("Where");
+    let expected = format!("in dev for {} ", project.join("notes.txt").display());
+    assert!(pump_until(|| editor.text().contains(&expected), 10_000), "{:?} {}", editor.text(), said());
+    window.apply_filter("cat > /dev/null; echo filtered in ${IN_BOX-here}");
+    assert!(pump_until(|| editor.text() == "filtered in dev\n", 10_000), "{:?} {}", editor.text(), said());
+    activate(&window, "save-file");
+    assert!(pump_until(|| saved("dev"), 5000), "{}", said());
+    assert!(!saved("here"));
+
+    // Taking too long: ended there too.
+    let marker = format!("7{:05}.25", std::process::id() % 100_000);
+    let context = crate::scripts::run::Context { file: Some(project.join("notes.txt")), ..Default::default() };
+    let command = ["sh", "-c", &format!("sleep {marker} & sleep {marker}; wait")].map(String::from);
+    let limit = std::time::Duration::from_millis(500);
+    let slow = crate::scripts::run::run_blocking(&in_box("dev", "1a"), &command, &context, None, limit);
+    assert!(slow.unwrap_err().contains("longer than"));
+    assert!(pump_until(|| !runs(&marker), 3000), "left running in the box");
+
+    // The box gone: asked about, and nothing has run.
+    boxes.remove("1a");
+    MainWindow::answer_box_questions_for_test(&[0]);
+    window.apply_filter("cat > /dev/null; echo filtered in ${IN_BOX-here}, again");
+    assert!(pump_until(|| SHOWN_MESSAGES.with(|m| !m.borrow().is_empty()), 5000));
+    assert!(question().contains("There is no box named"));
+    pump(200);
+    assert_eq!(editor.text(), "filtered in dev\n");
+    window.close_without_asking();
+}
+
 /// The same with a real box, when there is one to test with (see
 /// [`RealBox`]): what the stand-ins can't show.
 pub(super) fn check_real_box() {
@@ -302,6 +545,30 @@ pub(super) fn check_real_box() {
     assert_eq!(own(&project.join("made")), own(&project), "what a build makes is the user's");
     println!("built in {:?}", started.elapsed());
 
+    // Its clangd, on the same file: a mistake is found, a definition in the
+    // file is gone to, and one in the box's own headers isn't looked for
+    // here. A filter runs there too.
+    let editor = window.current_editor().unwrap();
+    let note = || crate::lsp::manager().status(&editor).unwrap_or_default();
+    assert!(pump_until(|| note() == "clangd", 20_000), "{}", note());
+    let buffer = editor.text_buffer().unwrap();
+    buffer.insert(&mut buffer.end_iter(), "int four(void) { return main() + nowhere; }\n");
+    assert!(pump_until(|| note() == "clangd: 1 error", 20_000), "{}", note());
+    let go = |line: i32, column: i32| {
+        buffer.place_cursor(&buffer.iter_at_line_offset(line, column).unwrap());
+        activate(&window, "go-to-definition");
+    };
+    go(5, 26);
+    assert!(pump_until(|| editor.cursor_position().0 == 2, 10_000), "{:?}", editor.cursor_position());
+    go(2, 4);
+    let said = || window.status_bar_for_test().notice_text();
+    assert!(pump_until(|| said().starts_with(&format!("That is in the box \u{201c}{}\u{201d}, at /usr/include/stdio.h:", real.name)), 10_000), "{}", said());
+    buffer.undo();
+    window.apply_filter("cat; echo \"// by $(id -un) in $CONTAINER_ID for $INDIEDIT_FILE_NAME\"");
+    let filtered = format!("// by {user} in {} for ma in.c\n", real.name);
+    assert!(pump_until(|| editor.text().ends_with(&filtered), 10_000), "{:?} {}", editor.text(), said());
+    buffer.undo();
+
     let marker = format!("6{:05}.75", std::process::id() % 100_000);
     set_commands(&project, &format!("sleep {marker} & sleep {marker} & echo started; wait"), "");
     activate(&window, "build");
@@ -324,9 +591,9 @@ pub(super) fn check_real_box() {
     let type_in = |text: &str| shell.feed_child(text.as_bytes());
     let shows = |text: &str| pump_until(|| terminal_text(&shell).replace('\n', "").contains(text), 5000);
     pump(500);
-    type_in("clear; echo at $PWD; echo $TERM $(tput colors) on $CONTAINER_ID$(uname -n | cut -c1-3)\n");
+    type_in("clear; echo at $PWD; echo $TERM $(tput colors) on $CONTAINER_ID\n");
     assert!(shows(&format!("at {}", project.display())), "{}", terminal_text(&shell));
-    assert!(shows("xterm-256color 256 on"), "{}", terminal_text(&shell));
+    assert!(shows(&format!("xterm-256color 256 on {}", real.name)), "{}", terminal_text(&shell));
     for (width, height) in [(1100, 900), (800, 700)] {
         window.set_default_size(width, height);
         pump(400);

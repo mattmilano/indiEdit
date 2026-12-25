@@ -182,32 +182,72 @@ pub fn load_overrides(path: &Path) -> Overrides {
     }
 }
 
+/// The servers that would do for a language.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Candidates {
+    /// Commands to try, in order of preference.
+    commands: Vec<Vec<String>>,
+    /// Whether they are indiEdit's own definitions.
+    own: bool,
+    language_id: String,
+    root_markers: Vec<String>,
+}
+
+impl Candidates {
+    /// The programs to look for.
+    pub fn programs(&self) -> Vec<&str> {
+        self.commands.iter().map(|c| c[0].as_str()).collect()
+    }
+
+    /// The outcome of having looked: which of them was found first, and its
+    /// full path.
+    pub fn found(&self, found: Option<(usize, String)>) -> Lookup {
+        let Some((command, path)) = found.and_then(|(n, path)| Some((self.commands.get(n)?, path))) else {
+            return Lookup::NotInstalled(self.commands.iter().map(|c| c[0].clone()).collect());
+        };
+        let name = Path::new(&command[0]).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let mut command = command.clone();
+        command[0] = path;
+        Lookup::Found(Server {
+            name,
+            command,
+            language_id: self.language_id.clone(),
+            root_markers: self.root_markers.clone(),
+            builtin: self.own,
+        })
+    }
+}
+
 /// Find the server for a document in `language` (a GtkSourceView id),
 /// looking for programs in `search_path` (as in `$PATH`).
 pub fn find(language: &str, overrides: &Overrides, search_path: &[PathBuf]) -> Lookup {
+    match candidates(language, overrides) {
+        Ok(candidates) => candidates.found(candidates.programs().iter().enumerate().find_map(|(n, program)| {
+            which_in(program, search_path).map(|path| (n, path.to_string_lossy().to_string()))
+        })),
+        Err(none) => none,
+    }
+}
+
+/// The servers there could be for `language`, or why there is none to look
+/// for ([`Lookup::Disabled`] or [`Lookup::Unknown`]).
+pub fn candidates(language: &str, overrides: &Overrides) -> Result<Candidates, Lookup> {
     let builtin = BUILTIN.iter().find(|b| b.languages.contains(&language));
     let custom = overrides.get(language);
     if custom.and_then(|c| c.enabled) == Some(false) {
-        return Lookup::Disabled;
+        return Err(Lookup::Disabled);
     }
     let language_id = builtin.map(|b| b.language_id).unwrap_or(language).to_string();
     let root_markers: Vec<String> = builtin.map(|b| b.roots.iter().map(|r| r.to_string()).collect()).unwrap_or_default();
 
-    let (candidates, own): (Vec<Vec<String>>, bool) = match custom.and_then(|c| c.command.clone()) {
+    let (commands, own): (Vec<Vec<String>>, bool) = match custom.and_then(|c| c.command.clone()) {
         Some(command) if !command.is_empty() => (vec![command], false),
         _ => match builtin {
             Some(b) => (b.servers.iter().map(|s| s.iter().map(|a| a.to_string()).collect()).collect(), true),
-            None => return Lookup::Unknown,
+            None => return Err(Lookup::Unknown),
         },
     };
-    for mut command in candidates.clone() {
-        if let Some(program) = which_in(&command[0], search_path) {
-            let name = Path::new(&command[0]).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-            command[0] = program.to_string_lossy().to_string();
-            return Lookup::Found(Server { name, command, language_id, root_markers, builtin: own });
-        }
-    }
-    Lookup::NotInstalled(candidates.into_iter().map(|c| c[0].clone()).collect())
+    Ok(Candidates { commands, own, language_id, root_markers })
 }
 
 /// The folder a server should work in for `file`: the nearest folder above

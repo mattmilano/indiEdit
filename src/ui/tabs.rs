@@ -263,12 +263,13 @@ impl TabView {
 
     fn find_tab_by_path(&self, path: &Path) -> Option<gtk4::Widget> {
         let paths = self.imp().file_paths.borrow();
-        for (widget, p) in paths.iter() {
-            if p == path {
-                return Some(widget.clone());
-            }
+        if let Some((widget, _)) = paths.iter().find(|(_, p)| p.as_path() == path) {
+            return Some(widget.clone());
         }
-        None
+        // The same file by another name: where /home is a link to /var/home,
+        // a language server may say one for the other.
+        let real = path.canonicalize().ok()?;
+        paths.iter().find(|(_, p)| p.canonicalize().is_ok_and(|p| p == real)).map(|(widget, _)| widget.clone())
     }
 
     pub fn focus_file(&self, path: &Path) {

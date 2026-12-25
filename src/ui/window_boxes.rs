@@ -113,6 +113,7 @@ impl MainWindow {
             return;
         }
         self.update_tools_button();
+        crate::lsp::manager().place_changed(folder, self.current_editor().as_ref());
     }
 
     fn start_box(&self, target: &Target) {
@@ -150,7 +151,10 @@ impl MainWindow {
                 drop(waiting);
                 let Some(window) = window.upgrade() else { return };
                 let problem = match ready {
-                    Ok(()) => break Ok(target),
+                    Ok(()) => {
+                        crate::lsp::manager().box_ready(&target);
+                        break Ok(target);
+                    }
                     Err(Problem::Cancelled) => break Err(Problem::Cancelled),
                     Err(problem) => problem,
                 };
@@ -242,6 +246,54 @@ impl MainWindow {
             Ok(n) => answer_for(buttons.get(n as usize).copied().unwrap_or("Cancel")),
             Err(_) => Answer::Cancel,
         }
+    }
+
+    /// What a click on the language server's name shows: every problem it
+    /// and the others report; or, when the project's box has no server for
+    /// the document, that, with a terminal there to install one from.
+    pub(crate) fn show_server_status(&self) {
+        let missing = self.current_editor().and_then(|e| crate::lsp::manager().missing_in_box(&e));
+        let Some((target, names)) = missing else {
+            self.show_problems();
+            return;
+        };
+        self.offer_terminal(
+            &target,
+            &format!("No Language Server in \u{201c}{}\u{201d}", target.label()),
+            &format!(
+                "None of these is installed there: {}. Once one is, use Code \u{25b8} Restart Language Server.",
+                names.join(", ")
+            ),
+        );
+    }
+
+    /// Say that something isn't installed in the box `target`, and offer to
+    /// open a terminal there. Nothing is installed by itself.
+    pub(super) fn offer_terminal(&self, target: &Target, title: &str, detail: &str) {
+        let open = format!("Open a Terminal in {}", target.label());
+        let window = self.downgrade();
+        let answer = move |n: usize| {
+            if let (1, Some(window)) = (n, window.upgrade()) {
+                window.new_terminal();
+            }
+        };
+        #[cfg(test)]
+        {
+            super::main_window::SHOWN_MESSAGES.with(|m| m.borrow_mut().push(format!("{title}: {detail}")));
+            if let Some(n) = ANSWERS.with(|a| a.borrow_mut().pop_front()) {
+                answer(n);
+                return;
+            }
+        }
+        let dialog = gtk4::AlertDialog::builder()
+            .modal(true)
+            .message(title)
+            .detail(detail)
+            .buttons(["Close", open.as_str()])
+            .cancel_button(0)
+            .default_button(1)
+            .build();
+        dialog.choose(Some(self), gio::Cancellable::NONE, move |result| answer(result.unwrap_or(0) as usize));
     }
 
     /// Open a terminal where the current project's tools run, in its folder.
