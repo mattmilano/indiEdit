@@ -9,12 +9,13 @@
 
 use super::protocol::{self, Capabilities};
 use super::servers::Server;
+use crate::execution::{self, Job, Request, Target};
 use serde_json::{json, Value};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::rc::{Rc, Weak};
 use std::sync::{mpsc, Arc, Mutex};
 
@@ -61,7 +62,7 @@ pub struct Client {
     id: u64,
     pub server: Server,
     pub root: PathBuf,
-    group: i32,
+    job: Job,
     writer: mpsc::Sender<Vec<u8>>,
     next_request: Cell<i64>,
     pending: RefCell<HashMap<i64, Callback>>,
@@ -92,20 +93,12 @@ const KEPT_ERROR_LINES: usize = 20;
 impl Client {
     /// Start `server` for the project at `root` and begin initializing it.
     pub fn start(server: Server, root: &Path) -> io::Result<Rc<Client>> {
-        use std::os::unix::process::CommandExt;
         static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
-        let mut child = Command::new(&server.command[0])
-            .args(&server.command[1..])
-            .current_dir(root)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            // Its own process group, so stopping it stops its helpers too.
-            .process_group(0)
-            .spawn()?;
-        let group = child.id() as i32;
+        let (mut child, job) = execution::start(&Target::Host, &Request::new(&server.command, root), |command| {
+            command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        })?;
         let mut stdin = child.stdin.take().expect("piped stdin");
         let stdout = child.stdout.take().expect("piped stdout");
         let stderr = child.stderr.take().expect("piped stderr");
@@ -159,7 +152,7 @@ impl Client {
             id,
             server,
             root: root.to_path_buf(),
-            group,
+            job,
             writer,
             next_request: Cell::new(1),
             pending: RefCell::new(HashMap::new()),
@@ -422,13 +415,11 @@ impl Client {
             self.write(&json!({ "jsonrpc": "2.0", "method": "exit" }));
         }
         self.state.set(State::Stopped);
-        let group = self.group;
+        let job = self.job.clone();
         // Give it a moment to exit by itself, then end it and its helpers.
         std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(500));
-            unsafe {
-                libc::killpg(group, libc::SIGTERM);
-            }
+            job.stop();
         });
     }
 }

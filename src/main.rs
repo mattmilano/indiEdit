@@ -3,6 +3,7 @@ mod config;
 mod debug;
 mod scripts;
 mod editor;
+mod execution;
 mod lsp;
 mod ui;
 mod updates;

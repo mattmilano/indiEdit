@@ -3,13 +3,14 @@
 //! warnings in it into links to the source.
 
 use crate::editor::build::{self, Diagnostic, Severity};
+use crate::execution::{self, Job, Request, Target};
 use gtk4::glib;
 use gtk4::prelude::*;
 use std::cell::RefCell;
 use std::io::{self, BufRead, BufReader};
 use std::os::fd::{FromRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::rc::Rc;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -27,32 +28,20 @@ pub enum ProcessEvent {
 
 /// Start `command` with `sh` in `dir`, in a process group of its own so that
 /// stopping it also stops whatever it started. Its output and error output
-/// arrive merged, in the order written, as [`ProcessEvent`]s; the returned
-/// id is the process group's.
-pub fn spawn_command(command: &str, dir: &Path) -> io::Result<(i32, mpsc::Receiver<ProcessEvent>)> {
-    use std::os::unix::process::CommandExt;
-
+/// arrive merged, in the order written, as [`ProcessEvent`]s.
+pub fn spawn_command(command: &str, dir: &Path) -> io::Result<(Job, mpsc::Receiver<ProcessEvent>)> {
     // One pipe for both outputs keeps them in order.
     let mut fds = [0; 2];
     if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
         return Err(io::Error::last_os_error());
     }
     let (reader, writer) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
-    let mut child = {
-        let errors = writer.try_clone()?;
-        let mut cmd = Command::new("/bin/sh");
-        cmd.arg("-c")
-            .arg(command)
-            .current_dir(dir)
-            .stdin(Stdio::null())
-            .stdout(Stdio::from(writer))
-            .stderr(Stdio::from(errors))
-            .process_group(0);
-        cmd.spawn()?
-        // `cmd`, holding this process's copies of the write end, is dropped
-        // here, so the reader sees end-of-file when the command finishes.
-    };
-    let group = child.id() as i32;
+    let errors = writer.try_clone()?;
+    // This process's copies of the write end are closed once the command has
+    // started, so the reader sees end-of-file when it finishes.
+    let (mut child, job) = execution::start(&Target::Host, &Request::new(["/bin/sh", "-c", command], dir), |cmd| {
+        cmd.stdin(Stdio::null()).stdout(Stdio::from(writer)).stderr(Stdio::from(errors));
+    })?;
 
     let (sender, receiver) = mpsc::channel();
     std::thread::Builder::new().name("build".into()).spawn(move || {
@@ -73,16 +62,7 @@ pub fn spawn_command(command: &str, dir: &Path) -> io::Result<(i32, mpsc::Receiv
         let code = child.wait().ok().and_then(|status| status.code());
         let _ = sender.send(ProcessEvent::Exited(code));
     })?;
-    Ok((group, receiver))
-}
-
-/// Stop a process group started by [`spawn_command`].
-pub fn stop_group(group: i32) {
-    if group > 0 {
-        unsafe {
-            libc::killpg(group, libc::SIGTERM);
-        }
-    }
+    Ok((job, receiver))
 }
 
 /// A diagnostic whose file was found.
@@ -93,7 +73,7 @@ pub struct Found {
 }
 
 struct Running {
-    group: i32,
+    job: Job,
     poll: glib::SourceId,
     stopping: bool,
 }
@@ -253,18 +233,19 @@ impl BuildOutput {
         let mut end = buffer.end_iter();
         buffer.insert_with_tags_by_name(&mut end, &format!("$ {}\n", command), &["command"]);
 
-        let (group, events) = spawn_command(command, root)?;
+        let (job, events) = spawn_command(command, root)?;
+        let orphan = job.clone();
         let weak = Rc::downgrade(self);
         let poll = glib::timeout_add_local(POLL_INTERVAL, move || match weak.upgrade() {
             Some(output) => output.collect(&events),
             None => {
-                stop_group(group);
+                orphan.stop();
                 glib::ControlFlow::Break
             }
         });
         *self.state.borrow_mut() = State {
             root: root.to_path_buf(),
-            running: Some(Running { group, poll, stopping: false }),
+            running: Some(Running { job, poll, stopping: false }),
             started: Some(Instant::now()),
             ..State::default()
         };
@@ -277,7 +258,7 @@ impl BuildOutput {
     pub fn stop(&self) {
         if let Some(running) = self.state.borrow_mut().running.as_mut() {
             running.stopping = true;
-            stop_group(running.group);
+            running.job.stop();
             self.status.set_text("Stopping\u{2026}");
         }
         self.stop_button.set_sensitive(false);
@@ -286,7 +267,7 @@ impl BuildOutput {
     /// Stop the build in progress and stop listening to it.
     fn abandon(&self) {
         if let Some(running) = self.state.borrow_mut().running.take() {
-            stop_group(running.group);
+            running.job.stop();
             running.poll.remove();
         }
     }
@@ -458,7 +439,7 @@ impl BuildOutput {
 impl Drop for BuildOutput {
     fn drop(&mut self) {
         if let Some(running) = self.state.get_mut().running.take() {
-            stop_group(running.group);
+            running.job.stop();
         }
     }
 }
@@ -506,9 +487,9 @@ mod tests {
     fn stopping_ends_everything_the_command_started() {
         // A marker no other process would have.
         let marker = format!("sleep 3{}.5", std::process::id() % 10_000);
-        let (group, events) = spawn_command(&format!("{marker} & {marker}; wait"), Path::new("/")).unwrap();
+        let (job, events) = spawn_command(&format!("{marker} & {marker}; wait"), Path::new("/")).unwrap();
         std::thread::sleep(Duration::from_millis(200));
-        stop_group(group);
+        job.stop();
         let mut exited = None;
         while let Ok(event) = events.recv_timeout(Duration::from_secs(5)) {
             if let ProcessEvent::Exited(code) = event {
@@ -517,7 +498,7 @@ mod tests {
             }
         }
         assert_eq!(exited, Some(None), "the shell should end by the signal");
-        let left = Command::new("pgrep").args(["-f", &marker]).output().unwrap();
+        let left = std::process::Command::new("pgrep").args(["-f", &marker]).output().unwrap();
         assert!(left.stdout.is_empty(), "left running: {}", String::from_utf8_lossy(&left.stdout));
     }
 

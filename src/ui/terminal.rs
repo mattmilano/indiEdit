@@ -1,3 +1,4 @@
+use crate::execution::{self, Job, Request, Target};
 use glib::subclass::prelude::ObjectSubclassIsExt;
 use gtk4::prelude::*;
 use gtk4::glib;
@@ -91,7 +92,9 @@ impl TerminalPanel {
             notebook.append_page(&scrolled, Some(&label));
 
             let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".to_string());
-            let argv = [shell.as_str()];
+            let start = execution::in_terminal(&Target::Host, &Request::new([shell], std::path::Path::new("")));
+            let argv = words(&start.argv);
+            let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
 
             terminal.spawn_async(
                 vte4::PtyFlags::DEFAULT,
@@ -175,14 +178,16 @@ impl TerminalPanel {
             };
             terminal.feed(format!("\r\n\x1b[1m[{}]\x1b[0m\r\n", message).as_bytes());
             if let Some(panel) = panel.upgrade() {
-                panel.imp().run_group.set(0);
+                panel.imp().run_job.take();
             }
         });
 
         // The command's file names are quoted for a POSIX shell, which a
         // user's own shell (fish, csh) may read differently. Build runs
         // with /bin/sh too.
-        let argv = ["/bin/sh", "-c", command];
+        let start = execution::in_terminal(&Target::Host, &Request::new(["/bin/sh", "-c", command], dir));
+        let argv = words(&start.argv);
+        let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
         let dir = dir.to_string_lossy().to_string();
         let panel = self.downgrade();
         terminal.spawn_async(
@@ -195,11 +200,9 @@ impl TerminalPanel {
             -1,
             gtk4::gio::Cancellable::NONE,
             move |result| match result {
-                // VTE starts the program in a new session, so its process id
-                // is also its process group's.
                 Ok(pid) => {
                     if let Some(panel) = panel.upgrade() {
-                        panel.imp().run_group.set(pid.0);
+                        panel.imp().run_job.replace(Some(start.started(pid.0)));
                     }
                 }
                 Err(e) => log::error!("Could not run the program: {}", e),
@@ -222,13 +225,14 @@ impl TerminalPanel {
 
     /// Stop the program started by [`Self::run_program`], if it is running.
     pub fn stop_program(&self) {
-        let group = self.imp().run_group.replace(0);
-        crate::ui::build_panel::stop_group(group);
+        if let Some(job) = self.imp().run_job.take() {
+            job.stop();
+        }
     }
 
     /// Whether a program started by [`Self::run_program`] is still running.
     pub fn program_running(&self) -> bool {
-        self.imp().run_group.get() > 0
+        self.imp().run_job.borrow().is_some()
     }
 
     /// The Run tab's terminal, for tests.
@@ -254,6 +258,11 @@ impl Default for TerminalPanel {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// The words of a command, as the terminal takes them.
+fn words(argv: &[std::ffi::OsString]) -> Vec<String> {
+    argv.iter().map(|word| word.to_string_lossy().to_string()).collect()
 }
 
 /// `command` as the Run tab shows it above the program's output: control
@@ -300,8 +309,8 @@ mod imp {
         /// The Run tab, and its terminal.
         pub run_page: RefCell<Option<gtk4::ScrolledWindow>>,
         pub run_terminal: RefCell<Option<Terminal>>,
-        /// The running program's process group, or 0.
-        pub run_group: std::cell::Cell<i32>,
+        /// The program running in the Run tab.
+        pub run_job: RefCell<Option<Job>>,
     }
 
     #[glib::object_subclass]

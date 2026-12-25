@@ -5,13 +5,14 @@
 //! Writing happens on a thread of its own, reading on another; messages are
 //! handled on the main loop in the order they arrived.
 
+use crate::execution::{self, Job, Request, Target};
 use crate::lsp::protocol::{encode_message, read_message};
 use serde_json::{json, Value};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::rc::{Rc, Weak};
 use std::sync::{mpsc, Arc, Mutex};
 
@@ -25,7 +26,7 @@ type EventHandler = Box<dyn Fn(&str, &Value)>;
 
 pub struct Client {
     id: u64,
-    group: i32,
+    job: Job,
     writer: mpsc::Sender<Vec<u8>>,
     next_seq: Cell<i64>,
     pending: RefCell<HashMap<i64, Reply>>,
@@ -45,20 +46,11 @@ const KEPT_ERROR_LINES: usize = 20;
 impl Client {
     /// Start the adapter `command` in `dir`.
     pub fn start(command: &[String], dir: &Path) -> io::Result<Rc<Client>> {
-        use std::os::unix::process::CommandExt;
         static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let id = NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let (program, args) = command.split_first().ok_or_else(|| io::Error::other("no adapter command"))?;
-        let mut child = Command::new(program)
-            .args(args)
-            .current_dir(dir)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            // Its own process group, so stopping it stops the program too.
-            .process_group(0)
-            .spawn()?;
-        let group = child.id() as i32;
+        let (mut child, job) = execution::start(&Target::Host, &Request::new(command, dir), |command| {
+            command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        })?;
         let mut stdin = child.stdin.take().expect("piped stdin");
         let stdout = child.stdout.take().expect("piped stdout");
         let stderr = child.stderr.take().expect("piped stderr");
@@ -105,7 +97,7 @@ impl Client {
         })?;
         let client = Rc::new(Client {
             id,
-            group,
+            job,
             writer,
             next_seq: Cell::new(1),
             pending: RefCell::new(HashMap::new()),
@@ -215,7 +207,7 @@ impl Client {
     /// Stop the adapter and everything it started.
     pub fn kill(&self) {
         if !self.exited.get() {
-            crate::ui::build_panel::stop_group(self.group);
+            self.job.stop();
         }
     }
 }

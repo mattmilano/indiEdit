@@ -3,6 +3,7 @@
 //! on a thread of its own so the editor stays responsive.
 
 use super::Command;
+use crate::execution::{self, Request, Target};
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -122,23 +123,20 @@ fn python_without_script(program: &[String]) -> bool {
 /// on its standard input, waiting at most `limit`. Blocks: call it on a
 /// thread of its own.
 pub fn run_blocking(program: &[String], context: &Context, input: Option<&str>, limit: Duration) -> Result<Finished, String> {
-    use std::os::unix::process::CommandExt;
-    let (first, rest) = program.split_first().ok_or("nothing to run")?;
-    let mut child = std::process::Command::new(first);
+    let first = program.first().ok_or("nothing to run")?;
+    let dir = folder(context);
+    let mut request = Request::new(program, &dir);
     if python_without_script(program) {
-        child.env("PYTHONSAFEPATH", "1");
+        request.env.push(("PYTHONSAFEPATH".into(), "1".into()));
     }
-    let mut child = child
-        .args(rest)
-        .current_dir(folder(context))
-        .envs(environment(context))
-        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        // Its own process group, so running too long stops all of it.
-        .process_group(0)
-        .spawn()
-        .map_err(|e| format!("{} could not be run: {}", first, e))?;
+    request.env.extend(environment(context).into_iter().map(|(name, value)| (name.into(), value.into())));
+    let (mut child, job) = execution::start(&Target::Host, &request, |command| {
+        command
+            .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+    })
+    .map_err(|e| format!("{} could not be run: {}", first, e))?;
     if let (Some(text), Some(mut stdin)) = (input, child.stdin.take()) {
         let text = text.to_string();
         // A thread of its own: a command may print before reading it all.
@@ -160,9 +158,7 @@ pub fn run_blocking(program: &[String], context: &Context, input: Option<&str>, 
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) if started.elapsed() > limit => {
-                unsafe {
-                    libc::killpg(child.id() as i32, libc::SIGKILL);
-                }
+                job.kill();
                 let _ = child.wait();
                 return Err(format!("it took longer than {} seconds, so it was stopped", limit.as_secs()));
             }

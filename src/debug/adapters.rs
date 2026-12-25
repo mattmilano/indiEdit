@@ -3,6 +3,7 @@
 //! built from C, C++, Rust and the like; debugpy for Python; Delve for Go.
 //! And the launch settings kept for each project.
 
+use crate::execution::{probe, Target};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -75,19 +76,14 @@ fn found(program: &str) -> bool {
 
 /// GDB's major version, if it is installed.
 fn gdb_version() -> Option<u32> {
-    let output = std::process::Command::new("gdb").arg("--version").output().ok()?;
+    let output = probe(&Target::Host, &["gdb", "--version"])?;
     let first = String::from_utf8_lossy(&output.stdout).lines().next()?.to_string();
     // "GNU gdb (Debian 16.3-1) 16.3": the last word.
     first.split_whitespace().last()?.split('.').next()?.parse().ok()
 }
 
 fn has_debugpy(python: &str) -> bool {
-    std::process::Command::new(python)
-        .args(["-c", "import debugpy"])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
+    probe(&Target::Host, &[python, "-c", "import debugpy"]).is_some_and(|output| output.status.success())
 }
 
 /// The debugger for `program` (a Python file, a Go package, or a program
