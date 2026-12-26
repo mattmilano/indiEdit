@@ -64,7 +64,8 @@ fn question() -> String {
 
 /// Whether a process runs that was started with the number `marker`.
 fn runs(marker: &str) -> bool {
-    let found = std::process::Command::new("pgrep").args(["-f", &format!("^sleep {marker}$")]).output().unwrap();
+    let mut pgrep = crate::execution::host::command("pgrep", Path::new("/"), &[]);
+    let found = pgrep.args(["-f", &format!("^sleep {marker}$")]).output().unwrap();
     !found.stdout.is_empty()
 }
 
@@ -785,4 +786,141 @@ pub(super) fn check_real_box() {
     window.close_without_asking();
     assert!(pump_until(|| !runs(&marker), 5000), "left running in the box after closing");
     assert!(question().is_empty());
+}
+
+/// The window in a real Flatpak, when the tests run in one: this computer's
+/// compiler, shell, Git, language server, debugger and dictionaries, none of
+/// which the Flatpak has.
+pub(super) fn check_real_flatpak() {
+    use crate::execution::host;
+    use vte4::prelude::TerminalExt;
+    if !host::is_outside() {
+        return;
+    }
+    let tree = TempTree::new(&[]);
+    crate::config::use_config_dir(tree.path().join("config"));
+    let outside = |line: &str| {
+        let said = host::command("sh", tree.path(), &[]).args(["-c", line]).output().unwrap();
+        assert!(said.status.success(), "{line}: {}", String::from_utf8_lossy(&said.stderr));
+        String::from_utf8_lossy(&said.stdout).trim().to_string()
+    };
+    for program in ["gcc", "git", "clangd", "gdb"] {
+        assert!(!Path::new("/usr/bin").join(program).exists(), "the Flatpak has its own {program}");
+        println!("{program}: {:?}", crate::execution::programs::which(program));
+    }
+    let dictionaries = crate::editor::spelling::dictionary_folders();
+    println!("dictionaries in {:?}", crate::editor::spelling::installed_in(&dictionaries).first().map(|d| d.aff.clone()));
+    assert_eq!(host::user_folder("XDG_CONFIG_HOME", ".config"), Some(dirs::home_dir().unwrap().join(".config")));
+
+    let text = "#include <stdio.h>\nint twice(int n) {\n  int m = n * 2;\n  return m;\n}\nint main(void) {\n  printf(\"said %d\\n\", twice(21));\n  return 0;\n}\n";
+    tree.write("app/main.c", text);
+    tree.write("app/compile_flags.txt", "-Wall\n");
+    let project = tree.path().join("app");
+    outside("cd app && git init -q -b trunk && git add . && git -c user.name=T -c user.email=t@example.com commit -qm one");
+    let app = crate::app::IndiEditApp::new("com.indomitusgroup.indiedit.realflatpak");
+    app.set_flags(gtk4::gio::ApplicationFlags::NON_UNIQUE);
+    app.register(gtk4::gio::Cancellable::NONE).unwrap();
+    let window = MainWindow::new(&app, &Settings { session_restore: false, ..Settings::default() });
+    window.set_default_size(1100, 760);
+    window.present();
+    crate::lsp::manager().use_servers_in(crate::execution::programs::search_path());
+    window.open_file(&project.join("main.c"));
+    let editor = window.current_editor().unwrap();
+    question();
+    let note = || crate::lsp::manager().status(&editor).unwrap_or_default();
+    assert!(pump_until(|| note() == "clangd", 20_000), "{}", note());
+    assert_eq!(crate::editor::git::branch(&project).as_deref(), Some("trunk"));
+
+    // Go to Definition into this computer's headers.
+    let buffer = editor.text_buffer().unwrap();
+    buffer.place_cursor(&buffer.iter_at_line_offset(6, 4).unwrap());
+    activate(&window, "go-to-definition");
+    let header = Path::new("/run/host/usr/include/stdio.h").to_path_buf();
+    assert!(pump_until(|| window.open_paths().contains(&header), 10_000), "{:?} {}", window.open_paths(), window.status_bar_for_test().notice_text());
+    // So is a system file.
+    window.open_file(Path::new("/etc/passwd"));
+    assert_eq!(window.current_editor().unwrap().text().trim(), outside("cat /etc/passwd"));
+    window.open_file(&project.join("main.c"));
+
+    set_commands(&project, "gcc -g -o main %f && ./main && echo $SHELL $container", "");
+    let started = std::time::Instant::now();
+    let built = build(&window);
+    println!("built in {:?}: {}", started.elapsed(), built.status);
+    assert!(built.output.ends_with(&format!("\nsaid 42\n{}\n", outside("echo $SHELL"))), "{}\n{}", built.status, built.output);
+    set_commands(&project, "gcc -c missing.c", "");
+    assert!(build(&window).status.starts_with("Build failed (exit code 1)"), "{}", build_now(&window).status);
+    let marker = format!("6{:05}.35", std::process::id() * 1000 % 90_000 + (started.elapsed().subsec_micros() % 1000));
+    set_commands(&project, &format!("sleep {marker} & sleep {marker} & echo started; wait"), &format!("echo running; sleep {marker}"));
+    activate(&window, "build");
+    assert!(pump_until(|| build_now(&window).output.ends_with("started\n"), 10_000));
+    assert!(runs(&marker));
+    activate(&window, "stop");
+    let output = window.imp().build_output.borrow().clone().unwrap();
+    assert!(pump_until(|| !output.is_running(), 10_000));
+    assert_eq!(output.status.text(), "Build stopped.");
+    assert!(pump_until(|| !runs(&marker), 3000), "left running outside");
+    window.apply_filter("cat > /dev/null; echo \"$INDIEDIT_FILE_NAME $(command -v gcc)\"");
+    assert!(pump_until(|| editor.text() == "main.c /usr/bin/gcc\n", 10_000), "{:?}", editor.text());
+    buffer.undo();
+    assert_eq!(editor.text(), text);
+
+    // GDB, on the breakpoint, with the program left when it is stopped.
+    editor.toggle_breakpoint_at(3);
+    let launch = Launch { program: "main".into(), build_first: false, ..Default::default() };
+    window.launch_debugger(project.clone(), launch.clone());
+    status_is(&window, paused, "not paused");
+    assert_eq!(editor.execution_line(), Some(4));
+    activate(&window, "debug-stop");
+    status_is(&window, |s| s.is_none(), "not stopped");
+
+    // The terminal the panel starts with is a full one.
+    let panel = window.imp().terminal.borrow().clone().unwrap();
+    panel.set_visible(true);
+    pump(300);
+    window.new_terminal();
+    pump(800);
+    let shell = panel.last_terminal_for_test();
+    let type_in = |text: &str| shell.feed_child(text.as_bytes());
+    let shows = |text: &str| pump_until(|| terminal_text(&shell).replace('\n', "").contains(text), 5000);
+    let expect = |text: &str| assert!(shows(text), "not {text:?}: {}", terminal_text(&shell));
+    type_in("clear; echo $TERM $(tput colors) $0 at $PWD; echo to-tty > /dev/tty; echo jobs $-\n");
+    expect("xterm-256color 256");
+    expect(&format!("at {}", dirs::home_dir().unwrap().display()));
+    expect("to-tty");
+    window.set_default_size(900, 700);
+    pump(400);
+    type_in("clear; echo size $(stty size)\n");
+    expect(&format!("size {} {}", shell.row_count(), shell.column_count()));
+    type_in("clear; sleep 300\n");
+    pump(400);
+    type_in("\x03");
+    pump(300);
+    type_in("echo ended with $?\n");
+    expect("ended with 130");
+    type_in("clear; sleep 301\n");
+    pump(400);
+    type_in("\x1a");
+    expect("Stopped");
+    type_in("kill -9 %1; clear\n");
+    pump(300);
+    type_in(&format!("sleep {marker}\n"));
+    assert!(pump_until(|| runs(&marker), 5000));
+
+    // All of it going when the window closes.
+    activate(&window, "build");
+    assert!(pump_until(|| build_now(&window).output.ends_with("started\n"), 10_000));
+    activate(&window, "run");
+    assert!(pump_until(|| panel.program_running(), 10_000));
+    let run = panel.run_terminal().unwrap();
+    assert!(pump_until(|| terminal_text(&run).contains("running"), 5000), "{}", terminal_text(&run));
+    window.launch_debugger(project.clone(), launch);
+    status_is(&window, paused, "not paused the second time");
+    window.close_without_asking();
+    drop((window, panel, shell, run));
+    assert!(pump_until(|| !runs(&marker), 5000), "left running outside after closing");
+    crate::lsp::manager().stop_all();
+    let program = project.join("main").display().to_string();
+    let left = || !host::command("pgrep", Path::new("/"), &[]).args(["-f", &format!("^{program}")]).output().unwrap().stdout.is_empty();
+    assert!(pump_until(|| !left(), 5000), "the debugged program is left running");
+    assert_eq!(question(), "");
 }

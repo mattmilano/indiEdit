@@ -1,4 +1,3 @@
-use crate::execution::boxes::Ending;
 use crate::execution::{self, Job, Request, Target};
 use glib::subclass::prelude::ObjectSubclassIsExt;
 use gtk4::prelude::*;
@@ -83,7 +82,8 @@ impl TerminalPanel {
 
     /// Open a terminal on this computer.
     fn add_terminal_tab(&self) {
-        let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".to_string());
+        // The session's own shell, also in a Flatpak, which names another.
+        let shell = execution::host::variable("SHELL").map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "/bin/bash".to_string());
         self.add_shell(&Target::Host, &[&shell], None);
     }
 
@@ -133,6 +133,7 @@ impl TerminalPanel {
             terminal: terminal.clone(),
             page: scrolled,
             target: target.clone(),
+            dir: dir.map(Path::to_path_buf).unwrap_or_default(),
             job: RefCell::new(None),
             touched: Cell::new(false),
             ended: Cell::new(false),
@@ -148,7 +149,7 @@ impl TerminalPanel {
             let Some(shell) = weak.upgrade() else { return };
             shell.ended.set(true);
             if let Some(job) = shell.job.take() {
-                if let Some(message) = did_not_run(&job, &shell.target) {
+                if let Some(message) = did_not_run(&job, &shell.target, &shell.dir) {
                     terminal.feed(format!("\r\n\x1b[1m[{}]\x1b[0m\r\n", message).as_bytes());
                 }
             }
@@ -251,10 +252,10 @@ impl TerminalPanel {
         let running: Rc<RefCell<Option<Job>>> = Rc::default();
         let panel = self.downgrade();
         let ended = running.clone();
-        let place = target.clone();
+        let (place, folder) = (target.clone(), dir.to_path_buf());
         terminal.connect_child_exited(move |terminal, status| {
             let job = ended.take();
-            let problem = job.as_ref().and_then(|job| did_not_run(job, &place));
+            let problem = job.as_ref().and_then(|job| did_not_run(job, &place, &folder));
             let message = if let Some(problem) = problem {
                 problem
             } else if job.is_some_and(|job| job.was_stopped()) {
@@ -358,6 +359,7 @@ pub struct Shell {
     terminal: Terminal,
     page: gtk4::ScrolledWindow,
     target: Target,
+    dir: std::path::PathBuf,
     job: RefCell<Option<Job>>,
     /// Whether the user has typed in it.
     touched: Cell<bool>,
@@ -376,9 +378,9 @@ fn spawn(terminal: &Terminal, target: &Target, request: &Request, started: impl 
     };
     let argv: Vec<String> = start.argv.iter().map(|word| word.to_string_lossy().to_string()).collect();
     let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
-    let dir = start.dir.as_ref().map(|dir| dir.to_string_lossy().to_string()).filter(|dir| !dir.is_empty());
+    let dir = start.dir.as_ref().map(|dir| dir.to_string_lossy().to_string());
     terminal.spawn_async(
-        vte4::PtyFlags::DEFAULT,
+        if start.leave_terminal { vte4::PtyFlags::NO_CTTY } else { vte4::PtyFlags::DEFAULT },
         dir.as_deref(),
         &argv,
         &[],
@@ -399,12 +401,12 @@ fn title_in(target: &Target, title: &str) -> String {
 }
 
 /// Why `job`, which has ended, never ran, if it didn't.
-fn did_not_run(job: &Job, target: &Target) -> Option<String> {
-    match job.ended() {
-        Ending::Ran => None,
-        Ending::NoFolder => Some(format!("The box \u{201c}{}\u{201d} doesn\u{2019}t have the project\u{2019}s folder.", target.label())),
-        Ending::NotStarted => Some(format!("Podman could not start it in the box \u{201c}{}\u{201d}.", target.label())),
+fn did_not_run(job: &Job, target: &Target, dir: &Path) -> Option<String> {
+    let mut problem = job.ended().problem(target, dir)?;
+    if let Some(first) = problem.get_mut(0..1) {
+        first.make_ascii_uppercase();
     }
+    Some(format!("{problem}."))
 }
 
 /// `command` as the Run tab shows it above the program's output: control

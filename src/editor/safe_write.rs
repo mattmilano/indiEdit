@@ -149,7 +149,7 @@ struct Backup {
 
 impl Backup {
     fn folder() -> PathBuf {
-        dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("indiedit").join("save-backups")
+        crate::execution::host::user_folder("XDG_CACHE_HOME", ".cache").unwrap_or_else(std::env::temp_dir).join("indiedit").join("save-backups")
     }
 
     /// Copy the file at `target`. Without a copy nothing is written: the

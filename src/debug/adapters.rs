@@ -3,8 +3,8 @@
 //! built from C, C++, Rust and the like; debugpy for Python; Delve for Go.
 //! And the launch settings kept for each project.
 
-use crate::execution::programs::{search_path, which_in};
-use crate::execution::{boxes, probe, Target};
+use crate::execution::programs::which;
+use crate::execution::{boxes, host, probe, Target};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -74,6 +74,9 @@ impl Adapter {
 
 /// Whether `program` can be run from the search path.
 fn found(program: &str) -> bool {
+    if host::is_outside() {
+        return which(program).is_some();
+    }
     std::env::var_os("PATH")
         .map(|paths| std::env::split_paths(&paths).any(|dir| dir.join(program).is_file()))
         .unwrap_or(false)
@@ -128,7 +131,7 @@ pub fn for_program(target: &Target, program: &Path) -> Result<Adapter, String> {
     if extension == "go" || go_package {
         // "go install" puts it in ~/go/bin, which PATH may leave out.
         let dlv = match target {
-            Target::Host => which_in("dlv", &search_path()).map(|path| path.to_string_lossy().to_string()),
+            Target::Host => which("dlv").map(|path| path.to_string_lossy().to_string()),
             Target::Box { .. } => locate(target, "dlv"),
         };
         return match dlv {

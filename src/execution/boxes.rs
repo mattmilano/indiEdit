@@ -5,15 +5,16 @@
 //! Everything here that asks Podman something waits for the answer, with a
 //! time limit: call it on a thread of its own.
 
-use super::programs::{search_path, search_path_from, which_in};
-use super::Request;
+use super::programs::{first_found, search_path_from, FIND};
+use super::recorded::{Place, Recorded};
+use super::{host, make_private, Request, Target};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::process::{Output, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -92,7 +93,7 @@ impl Problem {
 /// Where a program boxes need is, on this computer.
 #[cfg(not(test))]
 fn tool(name: &str) -> Option<PathBuf> {
-    which_in(name, &search_path())
+    super::programs::which(name)
 }
 
 /// In tests, only the stand-ins (see `stand_in`), never the real ones,
@@ -100,22 +101,35 @@ fn tool(name: &str) -> Option<PathBuf> {
 #[cfg(test)]
 fn tool(name: &str) -> Option<PathBuf> {
     if stand_in::REAL.load(Ordering::Relaxed) {
-        return which_in(name, &search_path());
+        return super::programs::which(name);
     }
     let folder = stand_in::FOLDER.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
-    which_in(name, &[folder])
+    super::programs::which_in(name, &[folder])
 }
 
 /// Whether this computer can have boxes.
 pub fn installed() -> bool {
-    tool("podman").is_some() && tool("distrobox").is_some()
+    let look = || tool("podman").is_some() && tool("distrobox").is_some();
+    if !host::is_outside() {
+        return look();
+    }
+    // Asking outside a Flatpak takes some milliseconds, and this is asked
+    // with every change of document.
+    static KNOWN: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
+    let mut known = KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    match *known {
+        Some((when, installed)) if when.elapsed() < Duration::from_secs(10) => installed,
+        _ => {
+            let installed = look();
+            *known = Some((Instant::now(), installed));
+            installed
+        }
+    }
 }
 
-/// Podman, to run from a folder that always exists.
-fn podman() -> Option<Command> {
-    let mut command = Command::new(tool("podman")?);
-    command.current_dir("/");
-    Some(command)
+/// Podman, by its full path.
+pub fn podman() -> Option<PathBuf> {
+    tool("podman")
 }
 
 enum Failure {
@@ -124,17 +138,15 @@ enum Failure {
     Failed(io::Error),
 }
 
-/// Run `command` to its end and collect what it says, for at most `limit`
-/// and until `cancel`: then it is ended, with its process group.
-fn run(mut command: Command, limit: Duration, cancel: &AtomicBool) -> Result<Output, Failure> {
-    use std::os::unix::process::CommandExt;
-    let mut child = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .process_group(0)
-        .spawn()
-        .map_err(Failure::Failed)?;
+/// Run `argv` to its end and collect what it says, for at most `limit` and
+/// until `cancel`: then it is ended, with all it started.
+fn run(argv: Vec<OsString>, limit: Duration, cancel: &AtomicBool) -> Result<Output, Failure> {
+    // From a folder that always exists.
+    let request = Request { argv, dir: Path::new("/"), env: Vec::new() };
+    let (mut child, job) = super::start(&Target::Host, &request, |command| {
+        command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    })
+    .map_err(Failure::Failed)?;
     let (done, finished) = std::sync::mpsc::channel();
     let collect = |pipe: Option<Box<dyn Read + Send>>| {
         let kept = Arc::new(Mutex::new(Vec::new()));
@@ -165,15 +177,15 @@ fn run(mut command: Command, limit: Duration, cancel: &AtomicBool) -> Result<Out
             None
         };
         if let Some(why) = stop {
-            unsafe {
-                libc::killpg(child.id() as i32, libc::SIGKILL);
-            }
+            job.kill();
             let _ = child.wait();
+            job.ended();
             return Err(why);
         }
         std::thread::sleep(nap);
         nap = (nap * 2).min(Duration::from_millis(50));
     };
+    job.ended();
     // The rest of what it said. A process it left running in the background
     // may hold the pipes open, so this doesn't wait for long.
     for _ in 0..2 {
@@ -193,9 +205,9 @@ fn last_words(output: &Output) -> String {
 
 /// Ask Podman something.
 fn ask(args: &[&str], cancel: &AtomicBool) -> Result<Output, Problem> {
-    let mut command = podman().ok_or(Problem::NoPodman)?;
-    command.args(args);
-    run(command, ANSWER_LIMIT, cancel).map_err(|failure| match failure {
+    let mut argv = vec![podman().ok_or(Problem::NoPodman)?.into_os_string()];
+    argv.extend(args.iter().map(OsString::from));
+    run(argv, ANSWER_LIMIT, cancel).map_err(|failure| match failure {
         Failure::Cancelled => Problem::Cancelled,
         Failure::TimedOut => Problem::Failed("Podman did not answer".into()),
         Failure::Failed(e) => Problem::Failed(format!("Podman could not be run: {e}")),
@@ -327,10 +339,10 @@ fn get_ready(name: &str, id: &str, dir: Option<&Path>, may_start: bool, cancel: 
         return Err(Problem::Failed(last_words(&answer)));
     };
     let shell = fact("SHELL").filter(|s| s.starts_with('/')).unwrap_or_else(|| "/bin/sh".into());
-    let records = [glib::user_runtime_dir(), glib::user_cache_dir()]
+    let records = [host::session_folder().ok(), host::user_folder("XDG_CACHE_HOME", ".cache").map(|dir| dir.join("indiedit"))]
         .into_iter()
-        .map(|dir| dir.join("indiedit"))
-        .find_map(|dir| make_private(&dir).ok().and_then(|()| place_in(&shared, &dir)).filter(|inside| *inside == dir))
+        .flatten()
+        .find(|dir| make_private(dir).is_ok() && has_folder(&shared, dir))
         .ok_or_else(|| Problem::NotShared(glib::user_runtime_dir()))?;
     clear_old_records(&records);
     let facts = Facts { name: name.to_string(), user, path, home: PathBuf::from(home), shell, shared, records };
@@ -343,13 +355,11 @@ fn get_ready(name: &str, id: &str, dir: Option<&Path>, may_start: bool, cancel: 
 /// its arguments through a shell. The box is known to exist, and
 /// `DBX_NON_INTERACTIVE` is taken out, so that it can never make one.
 fn start_box(id: &str, cancel: &AtomicBool) -> Result<(), Problem> {
-    let mut command = Command::new(tool("distrobox").ok_or(Problem::NoDistrobox)?);
-    command
-        .args(["enter", "--no-tty", "--name", id, "--", "true"])
-        .env("DBX_CONTAINER_MANAGER", "podman")
-        .env_remove("DBX_NON_INTERACTIVE")
-        .current_dir("/");
-    match run(command, START_LIMIT, cancel) {
+    let distrobox = tool("distrobox").ok_or(Problem::NoDistrobox)?;
+    let mut argv = ["env", "-u", "DBX_NON_INTERACTIVE", "DBX_CONTAINER_MANAGER=podman"].map(OsString::from).to_vec();
+    argv.push(distrobox.into());
+    argv.extend(["enter", "--no-tty", "--name", id, "--", "true"].map(OsString::from));
+    match run(argv, START_LIMIT, cancel) {
         Ok(output) if output.status.success() => Ok(()),
         Ok(output) => Err(Problem::Failed(last_words(&output))),
         Err(Failure::Cancelled) => Err(Problem::Cancelled),
@@ -358,15 +368,8 @@ fn start_box(id: &str, cancel: &AtomicBool) -> Result<(), Problem> {
     }
 }
 
-/// A folder of indiEdit's own for the session, that only the user can look
-/// into.
-pub fn own_folder() -> io::Result<PathBuf> {
-    let dir = glib::user_runtime_dir().join("indiedit");
-    make_private(&dir)?;
-    Ok(dir)
-}
-
-/// The folder for that the ready box `id` shares.
+/// The folder for the session's records and sockets that the ready box `id`
+/// has too.
 pub fn shared_folder(id: &str) -> Option<PathBuf> {
     Some(facts(id)?.records.clone())
 }
@@ -383,13 +386,6 @@ fn clear_old_records(folder: &Path) {
             let _ = std::fs::remove_file(file.path());
         }
     }
-}
-
-/// A folder only the user can look into.
-fn make_private(dir: &Path) -> io::Result<()> {
-    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
-    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
 }
 
 /// The folders of this computer a box has, by where they really are here,
@@ -409,6 +405,13 @@ fn shared_folders(details: &Value) -> Vec<(PathBuf, PathBuf)> {
         .collect()
 }
 
+/// Whether a box with the folders `shared` has indiEdit's own folder `dir`,
+/// by the same name. Compared by name: in a Flatpak, the session's folder is
+/// put together from others, and really elsewhere.
+fn has_folder(shared: &[(PathBuf, PathBuf)], dir: &Path) -> bool {
+    shared.iter().any(|(_, inside)| dir.starts_with(inside))
+}
+
 /// What `path` is called in a box that has the folders `shared`: the same,
 /// unless only its real path is there (`/var/home/me` for `/home/me`).
 fn place_in(shared: &[(PathBuf, PathBuf)], path: &Path) -> Option<PathBuf> {
@@ -426,75 +429,21 @@ fn place_in(shared: &[(PathBuf, PathBuf)], path: &Path) -> Option<PathBuf> {
 
 // ------------------------------------------------------- Running in a box --
 
-/// The line that starts a program in a box: it goes to the folder, writes
-/// down the process group it is in, and becomes the program. Its arguments
-/// are where to write, the folder, and the program with its own; nothing is
-/// pasted into the text.
-///
-/// Writing down fails if the file is there already: Stop was used before
-/// the program started, and it isn't started then.
-const START: &str = r#"r=$1 d=$2; shift 2
-note() { (umask 077; set -C; echo "$1" > "$r") 2>/dev/null; }
-cd -- "$d" 2>/dev/null || { note folder; exit 1; }
-read -r _ _ _ _ g _ < "/proc/$$/stat"
-note "$g" || exit 143
-exec "$@""#;
-
-/// Gives [`START`] a process group of its own, which it hasn't when Podman
-/// starts it without a terminal.
-const OWN_GROUP: &str = r#"s=$1; shift
-read -r _ _ _ _ g _ < "/proc/$$/stat"
-if [ "$g" != "$$" ] && command -v setsid >/dev/null 2>&1; then exec setsid /bin/sh -c "$s" "$0" "$@"; fi
-exec /bin/sh -c "$s" "$0" "$@""#;
-
-/// Signals a group from inside the box, as the user.
-const SIGNAL: &str = r#"kill "-$1" "-$2""#;
-
-/// Tells a terminal's shell, and what it has in front, that the terminal
-/// has gone, as the kernel does when one closes on this computer.
-const HANG_UP: &str = r#"read -r l < "/proc/$1/stat" || exit 0
-set -- "$1" ${l##*) }
-kill -HUP "-$1"; kill -CONT "-$1"
-[ "$7" -gt 1 ] && [ "$7" != "$1" ] && kill -HUP "-$7"
-exit 0"#;
-
-/// What stopping a program in a box needs.
-#[derive(Debug)]
-pub struct Inside {
-    id: String,
-    user: String,
-    /// Where the start line writes down its process group.
-    record: PathBuf,
-    stopped: AtomicBool,
-    ended: Arc<AtomicBool>,
-}
-
-/// How a program in a box came to its end.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Ending {
-    /// It ran (its exit code is its own), or was stopped.
-    Ran,
-    /// The box doesn't have the folder it was to run in.
-    NoFolder,
-    /// Podman could not start it: the box is gone, or has stopped.
-    NotStarted,
-}
-
 /// The command that runs `request` in the ready box `id`, on a terminal or
-/// on pipes, and what stopping it will need.
-pub fn command(id: &str, request: &Request, on_terminal: bool) -> io::Result<(Command, Inside)> {
-    static NEXT: AtomicU64 = AtomicU64::new(1);
+/// on pipes, and what stopping it will need. The variables `request` adds
+/// are named in it, and have to be in Podman's own environment.
+pub fn command(id: &str, request: &Request, on_terminal: bool) -> io::Result<(Vec<OsString>, Recorded)> {
     let facts = facts(id).ok_or_else(|| io::Error::other("the box isn\u{2019}t ready"))?;
-    let mut command = podman().ok_or_else(|| io::Error::other("Podman isn\u{2019}t installed"))?;
+    let podman = podman().ok_or_else(|| io::Error::other("Podman isn\u{2019}t installed"))?;
     let dir = place_in(&facts.shared, request.dir).unwrap_or_else(|| request.dir.to_path_buf());
-    let record = facts.records.join(format!("{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
 
-    command.args(["exec", "--interactive", "--user", &facts.user]);
+    let mut argv: Vec<OsString> = vec![podman.into()];
+    argv.extend(["exec", "--interactive", "--user", &facts.user].map(OsString::from));
     if on_terminal {
-        command.args(["--tty", "--detach-keys", ""]);
+        argv.extend(["--tty", "--detach-keys", ""].map(OsString::from));
     }
     // Named, not given: Podman takes the values from its own environment.
-    let mut names = passed_on(std::env::vars_os().map(|(name, _)| name));
+    let mut names = passed_on(host::environment().into_keys());
     if on_terminal {
         names.extend(["TERM", "COLORTERM", "VTE_VERSION"].map(OsString::from));
     }
@@ -502,25 +451,18 @@ pub fn command(id: &str, request: &Request, on_terminal: bool) -> io::Result<(Co
     names.sort();
     names.dedup();
     for name in names {
-        command.arg("--env").arg(name);
+        argv.extend(["--env".into(), name]);
     }
-    command.envs(request.env.iter().map(|(name, value)| (name, value)));
     // As Distrobox says it: its tools for use in a box ask for this.
-    command.arg("--env").arg(format!("CONTAINER_ID={}", facts.name));
-    command.arg("--env").arg(format!("PATH={}", facts.path)).arg(id);
-    if on_terminal {
-        command.args(["/bin/sh", "-c", START, "indiedit"]);
-    } else {
-        command.args(["/bin/sh", "-c", OWN_GROUP, "indiedit", START]);
-    }
-    command.arg(&record).arg(dir).args(&request.argv);
-    let inside =
-        Inside { id: id.to_string(), user: facts.user.clone(), record, stopped: AtomicBool::new(false), ended: Arc::default() };
-    Ok((command, inside))
+    let (id_there, path) = (format!("CONTAINER_ID={}", facts.name), format!("PATH={}", facts.path));
+    argv.extend(["--env", &id_there, "--env", &path, id].map(OsString::from));
+    let recorded = Recorded::new(Place::Box { id: id.to_string(), user: facts.user.clone() }, &facts.records);
+    argv.extend(recorded.line(&dir, &request.argv, on_terminal));
+    Ok((argv, recorded))
 }
 
-/// The variables of indiEdit's environment that programs in a box are given
-/// too: all but those that describe this computer rather than the user or
+/// The variables of the session's environment that programs in a box are
+/// given too: all but those that describe this computer rather than the user or
 /// the session, which the box has its own values for.
 fn passed_on(names: impl Iterator<Item = OsString>) -> Vec<OsString> {
     const OWN: &[&str] = &[
@@ -542,127 +484,6 @@ fn passed_on(names: impl Iterator<Item = OsString>) -> Vec<OsString> {
         .collect()
 }
 
-/// What a signal is called, for the `kill` in a box.
-fn signal_name(signal: i32) -> &'static str {
-    match signal {
-        libc::SIGKILL => "KILL",
-        _ => "TERM",
-    }
-}
-
-impl Inside {
-    /// Send `signal` to the program and all it started, from inside the box
-    /// (see the top of [`super`]). `client` is Podman's own process group,
-    /// ended if the box can't be reached.
-    pub fn signal(&self, signal: i32, client: i32) {
-        self.stopped.store(true, Ordering::Relaxed);
-        self.reach(&[SIGNAL, "indiedit", signal_name(signal)], client);
-    }
-
-    /// Tell the shell in a terminal that its terminal has closed.
-    pub fn hang_up(&self) {
-        self.stopped.store(true, Ordering::Relaxed);
-        self.reach(&[HANG_UP, "indiedit"], 0);
-    }
-
-    fn reach(&self, script: &[&str], client: i32) {
-        if self.ended.load(Ordering::Relaxed) || self.refuse_start() {
-            return;
-        }
-        let Some(group) = self.group() else { return };
-        let Some(mut command) = podman() else { return };
-        command.args(["exec", "--user", &self.user, &self.id, "/bin/sh", "-c"]).args(script).arg(group.to_string());
-        // Started here, not on the thread: when indiEdit is closing, the
-        // thread has no time left to.
-        match quietly(&mut command) {
-            Ok(mut child) => {
-                let ended = self.ended.clone();
-                std::thread::spawn(move || {
-                    let started = Instant::now();
-                    let reached = loop {
-                        match child.try_wait() {
-                            Ok(Some(status)) => break status.success(),
-                            Ok(None) if started.elapsed() < ANSWER_LIMIT => std::thread::sleep(Duration::from_millis(20)),
-                            _ => break false,
-                        }
-                    };
-                    if !reached && !ended.load(Ordering::Relaxed) {
-                        log::warn!("A program in a box could not be told to stop");
-                        end_client(client);
-                    }
-                });
-            }
-            Err(e) => {
-                log::warn!("Podman could not be run: {e}");
-                end_client(client);
-            }
-        }
-    }
-
-    /// Keep a program that hasn't started yet from starting, by writing in
-    /// its record's place. False if it has started.
-    fn refuse_start(&self) -> bool {
-        use std::os::unix::fs::OpenOptionsExt;
-        let record = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&self.record);
-        record.map(|mut file| file.write_all(b"stopped\n")).is_ok()
-    }
-
-    /// The process group the program wrote down.
-    fn group(&self) -> Option<i32> {
-        // It may be writing it just now.
-        for _ in 0..20 {
-            match std::fs::read_to_string(&self.record).ok()?.trim() {
-                "" => std::thread::sleep(Duration::from_millis(5)),
-                text => return text.parse().ok().filter(|group| *group > 1),
-            }
-        }
-        None
-    }
-
-    /// The program has ended: say how, and tidy up. After this it can't be
-    /// signalled, as its process group may be another's.
-    pub fn ended(&self) -> Ending {
-        self.ended.store(true, Ordering::Relaxed);
-        let record = std::fs::read_to_string(&self.record).ok();
-        let _ = std::fs::remove_file(&self.record);
-        match record.as_deref().map(str::trim) {
-            _ if self.stopped() => Ending::Ran,
-            Some("folder") => Ending::NoFolder,
-            Some(_) => Ending::Ran,
-            None => Ending::NotStarted,
-        }
-    }
-
-    pub fn stopped(&self) -> bool {
-        self.stopped.load(Ordering::Relaxed)
-    }
-}
-
-impl Drop for Inside {
-    /// Nobody waited for the program (its terminal closed): tidy up, unless
-    /// it hasn't started, when the record is what keeps it from starting.
-    fn drop(&mut self) {
-        if !self.ended.load(Ordering::Relaxed) && std::fs::read_to_string(&self.record).is_ok_and(|r| r.trim().parse::<i32>().is_ok()) {
-            let _ = std::fs::remove_file(&self.record);
-        }
-    }
-}
-
-/// Start a program whose input and output nobody uses, in a process group
-/// of its own.
-fn quietly(command: &mut Command) -> io::Result<Child> {
-    use std::os::unix::process::CommandExt;
-    command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0).spawn()
-}
-
-fn end_client(group: i32) {
-    if group > 1 {
-        unsafe {
-            libc::killpg(group, libc::SIGTERM);
-        }
-    }
-}
-
 /// The user's own shell in the ready box `id`.
 pub fn shell(id: &str) -> String {
     facts(id).map(|f| f.shell.clone()).unwrap_or_else(|| "/bin/sh".into())
@@ -677,18 +498,6 @@ pub fn probe(id: &str, argv: &[&str]) -> Option<Output> {
     ask(&args, &AtomicBool::new(false)).ok()
 }
 
-/// Prints the first of the programs named that is in one of the folders of
-/// `$1` (a search path), with its place in the list.
-const FIND: &str = r#"dirs=$1; shift; n=0; set -f
-for p do
-  case $p in
-    */*) [ -f "$p" ] && [ -x "$p" ] && printf 'INDIEDIT-FOUND=%s %s\n' "$n" "$p" && exit 0 ;;
-    *) IFS=:; for d in $dirs; do [ -f "$d/$p" ] && [ -x "$d/$p" ] && printf 'INDIEDIT-FOUND=%s %s\n' "$n" "$d/$p" && exit 0; done; unset IFS ;;
-  esac
-  n=$((n + 1))
-done
-exit 1"#;
-
 /// The first of `programs` installed in the ready box `id`: which one, and
 /// its full path there. They are looked for in the box's own `PATH` and the
 /// folders [`super::programs::search_path`] adds, never this computer's.
@@ -700,9 +509,7 @@ pub fn first_installed(id: &str, programs: &[&str]) -> Result<Option<(usize, Str
     let mut argv = vec!["/bin/sh", "-c", FIND, "indiedit", &dirs];
     argv.extend(programs);
     let answer = probe(id, &argv).ok_or_else(|| Problem::Failed("Podman did not answer".into()))?;
-    let said = String::from_utf8_lossy(&answer.stdout).to_string();
-    let found = said.lines().find_map(|l| l.strip_prefix("INDIEDIT-FOUND=")).and_then(|l| l.split_once(' '));
-    match (found.and_then(|(n, path)| Some((n.parse().ok()?, path.to_string()))), answer.status.code()) {
+    match (first_found(&answer.stdout), answer.status.code()) {
         (Some(found), _) => Ok(Some(found)),
         (None, Some(1)) => Ok(None),
         _ => Err(Problem::Failed(last_words(&answer))),
@@ -866,7 +673,7 @@ with open(file, "w") as f:
         /// None where Python isn't installed.
         pub(crate) fn new() -> Option<StandIn> {
             use std::os::unix::fs::PermissionsExt;
-            if !Command::new("python3").arg("--version").output().is_ok_and(|o| o.status.success()) {
+            if !std::process::Command::new("python3").arg("--version").output().is_ok_and(|o| o.status.success()) {
                 eprintln!("skipped: needs python3");
                 return None;
             }
@@ -904,7 +711,7 @@ with open(file, "w") as f:
         }
 
         fn keep(&self, name: &str, id: &str, state: &str, seconds: f64, shares: &[PathBuf]) {
-            let mut folders = vec![glib::user_runtime_dir(), glib::user_cache_dir()];
+            let mut folders = vec![glib::user_runtime_dir(), glib::user_cache_dir(), host::user_folder("XDG_CACHE_HOME", ".cache").unwrap()];
             folders.extend_from_slice(shares);
             for folder in &folders {
                 let _ = std::fs::create_dir_all(folder);
@@ -945,7 +752,7 @@ with open(file, "w") as f:
 mod tests {
     use super::stand_in::StandIn;
     use super::*;
-    use crate::execution::{self, Target};
+    use crate::execution::{self, Ending, Target};
     use crate::ui::test_support::TempTree;
 
     fn dev() -> Target {
@@ -1129,9 +936,9 @@ mod tests {
 
         // Stopped before it had started: it doesn't.
         let tree = TempTree::new(&[]);
-        let (mut command, inside) = command("1a", &Request::new(["touch", "ran"], tree.path()), false).unwrap();
+        let (argv, inside) = command("1a", &Request::new(["touch", "ran"], tree.path()), false).unwrap();
         inside.signal(libc::SIGTERM, 0);
-        assert_eq!(command.status().unwrap().code(), Some(143));
+        assert_eq!(std::process::Command::new(&argv[0]).args(&argv[1..]).status().unwrap().code(), Some(143));
         assert!(!tree.path().join("ran").exists(), "ran though it was stopped");
         inside.ended();
         assert_eq!(records(), 0, "records are tidied up");

@@ -1,12 +1,14 @@
 //! Finding programs: where they are looked for, and by which rules.
 
+use super::host;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 
 /// Where to look for programs on this computer: `$PATH`, then the folders
 /// language tools usually install to, which a desktop session's `PATH`
 /// often lacks.
 pub fn search_path() -> Vec<PathBuf> {
-    search_path_from(std::env::var_os("PATH").as_deref(), dirs::home_dir().as_deref())
+    search_path_from(host::variable("PATH").as_deref(), dirs::home_dir().as_deref())
 }
 
 /// [`search_path`] for the `PATH` `path` and the home folder `home`. Only
@@ -34,6 +36,44 @@ pub fn which_in(program: &str, search_path: &[PathBuf]) -> Option<PathBuf> {
         return executable(&path).then_some(path);
     }
     search_path.iter().map(|dir| dir.join(program)).find(|p| executable(p))
+}
+
+/// The first of `programs` installed on this computer, in the folders `dirs`
+/// or by its own path: which one, and its full path.
+pub fn first_installed(programs: &[&str], dirs: &[PathBuf]) -> Option<(usize, PathBuf)> {
+    if !host::is_outside() {
+        return programs.iter().enumerate().find_map(|(n, program)| Some((n, which_in(program, dirs)?)));
+    }
+    // Looked for out there: in a Flatpak, this computer's /usr/bin is
+    // elsewhere, and links in it lead nowhere.
+    let dirs = dirs.iter().map(|d| d.to_string_lossy()).collect::<Vec<_>>().join(":");
+    let mut command = host::command("/bin/sh", Path::new("/"), &[]);
+    let said = command.args(["-c", FIND, "indiedit", &dirs]).args(programs).stdin(Stdio::null()).output().ok()?;
+    first_found(&said.stdout).map(|(n, path)| (n, PathBuf::from(path)))
+}
+
+/// The full path of `program` on this computer, if it is installed.
+pub fn which(program: &str) -> Option<PathBuf> {
+    first_installed(&[program], &search_path()).map(|(_, path)| path)
+}
+
+/// Prints the first of the programs named that is in one of the folders of
+/// `$1` (a search path), with its place in the list.
+pub const FIND: &str = r#"dirs=$1; shift; n=0; set -f
+for p do
+  case $p in
+    */*) [ -f "$p" ] && [ -x "$p" ] && printf 'INDIEDIT-FOUND=%s %s\n' "$n" "$p" && exit 0 ;;
+    *) IFS=:; for d in $dirs; do [ -f "$d/$p" ] && [ -x "$d/$p" ] && printf 'INDIEDIT-FOUND=%s %s\n' "$n" "$d/$p" && exit 0; done; unset IFS ;;
+  esac
+  n=$((n + 1))
+done
+exit 1"#;
+
+/// What [`FIND`] found: which of the programs, and where.
+pub fn first_found(said: &[u8]) -> Option<(usize, String)> {
+    let said = String::from_utf8_lossy(said);
+    let (n, path) = said.lines().find_map(|l| l.strip_prefix("INDIEDIT-FOUND="))?.split_once(' ')?;
+    Some((n.parse().ok()?, path.to_string()))
 }
 
 #[cfg(test)]

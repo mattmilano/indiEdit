@@ -3,7 +3,6 @@
 //! warnings in it into links to the source.
 
 use crate::editor::build::{self, Diagnostic, Severity};
-use crate::execution::boxes::Ending;
 use crate::execution::{self, Job, Request, Target};
 use gtk4::glib;
 use gtk4::prelude::*;
@@ -49,7 +48,7 @@ pub fn spawn_command(target: &Target, command: &str, dir: &Path) -> io::Result<(
 
     let (sender, receiver) = mpsc::channel();
     let started = job.clone();
-    let place = target.label().to_string();
+    let place = target.clone();
     let folder = dir.to_path_buf();
     std::thread::Builder::new().name("build".into()).spawn(move || {
         let mut reader = BufReader::new(std::fs::File::from(reader));
@@ -67,10 +66,9 @@ pub fn spawn_command(target: &Target, command: &str, dir: &Path) -> io::Result<(
             }
         }
         let code = child.wait().ok().and_then(|status| status.code());
-        let _ = sender.send(match started.ended() {
-            Ending::Ran => ProcessEvent::Exited(code),
-            Ending::NoFolder => ProcessEvent::NotStarted(format!("the box \u{201c}{place}\u{201d} has no folder {}", folder.display())),
-            Ending::NotStarted => ProcessEvent::NotStarted(format!("Podman could not start it in the box \u{201c}{place}\u{201d}")),
+        let _ = sender.send(match started.ended().problem(&place, &folder) {
+            None => ProcessEvent::Exited(code),
+            Some(why) => ProcessEvent::NotStarted(why),
         });
     })?;
     Ok((job, receiver))

@@ -4,7 +4,9 @@
 //! each call (never kept in a global: two open projects can differ).
 //!
 //! Git does not come through here. It reads the same files wherever it
-//! runs, and its hardening is written for this computer (`editor::git`).
+//! runs, and its hardening is written for this computer (`editor::git`); in
+//! a Flatpak it is run by [`host::command`], as all of this computer's
+//! programs are.
 //!
 //! # What was measured in real boxes (December 2026)
 //!
@@ -56,9 +58,13 @@
 //!   does so in a box too, even when Podman is killed.
 
 pub mod boxes;
+pub mod host;
 pub mod programs;
+mod recorded;
 
-use boxes::{Ending, Inside, Problem};
+use boxes::Problem;
+pub use recorded::Ending;
+use recorded::{Place, Recorded};
 use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -124,10 +130,11 @@ pub async fn ready(target: &Target, dir: Option<&Path>, may_start: bool, cancel:
 /// A program that was started, for stopping it and all it started.
 #[derive(Clone, Debug)]
 pub struct Job {
-    /// Its process group on this computer; for a program in a box, that of
-    /// the Podman that started it.
+    /// Its process group here; for a program out of a signal's reach, that
+    /// of what started it.
     group: i32,
-    inside: Option<Arc<Inside>>,
+    /// For one out of reach: in a box, or outside the Flatpak indiEdit is in.
+    away: Option<Arc<Recorded>>,
 }
 
 impl Job {
@@ -142,8 +149,8 @@ impl Job {
     }
 
     fn signal(&self, signal: i32) {
-        match &self.inside {
-            Some(inside) => inside.signal(signal, self.group),
+        match &self.away {
+            Some(away) => away.signal(signal, self.group),
             None if self.group > 0 => unsafe {
                 libc::killpg(self.group, signal);
             },
@@ -151,26 +158,48 @@ impl Job {
         }
     }
 
-    /// Its terminal has closed. On this computer the kernel tells it so;
-    /// in a box nobody would.
+    /// Its terminal is closing. On this computer the kernel tells it so;
+    /// in a box nobody would, and outside a Flatpak it is told now rather
+    /// than when the terminal has gone.
     pub fn hang_up(&self) {
-        if let Some(inside) = &self.inside {
-            inside.hang_up();
+        if let Some(away) = &self.away {
+            away.hang_up();
         }
     }
 
     /// Its process has ended: say how that came about. Call it once, after
     /// waiting for the process.
     pub fn ended(&self) -> Ending {
-        self.inside.as_ref().map(|inside| inside.ended()).unwrap_or(Ending::Ran)
+        self.away.as_ref().map(|away| away.ended()).unwrap_or(Ending::Ran)
     }
 
-    /// Whether a program in a box was stopped from here: whatever its exit
-    /// code then is, it didn't succeed or fail. (On this computer the
-    /// signal that ended a program tells.)
+    /// Whether a program out of reach was stopped from here: whatever its
+    /// exit code then is, it didn't succeed or fail. (For others, the
+    /// signal that ended them tells.)
     pub fn was_stopped(&self) -> bool {
-        self.inside.as_ref().is_some_and(|inside| inside.stopped())
+        self.away.as_ref().is_some_and(|away| away.stopped())
     }
+}
+
+impl Ending {
+    /// Why a program that was to run in `dir`, on `target`, never did.
+    pub fn problem(self, target: &Target, dir: &Path) -> Option<String> {
+        let dir = dir.display();
+        Some(match (self, target) {
+            (Ending::Ran, _) => return None,
+            (Ending::NoFolder, Target::Host) => format!("there is no folder {dir}"),
+            (Ending::NoFolder, Target::Box { name, .. }) => format!("the box \u{201c}{name}\u{201d} has no folder {dir}"),
+            (Ending::NotStarted, Target::Host) => "Flatpak could not start it on this computer".to_string(),
+            (Ending::NotStarted, Target::Box { name, .. }) => format!("Podman could not start it in the box \u{201c}{name}\u{201d}"),
+        })
+    }
+}
+
+/// A folder only the user can look into.
+fn make_private(dir: &Path) -> io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
 }
 
 /// Start `request`'s program in a process group of its own, so that
@@ -178,30 +207,44 @@ impl Job {
 /// and output go. A box has to be [`ready`] first.
 pub fn start(target: &Target, request: &Request, pipes: impl FnOnce(&mut Command)) -> io::Result<(Child, Job)> {
     use std::os::unix::process::CommandExt;
-    let (program, args) = request.argv.split_first().ok_or_else(|| io::Error::other("nothing to run"))?;
-    let (mut command, inside) = match target {
-        Target::Host => {
-            let mut command = Command::new(program);
-            command.args(args).current_dir(request.dir).envs(request.env.iter().map(|(name, value)| (name, value)));
+    let nothing = || io::Error::other("nothing to run");
+    let (mut command, away) = match target {
+        Target::Host if !host::is_outside() => {
+            let (program, args) = request.argv.split_first().ok_or_else(nothing)?;
+            let mut command = host::command(program, request.dir, &request.env);
+            command.args(args);
             (command, None)
         }
+        Target::Host => {
+            request.argv.first().ok_or_else(nothing)?;
+            let away = Recorded::new(Place::Computer, &host::session_folder()?);
+            let line = away.line(&host::there(request.dir), &request.argv, false);
+            let mut command = host::command(&line[0], Path::new("/"), &request.env);
+            command.args(&line[1..]);
+            (command, Some(away))
+        }
         Target::Box { id, .. } => {
-            let (command, inside) = boxes::command(id, request, false)?;
-            (command, Some(Arc::new(inside)))
+            let (argv, away) = boxes::command(id, request, false)?;
+            let mut command = host::command(&argv[0], Path::new("/"), &request.env);
+            command.args(&argv[1..]);
+            (command, Some(away))
         }
     };
     pipes(&mut command);
     let child = command.process_group(0).spawn()?;
-    let job = Job { group: child.id() as i32, inside };
+    let job = Job { group: child.id() as i32, away: away.map(Arc::new) };
     Ok((child, job))
 }
 
 /// What a terminal starts, for a program that is typed to.
 pub struct InTerminal {
     pub argv: Vec<OsString>,
-    /// The folder the terminal starts it in, on this computer.
+    /// The folder the terminal starts it in, here.
     pub dir: Option<PathBuf>,
-    inside: Option<Arc<Inside>>,
+    /// Whether the terminal is to be left to the program, rather than made
+    /// that of what the terminal itself starts (see [`host`]).
+    pub leave_terminal: bool,
+    away: Option<Arc<Recorded>>,
 }
 
 impl InTerminal {
@@ -209,28 +252,40 @@ impl InTerminal {
     /// terminal starts its program in a new session, so its process is also
     /// its process group's.
     pub fn started(self, pid: i32) -> Job {
-        Job { group: pid, inside: self.inside }
+        Job { group: pid, away: self.away }
     }
 }
 
-/// How a terminal starts `request`'s program. The variables it adds are
-/// left to the terminal. A box has to be [`ready`] first.
+/// How a terminal starts `request`'s program (in the home folder, if it
+/// names none). The variables it adds are left to the terminal. A box has to
+/// be [`ready`] first.
 pub fn in_terminal(target: &Target, request: &Request) -> io::Result<InTerminal> {
-    match target {
-        Target::Host => Ok(InTerminal { argv: request.argv.clone(), dir: Some(request.dir.to_path_buf()), inside: None }),
-        Target::Box { id, .. } => {
-            let (command, inside) = boxes::command(id, request, true)?;
-            let argv = std::iter::once(command.get_program()).chain(command.get_args()).map(OsString::from).collect();
-            Ok(InTerminal { argv, dir: Some(PathBuf::from("/")), inside: Some(Arc::new(inside)) })
+    let (argv, away) = match target {
+        Target::Host if !host::is_outside() => {
+            let dir = (!request.dir.as_os_str().is_empty()).then(|| request.dir.to_path_buf());
+            return Ok(InTerminal { argv: request.argv.clone(), dir, leave_terminal: false, away: None });
         }
-    }
+        Target::Host => {
+            let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"));
+            let dir = if request.dir.as_os_str().is_empty() { home } else { host::there(request.dir) };
+            let away = Recorded::new(Place::Computer, &host::session_folder()?);
+            (away.line(&dir, &request.argv, true), away)
+        }
+        Target::Box { id, .. } => boxes::command(id, request, true)?,
+    };
+    Ok(InTerminal {
+        argv: host::in_terminal(argv),
+        dir: Some(PathBuf::from("/")),
+        leave_terminal: host::is_outside(),
+        away: Some(Arc::new(away)),
+    })
 }
 
 /// What `path` is called where `target`'s programs run; None if a box
 /// doesn't have it (or isn't [`ready`]).
 pub fn path_in(target: &Target, path: &Path) -> Option<PathBuf> {
     match target {
-        Target::Host => Some(path.to_path_buf()),
+        Target::Host => Some(host::there(path)),
         Target::Box { id, .. } => boxes::path_in(id, path),
     }
 }
@@ -243,8 +298,12 @@ pub struct Names(Option<(PathBuf, PathBuf)>);
 
 impl Names {
     /// From a file (or folder) that is `here` on this computer and `there`
-    /// in the box.
-    pub fn new(here: &Path, there: &Path) -> Names {
+    /// on `target`. (Those of this computer, in a Flatpak, are told apart by
+    /// [`here`].)
+    pub fn new(target: &Target, here: &Path, there: &Path) -> Names {
+        if !target.is_box() {
+            return Names(None);
+        }
         let (mut here, mut there) = (here.to_path_buf(), there.to_path_buf());
         while here.file_name().is_some() && here.file_name() == there.file_name() {
             here.pop();
@@ -263,20 +322,20 @@ impl Names {
 /// A name for a socket that `target`'s programs and this one can both
 /// reach, in a folder only the user can look into.
 pub fn new_socket(target: &Target) -> io::Result<PathBuf> {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let folder = match target {
-        Target::Host => boxes::own_folder()?,
+        Target::Host => host::session_folder()?,
         Target::Box { id, .. } => boxes::shared_folder(id).ok_or_else(|| io::Error::other("the box isn\u{2019}t ready"))?,
     };
-    Ok(folder.join(format!("{}-{}.socket", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed))))
+    Ok(folder.join(format!("{}.socket", recorded::new_name())))
 }
 
-/// Whether `path`, as a program of `target`'s names it, is a file of this
-/// computer, which can be opened here.
-pub fn is_here(target: &Target, path: &Path) -> bool {
+/// The name here of the file a program of `target`'s calls `path`, if it is
+/// a file of this computer, which can be opened here, and not one only a box
+/// has.
+pub fn here(target: &Target, path: &Path) -> Option<PathBuf> {
     match target {
-        Target::Host => true,
-        Target::Box { id, .. } => boxes::is_here(id, path),
+        Target::Host => host::here(path),
+        Target::Box { id, .. } => boxes::is_here(id, path).then(|| path.to_path_buf()),
     }
 }
 
@@ -286,7 +345,7 @@ pub fn probe(target: &Target, argv: &[&str]) -> Option<Output> {
     match target {
         Target::Host => {
             let (program, args) = argv.split_first()?;
-            Command::new(program).args(args).stdin(Stdio::null()).output().ok()
+            host::command(program, Path::new("/"), &[]).args(args).stdin(Stdio::null()).output().ok()
         }
         Target::Box { id, .. } => boxes::probe(id, argv),
     }

@@ -421,14 +421,12 @@ fn git(dir: &Path) -> Command {
 
 /// Git in `dir` with [`HARDENING`], before filter drivers are dealt with.
 fn base_git(dir: &Path) -> Command {
-    let mut command = Command::new("git");
+    // Leave the index alone for other programs (as editors do); never fetch
+    // a missing object, nor ask for a password.
+    let env = [("GIT_OPTIONAL_LOCKS", "0"), ("GIT_NO_LAZY_FETCH", "1"), ("GIT_TERMINAL_PROMPT", "0")];
+    // This computer's Git, also in a Flatpak, which has none.
+    let mut command = crate::execution::host::command("git", dir, &env.map(|(name, value)| (name.into(), value.into())));
     command
-        .current_dir(dir)
-        // Leave the index alone for other programs (as editors do).
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        // Never fetch a missing object, nor ask for a password.
-        .env("GIT_NO_LAZY_FETCH", "1")
-        .env("GIT_TERMINAL_PROMPT", "0")
         // Keep file names as they are.
         .args(["-c", "core.quotepath=false"])
         .args(HARDENING)

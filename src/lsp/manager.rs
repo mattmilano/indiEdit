@@ -822,7 +822,7 @@ impl Manager {
         let weak = manager.clone();
         client.connect_show_document(move |client, params| {
             weak.upgrade().is_some_and(|m| m.show_document(client.capabilities().encoding, params, |path| {
-                execution::is_here(&client.target, &path).then(|| client.name_here(path))
+                execution::here(&client.target, &path).map(|path| client.name_here(path))
             }))
         });
         client.connect_state_changed(move |_| {
@@ -841,9 +841,7 @@ impl Manager {
         }
         let Some((path, diagnostics)) = protocol::parse_diagnostics(params) else { return };
         // Of a file only its box has: not to be taken for one here.
-        if !execution::is_here(&client.target, &path) {
-            return;
-        }
+        let Some(path) = execution::here(&client.target, &path) else { return };
         let path = client.name_here(path);
         // Servers may name a file differently (resolving links, say), so
         // match by the file itself.

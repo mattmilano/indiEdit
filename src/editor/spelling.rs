@@ -22,14 +22,16 @@ pub struct Installed {
 
 /// Where Hunspell dictionaries are installed.
 pub fn dictionary_folders() -> Vec<PathBuf> {
-    let mut folders = vec![
-        PathBuf::from("/usr/share/hunspell"),
-        PathBuf::from("/usr/share/myspell"),
-        PathBuf::from("/usr/share/myspell/dicts"),
-        PathBuf::from("/usr/local/share/hunspell"),
-    ];
-    if let Some(data) = dirs::data_dir() {
-        folders.insert(0, data.join("hunspell"));
+    const INSTALLED: [&str; 4] =
+        ["/usr/share/hunspell", "/usr/share/myspell", "/usr/share/myspell/dicts", "/usr/local/share/hunspell"];
+    let own = crate::execution::host::user_folder("XDG_DATA_HOME", ".local/share").map(|data| data.join("hunspell"));
+    // In a Flatpak, this computer's first, and then those that come with it.
+    let outside = INSTALLED.iter().filter_map(|folder| crate::execution::host::here(Path::new(folder)));
+    let mut folders: Vec<PathBuf> = own.into_iter().chain(outside).collect();
+    for folder in INSTALLED.map(PathBuf::from) {
+        if !folders.contains(&folder) {
+            folders.push(folder);
+        }
     }
     folders
 }

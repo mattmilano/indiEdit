@@ -2665,6 +2665,8 @@ impl MainWindow {
     }
 
     pub fn open_file(&self, path: &Path) {
+        // In a Flatpak, /etc and /usr are its own: this computer's are meant.
+        let path = &crate::execution::host::here(path).unwrap_or_else(|| path.to_path_buf());
         // A project file opens the project (its text is opened only while
         // the project is open, to edit it by hand); a folder shows in the
         // sidebar.

@@ -331,13 +331,14 @@ fn answer_for(button: &str) -> Answer {
 
 /// IndomitusOS's welcome program, which can set boxes up, where there is one.
 fn welcome_program() -> Option<PathBuf> {
-    let path = execution::programs::search_path();
-    execution::programs::which_in("indomitusos-welcome", &path)
+    execution::programs::which("indomitusos-welcome")
 }
 
 fn open_welcome(program: &Path) {
-    let program = [program.as_os_str(), "--page".as_ref(), "boxes".as_ref()];
-    if let Err(e) = gio::Subprocess::newv(&program, gio::SubprocessFlags::NONE) {
-        log::warn!("Could not open {:?}: {}", program[0], e);
+    let mut command = execution::host::command(program, Path::new("/"), &[]);
+    match command.args(["--page", "boxes"]).stdin(std::process::Stdio::null()).spawn() {
+        // Waited for, so that it doesn't stay behind as a process that ended.
+        Ok(mut child) => drop(std::thread::spawn(move || child.wait())),
+        Err(e) => log::warn!("Could not open {}: {}", program.display(), e),
     }
 }

@@ -183,9 +183,10 @@ impl Client {
         let root_uri = protocol::path_to_uri(&self.root);
         let name = self.root.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
         let params = json!({
-            // Some servers watch this process and quit when it is gone; in a
-            // box they may not be able to see it, and would quit at once.
-            "processId": if self.target.is_box() { Value::Null } else { json!(std::process::id()) },
+            // Some servers watch this process and quit when it is gone. From
+            // a box, or from outside a Flatpak, they may see none by its
+            // number, or another, and would quit at once.
+            "processId": if self.target.is_box() || execution::host::is_outside() { Value::Null } else { json!(std::process::id()) },
             "clientInfo": { "name": "indiEdit", "version": env!("CARGO_PKG_VERSION") },
             "rootUri": root_uri,
             "rootPath": self.root,
@@ -220,7 +221,7 @@ impl Client {
 
     /// The document the user knows as `here` is `there` to the server.
     pub fn learn_names(&self, here: &Path, there: &Path) {
-        self.names.replace(Names::new(here, there));
+        self.names.replace(Names::new(&self.target, here, there));
     }
 
     /// The user's name for the file the server calls `path`.

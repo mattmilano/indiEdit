@@ -95,7 +95,7 @@ impl Session {
         let session = Rc::new(Session {
             client: client.clone(),
             target: target.clone(),
-            names: Names::new(root, &there),
+            names: Names::new(target, root, &there),
             adapter: adapter.clone(),
             status: RefCell::new(Status::Starting),
             frames: RefCell::new(Vec::new()),
@@ -311,8 +311,7 @@ impl Session {
                         path: f
                             .pointer("/source/path")
                             .and_then(Value::as_str)
-                            .map(PathBuf::from)
-                            .filter(|path| execution::is_here(&self.target, path))
+                            .and_then(|path| execution::here(&self.target, Path::new(path)))
                             .map(|path| self.names.here(path)),
                         line: f["line"].as_u64().unwrap_or(0) as u32,
                     })

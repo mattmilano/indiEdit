@@ -17,7 +17,7 @@
 //!
 //! This module is UI-free and unit-tested.
 
-use crate::execution::programs::which_in;
+use crate::execution::programs::first_installed;
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -222,9 +222,10 @@ impl Candidates {
 /// looking for programs in `search_path` (as in `$PATH`).
 pub fn find(language: &str, overrides: &Overrides, search_path: &[PathBuf]) -> Lookup {
     match candidates(language, overrides) {
-        Ok(candidates) => candidates.found(candidates.programs().iter().enumerate().find_map(|(n, program)| {
-            which_in(program, search_path).map(|path| (n, path.to_string_lossy().to_string()))
-        })),
+        Ok(candidates) => {
+            let found = first_installed(&candidates.programs(), search_path);
+            candidates.found(found.map(|(n, path)| (n, path.to_string_lossy().to_string())))
+        }
         Err(none) => none,
     }
 }

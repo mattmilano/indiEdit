@@ -23,7 +23,7 @@ type Notifier = Box<dyn Fn(&str)>;
 thread_local! {
     static OPEN: RefCell<HashMap<PathBuf, Remote>> = RefCell::new(HashMap::new());
     static CACHE_ROOT: RefCell<PathBuf> = RefCell::new(
-        dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("indiedit").join("remote")
+        crate::execution::host::user_folder("XDG_CACHE_HOME", ".cache").unwrap_or_else(std::env::temp_dir).join("indiedit").join("remote")
     );
     static NOTIFY: RefCell<Option<Notifier>> = const { RefCell::new(None) };
 }

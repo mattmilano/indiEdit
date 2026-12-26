@@ -164,7 +164,7 @@ impl Settings {
             return std::env::temp_dir().join(format!("indiedit-test-config-{}", std::process::id()));
         }
         #[allow(unreachable_code)]
-        let base = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
+        let base = crate::execution::host::user_folder("XDG_CONFIG_HOME", ".config").unwrap_or_else(|| PathBuf::from("."));
         base.join("indiedit")
     }
 

@@ -3,7 +3,7 @@
 //! on a thread of its own so the editor stays responsive.
 
 use super::Command;
-use crate::execution::boxes::Ending;
+use crate::execution::Ending;
 use crate::execution::{self, Request, Target};
 use std::io::{Read, Write};
 use std::path::PathBuf;
@@ -172,13 +172,10 @@ pub fn run_blocking(target: &Target, program: &[String], context: &Context, inpu
             Err(e) => return Err(e.to_string()),
         }
     };
-    match job.ended() {
-        Ending::Ran => {}
-        Ending::NoFolder => return Err(format!("the box \u{201c}{}\u{201d} has no folder {}", target.label(), dir.display())),
-        Ending::NotStarted => {
-            let said = errors.join().unwrap_or_default();
-            return Err(format!("Podman could not start it in the box \u{201c}{}\u{201d}: {}", target.label(), said.trim()));
-        }
+    let ending = job.ended();
+    if let Some(problem) = ending.problem(target, &dir) {
+        let said = errors.join().unwrap_or_default();
+        return Err(if ending == Ending::NotStarted { format!("{}: {}", problem, said.trim()) } else { problem });
     }
     Ok(Finished {
         code: status.code(),

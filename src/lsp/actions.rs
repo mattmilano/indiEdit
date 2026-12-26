@@ -155,15 +155,19 @@ fn places(locations: &[Location], encoding: Encoding) -> Vec<Place> {
 /// where the first is.
 fn those_here(client: &super::client::Client, locations: Vec<Location>) -> Result<Vec<Location>, String> {
     let first = locations.first().cloned();
-    let here: Vec<Location> = locations.into_iter().filter(|l| crate::execution::is_here(&client.target, &l.path)).collect();
+    let here: Vec<Location> = locations
+        .into_iter()
+        .filter_map(|l| Some(Location { path: client.name_here(crate::execution::here(&client.target, &l.path)?), ..l }))
+        .collect();
     match first {
-        Some(l) if here.is_empty() => Err(format!(
-            "That is in the box \u{201c}{}\u{201d}, at {}:{}",
-            client.target.label(),
-            l.path.display(),
-            l.range.start.line + 1
-        )),
-        _ => Ok(here.into_iter().map(|l| Location { path: client.name_here(l.path), ..l }).collect()),
+        Some(l) if here.is_empty() => {
+            let place = format!("{}:{}", l.path.display(), l.range.start.line + 1);
+            Err(match &client.target {
+                crate::execution::Target::Host => format!("That is at {place}, which can\u{2019}t be opened from the Flatpak"),
+                crate::execution::Target::Box { name, .. } => format!("That is in the box \u{201c}{name}\u{201d}, at {place}"),
+            })
+        }
+        _ => Ok(here),
     }
 }
 
