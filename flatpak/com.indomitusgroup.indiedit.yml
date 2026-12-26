@@ -44,6 +44,10 @@ finish-args:
   # Not --share=network: Flatpak brings the updates, and GVfs and the user's
   # programs have the network themselves.
 
+# Where the build looks for libraries. Meson would choose lib64 by itself.
+build-options:
+  libdir: /app/lib
+
 cleanup:
   - /etc
   - /include
