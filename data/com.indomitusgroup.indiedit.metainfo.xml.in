@@ -65,11 +65,17 @@
   <releases>
     <release version="0.7.1" date="2026-12-26">
       <description>
-        <p>indiEdit can be installed as a Flatpak, for systems such as IndomitusOS, where it can then be updated without a restart.</p>
+        <p>App Boxes: a project's tools can come from one of your Distrobox containers instead of this computer. And indiEdit can be installed as a Flatpak, for systems such as IndomitusOS, where it can then be updated without a restart.</p>
         <ul>
+          <li>Tools in the status bar chooses where a project's builds, programs, terminals, language servers, debuggers, scripts and filters run. The compilers and tools installed in the box are then the ones used. Without Podman and Distrobox it doesn't show, and everything runs as before.</li>
+          <li>Opening a file never starts a box: the first build, program, terminal, script or debugging session does. When a box can't be used, nothing runs until you say where.</li>
+          <li>Stop, and closing the window, end what runs in a box along with everything it started.</li>
           <li>In the Flatpak, builds, terminals, Git, language servers, debuggers, scripts and boxes are still your computer's own, and your settings, projects and drafts are the ones you have with the package.</li>
           <li>Updates of the Flatpak come from Flatpak, so there indiEdit doesn't look for them itself.</li>
-          <li>When a program can't be debugged, such as a Go program that doesn't compile, indiEdit says why at once. It used to wait for 20 seconds and not say.</li>
+          <li>Debugging Go programs works. It never started before. When one doesn't compile, indiEdit says so at once.</li>
+          <li>Stopping the debugger while the program is paused no longer leaves GDB and the program running.</li>
+          <li>A file already open is no longer opened in a second tab when it is reached by another name, such as /var/home for /home.</li>
+          <li>Fixed a rare crash as a list closes under the pointer.</li>
         </ul>
       </description>
     </release>
