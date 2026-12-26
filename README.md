@@ -813,11 +813,10 @@ with the run, under Artifacts, for two weeks.
 
 ## Flatpak
 
-indiEdit can also be installed as a Flatpak. On a system made of an image
-(Fedora Atomic, IndomitusOS), that lets it be updated by itself, without a
-new image or a restart. This is on trial: the releases are still the
-packages above, and [docs/FLATPAK-TRIAL.md](docs/FLATPAK-TRIAL.md) says what
-to try.
+indiEdit is also made as a Flatpak, for Indomitus Group's Flatpak
+repository. On a system made of an image (Fedora Atomic, IndomitusOS), that
+lets it be updated by itself, without a new image or a restart. This is on
+trial: [docs/FLATPAK-TRIAL.md](docs/FLATPAK-TRIAL.md) says what to try.
 
 To build and install it for yourself, or to update it after a `git pull`:
 
@@ -825,26 +824,21 @@ To build and install it for yourself, or to update it after a `git pull`:
 sudo apt install flatpak flatpak-builder      # or dnf
 flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
 flatpak-builder --user --install --force-clean --install-deps-from=flathub \
-    build-dir flatpak/com.indomitusgroup.indiedit.json
+    build-dir flatpak/com.indomitusgroup.indiedit.yml
 flatpak run com.indomitusgroup.indiedit
 ```
 
 The first time, it also downloads GNOME 51's runtime and what builds
-programs for it. To take it to another computer (one with an image-based
-system, say, where you'd rather not install `flatpak-builder`), make one
-file of it:
+programs for it.
 
-```bash
-flatpak-builder --user --force-clean --install-deps-from=flathub --repo=repo \
-    build-dir flatpak/com.indomitusgroup.indiedit.json
-flatpak build-bundle --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo \
-    repo indiEdit.flatpak com.indomitusgroup.indiedit
-```
-
-There, `flatpak install --user indiEdit.flatpak` installs it, or updates it
-with a newer file; close indiEdit and open it again to have the new one.
-`flatpak uninstall --user com.indomitusgroup.indiedit` removes it, and
-leaves your settings.
+GitHub builds it too, as one file for any computer (`indiEdit-0.7.0.flatpak`):
+for each version tag, when what it is made of changes, and by hand (Actions ▸
+Flatpak ▸ Run workflow). It is kept with the run, under Artifacts, for two
+weeks, and the run fails if indiEdit's tests of its window don't pass inside
+it. Unpacked, `flatpak install --user indiEdit-0.7.0.flatpak` installs it, or
+updates it; close indiEdit and open it again to have the new one.
+`flatpak uninstall --user com.indomitusgroup.indiedit` removes it, and leaves
+your settings.
 
 What to know about it:
 
@@ -859,11 +853,11 @@ What to know about it:
   forth. If both are installed, the menu starts the Flatpak and `indiedit`
   in a terminal starts the package. Close one before trying the other:
   while one is open, starting either opens your file in that one.
+- **Updates come from Flatpak**: your software center, or `flatpak update`.
+  indiEdit doesn't look for them itself then.
 - **Your theme** is looked for in `/usr/share/themes` and `~/.themes`, and
   your own color schemes and languages in `~/.local/share/gtksourceview-5`,
   as for a package.
-- **Help ▸ Check for Updates** tells you of releases, which are packages:
-  update the Flatpak as above.
 - **System files** are your computer's too: a definition in a system header
   opens it as `/run/host/usr/include/...`, the name it has in a Flatpak.
 - **In its terminal**, `tty` says "not a tty". What needs a terminal
@@ -874,12 +868,22 @@ changing dependencies (`Cargo.lock`), run
 `build-aux/flatpak-cargo-sources.py`, or a test fails. How the parts outside
 the Flatpak are reached is described in `src/execution/host.rs`.
 
-To run the tests of that in a real one, start the test program in it:
+### Publishing it
+
+`flatpak/release-flatpak.sh` publishes it to Indomitus Group's repository, as
+for the other applications: it checks the version, builds the Flatpak,
+installs it here, opens it for you to try, and asks before publishing.
+`--no-publish` stops before that. `--file` takes one GitHub built instead:
 
 ```bash
-cargo test --no-run --bin indiedit      # prints the program's path
-flatpak run --env=INDIEDIT_CHECKS=real --command=$PWD/target/debug/deps/indiedit-... \
-    com.indomitusgroup.indiedit widgets
+flatpak/release-flatpak.sh --file ~/Downloads/indiEdit-0.7.0.flatpak
+```
+
+People then get it, and its updates, with:
+
+```bash
+flatpak remote-add --if-not-exists indomitus https://downloads.indomitusgroup.com/flatpak/indomitus.flatpakrepo
+flatpak install indomitus com.indomitusgroup.indiedit
 ```
 
 ## Keyboard Shortcuts
@@ -1083,7 +1087,8 @@ newest or the check fails. Preferences ▸ Files ▸ Updates turns the daily
 check off.
 
 Nothing is downloaded or installed by itself; a `.deb` or `.rpm` is updated
-by installing the new one. Nothing about you or your documents is sent: the
+by installing the new one, and a Flatpak by Flatpak (in one, indiEdit
+doesn't look). Nothing about you or your documents is sent: the
 request names only indiEdit and its version (`indiEdit/0.7.0`), and the
 server sees what any web page sees, the computer's network address. The
 certificate is checked against the system's own, and a proxy set in

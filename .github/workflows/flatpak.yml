@@ -59,7 +59,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            flatpak flatpak-builder dbus-daemon xvfb xauth xdotool imagemagick \
+            flatpak flatpak-builder elfutils dbus-daemon xvfb xauth xdotool imagemagick \
             gcc git clangd gdb python3
           # Ubuntu keeps programs from making sandboxes of their own, which is
           # how Flatpak Builder builds.

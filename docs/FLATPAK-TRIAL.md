@@ -30,7 +30,6 @@ of Ubuntu 24.04's libraries (GTK 4.14), as an ordinary user on X11:
 - [ ] **SFTP**: File ▸ Open Location with one of your servers; save to it.
 - [ ] **Preferences and projects** are those you had with the package.
 - [ ] **Printing**, and Print Preview.
-- [ ] **Help ▸ Check for Updates** gets an answer.
 - [ ] **Spelling** finds the dictionaries you have installed.
 
 ## During the trial

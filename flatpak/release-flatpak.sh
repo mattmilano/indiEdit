@@ -118,7 +118,8 @@ mkdir -p "$BUILD"
 cd "$BUILD"
 if [[ -z "$FILE" ]]; then
     say "Building the Flatpak"
-    flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+    flatpak remotes --user --columns=name | grep -qx flathub \
+        || flatpak remote-add --user flathub https://dl.flathub.org/repo/flathub.flatpakrepo
     "${BUILDER[@]}" --user --install --force-clean --default-branch="$BRANCH" --install-deps-from=flathub \
         --state-dir="$BUILD/state" --repo="$BUILD/repo" "$BUILD/build" "$MANIFEST"
     ok "built, and installed on this computer"
