@@ -3836,8 +3836,17 @@ impl MainWindow {
     /// even one skipped before, or that this is the newest, or why it
     /// couldn't be found out. Otherwise (the day's check) only a newer
     /// version not skipped is offered, and nothing is said if the check
-    /// fails; it's tried again next time indiEdit starts.
+    /// fails; it's tried again next time indiEdit starts. A Flatpak isn't
+    /// looked for: Flatpak updates it.
     pub(crate) fn check_for_updates(&self, asked: bool) {
+        if crate::execution::host::is_outside() {
+            if asked {
+                let version = crate::updates::current_version();
+                let how = "It is installed as a Flatpak, which your software center updates, or \u{201c}flatpak update\u{201d} in a terminal.";
+                self.show_message("Updates Come from Flatpak", &format!("You have indiEdit {version}. {how}"));
+            }
+            return;
+        }
         let imp = self.imp();
         if imp.update_checking.replace(true) {
             return;

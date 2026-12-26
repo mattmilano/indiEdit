@@ -368,6 +368,23 @@ fn check_update_check() {
         texts
     };
 
+    // As a Flatpak, which Flatpak updates, it looks for nothing.
+    let stand_in = crate::execution::host::stand_in::Outside::new();
+    if crate::execution::host::is_outside() {
+        super::main_window::MainWindow::set_update_url_for_test("");
+        window.check_for_updates(false);
+        assert!(!window.update_checking_for_test() && take_alerts().is_empty());
+        window.check_for_updates(true);
+        assert!(!window.update_checking_for_test());
+        let alerts = take_alerts();
+        assert!(alerts.len() == 1 && alerts[0].contains("Updates Come from Flatpak"), "{alerts:?}");
+    }
+    drop(stand_in);
+    if crate::execution::host::is_outside() {
+        window.close();
+        return;
+    }
+
     // The day's check finds a newer version.
     check("200 OK", newer, false);
     let title = format!("indiEdit 99.0.0 is available (you have {})", current_version());

@@ -1,0 +1,135 @@
+name: Flatpak
+
+# Builds indiEdit's Flatpak with GNOME's runtime from Flathub, starts it, and
+# runs indiEdit's own tests of its window inside it. The Flatpak is kept with
+# the run, under Artifacts, for two weeks:
+#
+#   indiEdit-0.7.0.flatpak
+#
+# Nothing is published. To try it and then publish it to Indomitus Group's
+# repository, unpack the artifact and give the file to
+# flatpak/release-flatpak.sh --file.
+#
+# It runs for each version tag, when what the Flatpak is made of changes, and
+# by hand (Actions > Flatpak > Run workflow).
+
+on:
+  push:
+    tags: ['v*']
+    branches: [main, 'claude/**']
+    paths:
+      - flatpak/**
+      - src/execution/**
+      - Cargo.lock
+      - meson.build
+      - .github/workflows/flatpak.yml
+  workflow_dispatch:
+
+# Building runs code from a couple of hundred crates, so this can only read.
+permissions:
+  contents: read
+
+concurrency:
+  group: flatpak-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  APP: com.indomitusgroup.indiedit
+
+jobs:
+  flatpak:
+    name: Build and test the Flatpak
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Check out
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          # Don't leave the token in .git/config for the build to find.
+          persist-credentials: false
+
+      - name: Check no token was left for the build
+        run: |
+          if git config --get-regexp '^http\..*\.extraheader' >/dev/null; then
+            echo "::error::A GitHub token is in .git/config, where the build could read it."
+            exit 1
+          fi
+
+      - name: Install Flatpak, and what the tests use outside it
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            flatpak flatpak-builder dbus-daemon xvfb xauth xdotool imagemagick \
+            gcc git clangd gdb python3
+          # Ubuntu keeps programs from making sandboxes of their own, which is
+          # how Flatpak Builder builds.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+
+      - name: Build the Flatpak
+        run: |
+          flatpak-builder --user --install --force-clean --install-deps-from=flathub \
+            --state-dir="$RUNNER_TEMP/state" --repo="$RUNNER_TEMP/repo" \
+            "$RUNNER_TEMP/build" "flatpak/$APP.yml"
+
+      - name: Make one file of it
+        run: |
+          version=$(sed -n "s/^ *version: *'\([^']*\)'.*/\1/p" meson.build | head -n 1)
+          mkdir -p dist
+          flatpak build-bundle --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo \
+            "$RUNNER_TEMP/repo" "dist/indiEdit-$version.flatpak" "$APP" stable
+          ls -l dist
+          flatpak list --user --columns=application,branch,version
+
+      - name: Keep it with the run
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: indiedit-flatpak
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Start it, and take a picture
+        run: |
+          cat > "$RUNNER_TEMP/picture.sh" <<'END'
+          flatpak run "$APP" "$PWD/README.md" &
+          for _ in $(seq 60); do
+            window=$(xdotool search --onlyvisible --name indiEdit | tail -n 1)
+            [ -n "$window" ] && break
+            sleep 0.5
+          done
+          [ -n "$window" ] || { echo "::error::No window opened."; exit 1; }
+          sleep 3
+          import -window root "$RUNNER_TEMP/indiEdit.png"
+          pkill -x indiedit
+          END
+          xvfb-run -a -s "-screen 0 1280x860x24" dbus-run-session -- bash "$RUNNER_TEMP/picture.sh"
+
+      - name: Keep the picture
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: picture
+          path: ${{ runner.temp }}/indiEdit.png
+          retention-days: 14
+
+      - name: Build the tests with the same libraries
+        run: |
+          # The build again, but only up to indiEdit itself: with VTE, whose
+          # headers the finished Flatpak leaves out. (It is kept from above.)
+          flatpak-builder --user --force-clean --stop-at=indiedit --state-dir="$RUNNER_TEMP/state" \
+            "$RUNNER_TEMP/for-tests" "flatpak/$APP.yml"
+          flatpak build --share=network --filesystem=host \
+            --env=PATH=/app/bin:/usr/bin:/usr/lib/sdk/rust-stable/bin --env=CARGO_HOME="$PWD/target/cargo-home" \
+            "$RUNNER_TEMP/for-tests" cargo test --locked --no-run --bin indiedit 2>&1 | tee "$RUNNER_TEMP/tests.txt"
+          tests=$(sed -n 's/.*(\(target.*\))/\1/p' "$RUNNER_TEMP/tests.txt")
+          [ -n "$tests" ]
+          echo "TESTS=$PWD/$tests" >> "$GITHUB_ENV"
+
+      - name: Test the window inside the Flatpak
+        run: |
+          for part in 0 1 2 3; do
+            echo "::group::Part $((part + 1)) of 4"
+            xvfb-run -a dbus-run-session -- flatpak run --env=INDIEDIT_CHECKS=$part/4 --command="$TESTS" \
+              "$APP" ui::widget_tests::widgets --exact --nocapture
+            echo "::endgroup::"
+          done
