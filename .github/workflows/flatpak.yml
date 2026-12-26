@@ -56,7 +56,10 @@ jobs:
           fi
 
       - name: Install Flatpak, and what the tests use outside it
+        # It takes under a minute, unless a download gets stuck.
+        timeout-minutes: 10
         run: |
+          echo 'Acquire { Retries "3"; http::Timeout "30"; https::Timeout "30"; };' | sudo tee /etc/apt/apt.conf.d/99-stuck
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             flatpak flatpak-builder elfutils librsvg2-common dbus-daemon xvfb xauth xdotool imagemagick \
