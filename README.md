@@ -831,7 +831,8 @@ flatpak run com.indomitusgroup.indiedit
 The first time, it also downloads GNOME 51's runtime and what builds
 programs for it.
 
-GitHub builds it too, as one file for any computer (`indiEdit-0.7.0.flatpak`):
+GitHub builds it too, as one file for x86-64 computers
+(`indiEdit-0.7.0.flatpak`):
 for each version tag, when what it is made of changes, and by hand (Actions ▸
 Flatpak ▸ Run workflow). It is kept with the run, under Artifacts, for two
 weeks, and the run fails if indiEdit's tests of its window don't pass inside
