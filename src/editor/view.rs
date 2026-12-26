@@ -1559,8 +1559,10 @@ impl EditorView {
             }
         }
         self.imp().draft_id.replace(Some(draft.id.clone()));
+        // (Not with set_text, which is for what can't be undone.)
         buffer.begin_user_action();
-        buffer.set_text(&draft.text);
+        buffer.delete(&mut buffer.start_iter(), &mut buffer.end_iter());
+        buffer.insert(&mut buffer.start_iter(), &draft.text);
         buffer.end_user_action();
         buffer.set_modified(true);
         buffer.place_cursor(&buffer.iter_at_offset(draft.cursor));

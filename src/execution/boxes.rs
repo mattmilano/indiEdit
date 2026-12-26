@@ -740,6 +740,7 @@ with open(file, "w") as f:
     impl Drop for StandIn {
         fn drop(&mut self) {
             *FOLDER.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            READY.lock().unwrap_or_else(|e| e.into_inner()).clear();
         }
     }
 }

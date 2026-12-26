@@ -509,6 +509,13 @@ impl Manager {
         }
     }
 
+    /// Another test may have had a box with the same ID.
+    #[cfg(test)]
+    pub(crate) fn forget_boxes_for_test(&self) {
+        self.boxes.borrow_mut().clear();
+        self.in_boxes.borrow_mut().clear();
+    }
+
     fn forget_box(&self, id: &str) {
         self.boxes.borrow_mut().remove(id);
         self.in_boxes.borrow_mut().retain(|(of, _), _| of != id);

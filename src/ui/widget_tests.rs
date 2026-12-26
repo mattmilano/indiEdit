@@ -14,6 +14,7 @@ use crate::config::Settings;
 use crate::editor::EditorView;
 use gtk4::prelude::*;
 use gtk4::glib;
+use gtk4::subclass::prelude::ObjectSubclassIsExt;
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -82,6 +83,7 @@ fn widgets() {
         eprintln!("skipping widget tests: no display (run under xvfb-run to exercise them)");
         return;
     }
+    note_layout_problems();
     // Real language servers stay out of these tests.
     crate::lsp::manager().use_servers_in(Vec::new());
 
@@ -190,8 +192,24 @@ fn widgets() {
         };
         if run {
             check();
+            let odd = std::mem::take(&mut *LAYOUT_PROBLEMS.lock().unwrap());
+            assert!(odd.is_empty(), "{name}: {odd:?}");
         }
     }
+}
+
+/// GTK's complaints of a widget measured at less than it needs (GNOME 51's
+/// GTK, which the Flatpak has, makes them; older ones don't).
+static LAYOUT_PROBLEMS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+fn note_layout_problems() {
+    glib::log_set_writer_func(|level, fields| {
+        let said = fields.iter().find(|field| field.key() == "MESSAGE").and_then(|field| field.value_str());
+        if let Some(said) = said.filter(|said| said.starts_with("Trying to measure")) {
+            LAYOUT_PROBLEMS.lock().unwrap().push(said.to_string());
+        }
+        glib::log_writer_default(level, fields)
+    });
 }
 
 /// File dialogs start in the folder a file was last opened from, never in a
@@ -1195,6 +1213,8 @@ fn check_invisible_characters() {
     crate::editor::cursors::toggle_at(&editor, &buffer.iter_at_line(1).unwrap());
     crate::editor::cursors::paste_text(&editor, "\u{200c}> one\n\u{200c}> two");
     assert_eq!(editor.text(), "> one\n> two\n");
+    crate::editor::cursors::insert_each(&editor, "!");
+    assert_eq!(editor.text(), "> one!\n> two!\n", "the carets aren't after what each pasted");
     crate::editor::cursors::clear(&editor);
 
     // Zap Gremlins: every invisible character, but an emoji's joiners.
@@ -2041,11 +2061,20 @@ fn check_sidebar_layout() {
     let app = crate::app::IndiEditApp::new("com.indomitusgroup.indiedit.sidebartest");
     app.set_flags(gtk4::gio::ApplicationFlags::NON_UNIQUE);
     app.register(gtk4::gio::Cancellable::NONE).unwrap();
-    let settings = Settings { session_restore: false, sidebar_on_right: true, ..Settings::default() };
+    let settings = Settings { session_restore: false, sidebar_on_right: true, terminal_visible: false, ..Settings::default() };
     let window = super::main_window::MainWindow::new(&app, &settings);
     window.set_default_size(900, 500);
     window.present();
     pump(100);
+    // The editor counts in the window's least size, terminal or none.
+    let least = |widget: &gtk4::Widget, orientation| widget.measure(orientation, -1).0;
+    let (panes, tabs) = (window.imp().editor_terminal_paned.borrow().clone().unwrap(), window.tab_view_for_test());
+    for orientation in [gtk4::Orientation::Horizontal, gtk4::Orientation::Vertical] {
+        let needs = least(&window.current_editor().unwrap().parent().unwrap(), orientation);
+        assert!(needs > 20);
+        assert!(least(tabs.upcast_ref(), orientation) >= needs && least(panes.upcast_ref(), orientation) >= needs, "{orientation:?}");
+    }
+
     let (left, right, sidebar) = window.sidebar_parts();
     let buttons = || [(left.is_visible(), left.is_active()), (right.is_visible(), right.is_active())];
     let ticked = || window.action_state("toggle-sidebar").and_then(|v| v.get::<bool>());

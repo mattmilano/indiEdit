@@ -177,6 +177,9 @@ impl MainWindow {
         editor_box.append(&tab_view);
 
         editor_terminal_paned.set_start_child(Some(&editor_box));
+        // The editor keeps its least height. Allowed to shrink, it would be
+        // left out of the window's, and measured at less than it needs.
+        editor_terminal_paned.set_shrink_start_child(false);
 
         let terminal = TerminalPanel::new();
         terminal.set_height_request(settings.terminal_height);

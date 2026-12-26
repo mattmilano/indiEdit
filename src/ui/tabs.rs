@@ -31,6 +31,9 @@ impl TabView {
 
         let notebook = self.create_notebook();
         paned.set_start_child(Some(&notebook));
+        // Neither side can be made narrower than it needs.
+        paned.set_shrink_start_child(false);
+        paned.set_shrink_end_child(false);
 
         self.imp().main_paned.replace(Some(paned));
         self.imp().primary_notebook.replace(Some(notebook));

@@ -285,6 +285,7 @@ pub(super) fn check_servers_in_boxes() {
     let tree = TempTree::new(&["srv/lib.h"]);
     crate::config::use_config_dir(tree.path().join("config"));
     let servers = crate::lsp::manager();
+    servers.forget_boxes_for_test();
     let install_here = |name: &str| {
         tree.write_program(&format!("bin/{name}"), FAKE_SERVER);
     };

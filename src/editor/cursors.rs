@@ -663,8 +663,8 @@ fn paste_at_carets(editor: &EditorView, text: &str) {
         let s = spot(&view, which);
         let (mut start, mut end) = (buffer.iter_at_offset(s.insert.min(s.anchor)), buffer.iter_at_offset(s.insert.max(s.anchor)));
         buffer.delete(&mut start, &mut end);
+        // The caret moves along, past what is put in at it.
         buffer.insert(&mut start, line);
-        put(&view, which, &start, &start);
     }
     buffer.end_user_action();
     changed(editor);
