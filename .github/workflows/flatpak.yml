@@ -4,7 +4,7 @@ name: Flatpak
 # runs indiEdit's own tests of its window inside it. The Flatpak is kept with
 # the run, under Artifacts, for two weeks:
 #
-#   indiEdit-0.7.0.flatpak
+#   indiEdit-0.7.1.flatpak
 #
 # Nothing is published. To try it and then publish it to Indomitus Group's
 # repository, unpack the artifact and give the file to

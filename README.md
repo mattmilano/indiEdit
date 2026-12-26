@@ -750,10 +750,10 @@ is needed to build an older commit when not run from a terminal);
 `--no-fetch` skips the check, for building offline.
 
 They are named for the version in `meson.build`, as in
-`indiEdit_0.7.0_amd64.deb`, `indiEdit-0.7.0-1.x86_64.rpm` and
-`indiEdit_0.7.0_amd64.AppImage`. Built from a commit other than the
+`indiEdit_0.7.1_amd64.deb`, `indiEdit-0.7.1-1.x86_64.rpm` and
+`indiEdit_0.7.1_amd64.AppImage`. Built from a commit other than the
 version's tag, the version inside the `.deb` and `.rpm` also has the
-commit's time and hash (`0.7.0+git202612080441.ce840f5`), so installing a
+commit's time and hash (`0.7.1+git202612080441.ce840f5`), so installing a
 newer build upgrades an older one, though the file names are the same.
 
 Then, on the machine they are for:
@@ -794,8 +794,8 @@ the version's notes from `data/com.indomitusgroup.indiedit.metainfo.xml.in`
 2. Commit and push, then tag that commit and push the tag:
 
    ```bash
-   git tag v0.7.0
-   git push origin v0.7.0
+   git tag v0.7.1
+   git push origin v0.7.1
    ```
 
 3. Put the release's files in `downloads.indomitusgroup.com/indiedit/`: the
@@ -832,11 +832,11 @@ The first time, it also downloads GNOME 51's runtime and what builds
 programs for it.
 
 GitHub builds it too, as one file for x86-64 computers
-(`indiEdit-0.7.0.flatpak`):
+(`indiEdit-0.7.1.flatpak`):
 for each version tag, when what it is made of changes, and by hand (Actions ▸
 Flatpak ▸ Run workflow). It is kept with the run, under Artifacts, for two
 weeks, and the run fails if indiEdit's tests of its window don't pass inside
-it. Unpacked, `flatpak install --user indiEdit-0.7.0.flatpak` installs it, or
+it. Unpacked, `flatpak install --user indiEdit-0.7.1.flatpak` installs it, or
 updates it; close indiEdit and open it again to have the new one.
 `flatpak uninstall --user com.indomitusgroup.indiedit` removes it, and leaves
 your settings.
@@ -877,7 +877,7 @@ installs it here, opens it for you to try, and asks before publishing.
 `--no-publish` stops before that. `--file` takes one GitHub built instead:
 
 ```bash
-flatpak/release-flatpak.sh --file ~/Downloads/indiEdit-0.7.0.flatpak
+flatpak/release-flatpak.sh --file ~/Downloads/indiEdit-0.7.1.flatpak
 ```
 
 People then get it, and its updates, with:
@@ -1074,7 +1074,7 @@ form all of Indomitus Group's applications use:
 
 ```json
 {
-  "version": "0.7.0",
+  "version": "0.7.1",
   "url": "https://www.indomitusgroup.com/indiedit#download",
   "notes": "What's new, in a sentence or two."
 }
@@ -1090,7 +1090,7 @@ check off.
 Nothing is downloaded or installed by itself; a `.deb` or `.rpm` is updated
 by installing the new one, and a Flatpak by Flatpak (in one, indiEdit
 doesn't look). Nothing about you or your documents is sent: the
-request names only indiEdit and its version (`indiEdit/0.7.0`), and the
+request names only indiEdit and its version (`indiEdit/0.7.1`), and the
 server sees what any web page sees, the computer's network address. The
 certificate is checked against the system's own, and a proxy set in
 `HTTPS_PROXY` is used. This and opening files on servers are the only times

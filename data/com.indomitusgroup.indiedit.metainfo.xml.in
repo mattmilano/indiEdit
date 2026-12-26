@@ -63,6 +63,16 @@
     <color type="primary" scheme_preference="dark">#1a5fb4</color>
   </branding>
   <releases>
+    <release version="0.7.1" date="2026-12-26">
+      <description>
+        <p>indiEdit can be installed as a Flatpak, for systems such as IndomitusOS, where it can then be updated without a restart.</p>
+        <ul>
+          <li>In the Flatpak, builds, terminals, Git, language servers, debuggers, scripts and boxes are still your computer's own, and your settings, projects and drafts are the ones you have with the package.</li>
+          <li>Updates of the Flatpak come from Flatpak, so there indiEdit doesn't look for them itself.</li>
+          <li>When a program can't be debugged, such as a Go program that doesn't compile, indiEdit says why at once. It used to wait for 20 seconds and not say.</li>
+        </ul>
+      </description>
+    </release>
     <release version="0.7.0" date="2026-12-25">
       <description>
         <p>App Boxes: a project's tools can come from one of your Distrobox containers instead of this computer.</p>
