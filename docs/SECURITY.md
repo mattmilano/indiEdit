@@ -277,8 +277,9 @@ either.
   outside are started and stopped by the same code as in a box; the
   variables given to them are passed in memory, not among the arguments
   other users can see. It is built without the network, from commits and
-  checksums written in the manifest. So far it was built and tried with a
-  stand-in for GNOME's runtime, not that runtime itself.
+  checksums written in the manifest. `flatpak/release-flatpak.sh` publishes
+  it, from the maintainer's own computer: GitHub builds and tests it, but
+  holds nothing that could publish it.
 - **Dependencies** are only as current as `Cargo.lock`, which changes
   only when updated on purpose. `cargo audit` on 2026-12-14: no
   vulnerabilities and nothing yanked; `chrono` is unmaintained

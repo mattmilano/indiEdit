@@ -1,0 +1,113 @@
+# Flatpak manifest for indiEdit, for the Indomitus Group Flatpak repository.
+#
+# Built from this source tree, without the network: every source has a commit
+# or a checksum here or in cargo-sources.json. The .deb can't be repackaged,
+# as Indomitus Group's other applications are: it needs VTE (the terminal)
+# from the system, and GNOME's runtime has none.
+#
+# For a release: release-flatpak.sh, next to this file. After changing
+# dependencies (Cargo.lock): build-aux/flatpak-cargo-sources.py.
+
+id: com.indomitusgroup.indiedit
+
+# IndomitusOS installs from this branch. Without this line it would be "master".
+branch: stable
+
+# With a newer GNOME, look for a newer VTE too (below).
+runtime: org.gnome.Platform
+runtime-version: '51'
+sdk: org.gnome.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+
+command: indiedit
+
+# This isn't a sandbox. An editor with a terminal has to reach all the user's
+# files and programs, and with org.freedesktop.Flatpak it may run any.
+finish-args:
+  # A window, on Wayland or X11, drawn by the graphics card.
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  # The user's files, wherever they are. "host" leaves out /tmp.
+  - --filesystem=host
+  - --filesystem=/tmp
+  # The desktop's changes to how GTK 4 looks.
+  - --filesystem=xdg-config/gtk-4.0:ro
+  # Files on servers (File > Open Location), which GVfs opens.
+  - --filesystem=xdg-run/gvfsd
+  - --talk-name=org.gtk.vfs.*
+  # Compilers, Git, language servers, debuggers, the shell and Podman are run
+  # on the computer, outside the Flatpak (src/execution/host.rs).
+  - --talk-name=org.freedesktop.Flatpak
+  # Not --share=network: Flatpak brings the updates, and GVfs and the user's
+  # programs have the network themselves.
+
+# Where the build looks for libraries. Meson would choose lib64 by itself.
+build-options:
+  libdir: /app/lib
+
+cleanup:
+  - /etc
+  - /include
+  - /lib/pkgconfig
+  - /lib/systemd
+  - '*.a'
+  - '*.la'
+
+modules:
+  - name: vte
+    buildsystem: meson
+    config-opts:
+      - -Dgtk3=false
+      - -Dgtk4=true
+      - -Dapp=false
+      - -Ddocs=false
+      - -Dgir=false
+      - -Dglade=false
+      - -Dvapi=false
+    sources:
+      - type: git
+        url: https://github.com/GNOME/vte.git
+        tag: 0.84.3
+        commit: 3a9f99743bfdfad2f6c2f2084aaf5ffb9388fbbd
+      # What VTE's build would download: the versions its subprojects/*.wrap
+      # name, with VTE's own build files for them.
+      - type: git
+        url: https://github.com/fastfloat/fast_float.git
+        tag: v8.1.0
+        commit: 88b1e5321c6918cbe091afd76728296290668403
+        dest: subprojects/fast_float
+      - type: git
+        url: https://github.com/fmtlib/fmt.git
+        tag: 12.1.0
+        commit: 407c905e45ad75fc29bf0f9bb7c5c2fd3475976f
+        dest: subprojects/fmt
+      - type: git
+        url: https://github.com/simdutf/simdutf.git
+        tag: v8.2.0
+        commit: fd476229424b40ae71a58dd5a205795c3d76b5f1
+        dest: subprojects/simdutf
+      - type: shell
+        commands:
+          - for part in fast_float fmt simdutf; do cp -r subprojects/packagefiles/$part/. subprojects/$part/; done
+
+  - name: indiedit
+    buildsystem: meson
+    config-opts:
+      - -Dbuildtype=release
+    build-options:
+      append-path: /usr/lib/sdk/rust-stable/bin
+    sources:
+      - type: dir
+        path: ..
+        skip:
+          - .flatpak-builder
+          - build
+          - build-dir
+          - builddir
+          - dist
+          - repo
+          - target
+      - cargo-sources.json

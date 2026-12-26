@@ -8,29 +8,27 @@ install it; the package can stay installed beside it.
 
 ## What has been tried
 
-In December 2026, with Flatpak 1.14 and a stand-in for GNOME's runtime made
-of Ubuntu 24.04's libraries (GTK 4.14), as an ordinary user on X11:
+In December 2026, as an ordinary user on X11:
 
-- the manifest itself, built without the network;
-- indiEdit's own tests of its window, all of them, run inside the Flatpak;
-- building, stopping, running, terminals, Git, language servers, debugging
-  (GDB, Delve), filters and a real Distrobox box, all outside the Flatpak,
-  with nothing left running after Stop, after closing the window, or after
-  quitting;
-- opening files from a file manager and from the Open dialog;
-- a desktop theme, which looked the same as in the package.
+- with GNOME 51's runtime, on GitHub: it builds, installs and starts, and
+  indiEdit's own tests of its window pass inside it. The Flatpak workflow
+  does this again whenever what the Flatpak is made of changes, and keeps a
+  picture of the window with the run;
+- with a stand-in for that runtime, made of Ubuntu 24.04's libraries, by
+  hand: building, stopping, running, terminals, Git, language servers,
+  debugging (GDB, Delve), filters and a real Distrobox box, all outside the
+  Flatpak, with nothing left running after Stop, after closing the window,
+  or after quitting; opening files from a file manager and from the Open
+  dialog; and a desktop theme, which looked the same as in the package.
 
 ## What has not, so look at it first
 
-- [ ] **GNOME 51's runtime itself**: does it build with it, start, and look
-      right? It has GTK 4.24 where the tests had 4.14.
 - [ ] **IndomitusOS**: does it install and start there? Is the theme the
       desktop's, and the icons and fonts?
 - [ ] **Wayland**, if you use it.
 - [ ] **SFTP**: File ▸ Open Location with one of your servers; save to it.
 - [ ] **Preferences and projects** are those you had with the package.
 - [ ] **Printing**, and Print Preview.
-- [ ] **Help ▸ Check for Updates** gets an answer.
 - [ ] **Spelling** finds the dictionaries you have installed.
 
 ## During the trial
