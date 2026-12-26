@@ -816,7 +816,8 @@ with the run, under Artifacts, for two weeks.
 indiEdit can also be installed as a Flatpak. On a system made of an image
 (Fedora Atomic, IndomitusOS), that lets it be updated by itself, without a
 new image or a restart. This is on trial: the releases are still the
-packages above.
+packages above, and [docs/FLATPAK-TRIAL.md](docs/FLATPAK-TRIAL.md) says what
+to try.
 
 To build and install it for yourself, or to update it after a `git pull`:
 
@@ -829,7 +830,9 @@ flatpak run com.indomitusgroup.indiedit
 ```
 
 The first time, it also downloads GNOME 51's runtime and what builds
-programs for it. For another computer, make one file of it:
+programs for it. To take it to another computer (one with an image-based
+system, say, where you'd rather not install `flatpak-builder`), make one
+file of it:
 
 ```bash
 flatpak-builder --user --force-clean --install-deps-from=flathub --repo=repo \
@@ -855,7 +858,7 @@ What to know about it:
   installed package's (in `~/.config/indiedit`), so you can go back and
   forth. If both are installed, the menu starts the Flatpak and `indiedit`
   in a terminal starts the package. Close one before trying the other:
-  while one is open, starting either opens a window of that one.
+  while one is open, starting either opens your file in that one.
 - **Your theme** is looked for in `/usr/share/themes` and `~/.themes`, and
   your own color schemes and languages in `~/.local/share/gtksourceview-5`,
   as for a package.

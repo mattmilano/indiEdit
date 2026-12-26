@@ -13,8 +13,10 @@ impl TempTree {
     /// relative and may include subdirectories, which are created as needed.
     pub(crate) fn new(files: &[&str]) -> Self {
         static COUNTER: AtomicUsize = AtomicUsize::new(0);
+        // The time too: in Flatpaks, all test runs have the same process ID.
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
         let root = std::env::temp_dir().join(format!(
-            "indiedit-test-{}-{}",
+            "indiedit-test-{}-{now:x}-{}",
             std::process::id(),
             COUNTER.fetch_add(1, Ordering::SeqCst)
         ));

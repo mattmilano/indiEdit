@@ -808,7 +808,7 @@ pub(super) fn check_real_flatpak() {
     }
     let dictionaries = crate::editor::spelling::dictionary_folders();
     println!("dictionaries in {:?}", crate::editor::spelling::installed_in(&dictionaries).first().map(|d| d.aff.clone()));
-    assert_eq!(host::user_folder("XDG_CONFIG_HOME", ".config"), Some(dirs::home_dir().unwrap().join(".config")));
+    assert_eq!(host::user_folder("XDG_CONFIG_HOME", ".config"), Some(outside("echo \"${XDG_CONFIG_HOME:-$HOME/.config}\"").into()));
 
     let text = "#include <stdio.h>\nint twice(int n) {\n  int m = n * 2;\n  return m;\n}\nint main(void) {\n  printf(\"said %d\\n\", twice(21));\n  return 0;\n}\n";
     tree.write("app/main.c", text);
