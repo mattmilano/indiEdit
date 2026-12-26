@@ -17,12 +17,6 @@ on:
   push:
     tags: ['v*']
     branches: [main, 'claude/**']
-    paths:
-      - flatpak/**
-      - src/execution/**
-      - Cargo.lock
-      - meson.build
-      - .github/workflows/flatpak.yml
   workflow_dispatch:
 
 # Building runs code from a couple of hundred crates, so this can only read.
