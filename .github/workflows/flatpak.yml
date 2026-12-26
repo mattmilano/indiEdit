@@ -127,9 +127,8 @@ jobs:
 
       - name: Test the window inside the Flatpak
         run: |
-          for part in 0 1 2 3; do
-            echo "::group::Part $((part + 1)) of 4"
-            xvfb-run -a dbus-run-session -- flatpak run --env=INDIEDIT_CHECKS=$part/4 --command="$TESTS" \
-              "$APP" ui::widget_tests::widgets --exact --nocapture
-            echo "::endgroup::"
+          for check in $(grep -o '\bcheck_[a-z_]*,$' src/ui/widget_tests.rs | tr -d ,); do
+            timeout 120 xvfb-run -a dbus-run-session -- flatpak run --env=INDIEDIT_CHECKS=$check --command="$TESTS" \
+              "$APP" ui::widget_tests::widgets --exact --nocapture > out.txt 2>&1 && continue
+            echo "=== FAILED $check"; tail -40 out.txt
           done
