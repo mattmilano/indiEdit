@@ -132,6 +132,7 @@ fn widgets() {
         super::macro_tests::check_macro_window,
         super::remote_tests::check_remote_documents,
         super::debug_tests::check_debugging_in_window,
+        super::debug_tests::check_refused_launch,
         super::debug_tests::check_go_debugging,
         super::script_tests::check_scripts,
         check_app_icon,

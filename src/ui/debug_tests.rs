@@ -5,7 +5,7 @@
 use super::widget_tests::{pump, pump_until};
 use super::MainWindow;
 use crate::config::Settings;
-use crate::debug::adapters::{self, Kind, Launch};
+use crate::debug::adapters::{self, Adapter, Kind, Launch};
 use crate::debug::session::{Report, Session, Status};
 use crate::execution::Target;
 use gtk4::prelude::*;
@@ -112,6 +112,39 @@ pub(super) fn check_debug_session() {
     pump(400);
 }
 
+/// A debugger that refuses to launch the program (as Delve does with one that
+/// doesn't compile) says why at once, rather than after the time it has to
+/// get ready.
+pub(super) fn check_refused_launch() {
+    let Some(python) = crate::execution::programs::which("python3") else { return };
+    let tree = super::test_support::TempTree::new(&["prog.py"]);
+    let refuse = r#"
+import json, sys
+while True:
+    size = 0
+    while (line := sys.stdin.buffer.readline().strip()):
+        size = int(line.split(b":")[1])
+    if not size:
+        break
+    asked = json.loads(sys.stdin.buffer.read(size))
+    answer = {"seq": 1, "type": "response", "request_seq": asked["seq"], "command": asked["command"], "success": asked["command"] != "launch"}
+    if asked["command"] == "launch":
+        answer["body"] = {"error": {"id": 3000, "format": "Failed to launch: it does not compile"}}
+    data = json.dumps(answer).encode()
+    sys.stdout.buffer.write(b"Content-Length: %d\r\n\r\n" % len(data) + data)
+    sys.stdout.flush()
+"#;
+    tree.write("refuse.py", refuse);
+    let command = vec![python.display().to_string(), tree.path().join("refuse.py").display().to_string()];
+    let adapter = Adapter { kind: Kind::Debugpy, command };
+    let launch = Launch { program: "prog.py".into(), build_first: false, ..Default::default() };
+    let root = tree.path().to_path_buf();
+    let started = std::time::Instant::now();
+    let refused = wait(async move { Session::start(&Target::Host, adapter, &launch, &root, &Default::default(), |_, _| {}).await.err() });
+    assert_eq!(refused.as_deref(), Some("Failed to launch: it does not compile"));
+    assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+}
+
 /// A Go program with Delve, which speaks its protocol over a socket only
 /// (when Go and Delve are installed).
 pub(super) fn check_go_debugging() {
@@ -123,6 +156,10 @@ pub(super) fn check_go_debugging() {
         return;
     };
     assert_eq!(adapter.kind, Kind::Delve);
+    if crate::execution::programs::which("go").is_none() {
+        eprintln!("skipping the Go debugger check: no Go");
+        return;
+    }
     let launch = Launch { program: ".".into(), build_first: false, ..Default::default() };
     let mut breakpoints = crate::debug::session::Breakpoints::new();
     breakpoints.insert(tree.path().join("main.go"), vec![5]);

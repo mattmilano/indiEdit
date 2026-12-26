@@ -148,13 +148,36 @@ impl Session {
             session.configure(breakpoints).await;
             client.request("launch", arguments).await.map_err(|e| session.failure(&e))?;
         } else {
-            let launched = client.request("launch", arguments);
-            if !session.wait_initialized(std::time::Duration::from_secs(20)).await {
+            let mut launched = std::pin::pin!(client.request("launch", arguments));
+            // It may refuse instead, when a Go program doesn't compile, say.
+            let mut answer = None;
+            let ready = {
+                let mut ready = std::pin::pin!(session.wait_initialized(std::time::Duration::from_secs(20)));
+                std::future::poll_fn(|cx| {
+                    use std::future::Future;
+                    use std::task::Poll;
+                    if answer.is_none() {
+                        if let Poll::Ready(said) = launched.as_mut().poll(cx) {
+                            answer = Some(said);
+                        }
+                    }
+                    if matches!(answer, Some(Err(_))) { Poll::Ready(false) } else { ready.as_mut().poll(cx) }
+                })
+                .await
+            };
+            if let Some(Err(e)) = &answer {
+                return Err(session.failure(e));
+            }
+            if !ready {
                 session.stop().await;
                 return Err(format!("{} did not get ready to debug", adapter.name()));
             }
             session.configure(breakpoints).await;
-            launched.await.map_err(|e| session.failure(&e))?;
+            let answer = match answer {
+                Some(answer) => answer,
+                None => launched.await,
+            };
+            answer.map_err(|e| session.failure(&e))?;
         }
         if *session.status.borrow() == Status::Starting {
             session.set_status(Status::Running);
