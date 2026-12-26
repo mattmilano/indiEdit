@@ -2859,7 +2859,7 @@ fn check_run_tab() {
     // Commands run with /bin/sh, whose quoting indiEdit writes, whatever
     // the user's own shell. The command shown above the output cannot
     // erase itself: its control characters are shown, not obeyed.
-    let sh = crate::execution::host::command("readlink", Path::new("/"), &[]).args(["-f", "/bin/sh"]).output().unwrap();
+    let sh = crate::execution::host::command("readlink", std::path::Path::new("/"), &[]).args(["-f", "/bin/sh"]).output().unwrap();
     let sh = String::from_utf8(sh.stdout).unwrap().trim().to_string();
     panel.run_program(&crate::execution::Target::Host, "readlink /proc/$$/exe # \x1b[2K\rFAKE", tree.path());
     assert!(pump_until(|| !panel.program_running(), 3000), "program did not finish");
