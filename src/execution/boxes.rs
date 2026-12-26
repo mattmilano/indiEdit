@@ -110,7 +110,8 @@ fn tool(name: &str) -> Option<PathBuf> {
 /// Whether this computer can have boxes.
 pub fn installed() -> bool {
     let look = || tool("podman").is_some() && tool("distrobox").is_some();
-    if !host::is_outside() {
+    // (Tests take them away and put them back.)
+    if !host::is_outside() || cfg!(test) {
         return look();
     }
     // Asking outside a Flatpak takes some milliseconds, and this is asked

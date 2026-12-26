@@ -582,7 +582,9 @@ impl PreferencesDialog {
         Self::build_new_documents_section(&page, settings);
         Self::build_saving_section(&page, settings);
         Self::build_session_section(&page, settings);
-        Self::build_updates_section(&page, settings);
+        if !crate::execution::host::is_outside() {
+            Self::build_updates_section(&page, settings);
+        }
         Self::build_trust_section(&page);
 
         scrolled.set_child(Some(&page));

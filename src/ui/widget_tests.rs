@@ -368,6 +368,23 @@ fn check_update_check() {
         texts
     };
 
+    // As a Flatpak, which Flatpak updates, it looks for nothing.
+    let stand_in = crate::execution::host::stand_in::Outside::new();
+    if crate::execution::host::is_outside() {
+        super::main_window::MainWindow::set_update_url_for_test("");
+        window.check_for_updates(false);
+        assert!(!window.update_checking_for_test() && take_alerts().is_empty());
+        window.check_for_updates(true);
+        assert!(!window.update_checking_for_test());
+        let alerts = take_alerts();
+        assert!(alerts.len() == 1 && alerts[0].contains("Updates Come from Flatpak"), "{alerts:?}");
+    }
+    drop(stand_in);
+    if crate::execution::host::is_outside() {
+        window.close();
+        return;
+    }
+
     // The day's check finds a newer version.
     check("200 OK", newer, false);
     let title = format!("indiEdit 99.0.0 is available (you have {})", current_version());
@@ -2842,7 +2859,8 @@ fn check_run_tab() {
     // Commands run with /bin/sh, whose quoting indiEdit writes, whatever
     // the user's own shell. The command shown above the output cannot
     // erase itself: its control characters are shown, not obeyed.
-    let sh = std::fs::canonicalize("/bin/sh").unwrap();
+    let sh = crate::execution::host::command("readlink", std::path::Path::new("/"), &[]).args(["-f", "/bin/sh"]).output().unwrap();
+    let sh = String::from_utf8(sh.stdout).unwrap().trim().to_string();
     panel.run_program(&crate::execution::Target::Host, "readlink /proc/$$/exe # \x1b[2K\rFAKE", tree.path());
     assert!(pump_until(|| !panel.program_running(), 3000), "program did not finish");
     let terminal = panel.run_terminal().expect("run terminal");
@@ -2859,7 +2877,7 @@ fn check_run_tab() {
     );
     let shown = shown.into_inner();
     assert!(shown.contains("$ readlink /proc/$$/exe # ^[[2K^MFAKE"), "{shown:?}");
-    assert!(shown.contains(&format!("\n{}\n", sh.display())), "not run by {}: {shown:?}", sh.display());
+    assert!(shown.contains(&format!("\n{sh}\n")), "not run by {sh}: {shown:?}");
     window.close();
 }
 
