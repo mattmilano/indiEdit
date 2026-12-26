@@ -26,8 +26,20 @@
   </description>
   <screenshots>
     <screenshot type="default">
-      <caption>Main editor window</caption>
-      <image>https://raw.githubusercontent.com/mattmilano/indiEdit/main/data/screenshots/main.png</image>
+      <caption>A Markdown article with its live preview beside it</caption>
+      <image>https://downloads.indomitusgroup.com/indiedit/screenshots/main-view.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>A problem in Python code, found by a language server, with a quick fix</caption>
+      <image>https://downloads.indomitusgroup.com/indiedit/screenshots/code.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Focus mode, for writing</caption>
+      <image>https://downloads.indomitusgroup.com/indiedit/screenshots/focus-mode.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Find and Replace in Files</caption>
+      <image>https://downloads.indomitusgroup.com/indiedit/screenshots/find-in-files.png</image>
     </screenshot>
   </screenshots>
   <url type="homepage">https://github.com/mattmilano/indiEdit</url>
