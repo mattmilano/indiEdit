@@ -286,9 +286,7 @@ pub(super) fn check_servers_in_boxes() {
     crate::config::use_config_dir(tree.path().join("config"));
     let servers = crate::lsp::manager();
     let install_here = |name: &str| {
-        use std::os::unix::fs::PermissionsExt;
-        tree.write(&format!("bin/{name}"), FAKE_SERVER);
-        std::fs::set_permissions(tree.path().join(format!("bin/{name}")), std::fs::Permissions::from_mode(0o755)).unwrap();
+        tree.write_program(&format!("bin/{name}"), FAKE_SERVER);
     };
     install_here("clangd");
     install_here("rust-analyzer");
@@ -381,7 +379,9 @@ pub(super) fn check_servers_in_boxes() {
     pump(600);
     assert_eq!(note(&editor), "clangd: 1 error", "a stopped server was listened to");
     let hello = received(&here)[before..].iter().find(|m| m["method"] == "initialize").cloned().unwrap();
-    assert_eq!(hello["params"]["processId"], std::process::id());
+    if !crate::execution::host::is_outside() {
+        assert_eq!(hello["params"]["processId"], std::process::id());
+    }
     assert_eq!(hello["params"]["rootPath"], linked.to_str().unwrap());
     let seen = received(&there).len();
     let buffer = editor.text_buffer().unwrap();
@@ -446,7 +446,6 @@ pub(super) fn check_servers_in_boxes() {
 /// Scripts and filters run where the project's tools do. One the user asks
 /// for starts the box; one that runs on saving doesn't.
 pub(super) fn check_scripts_in_boxes() {
-    use std::os::unix::fs::PermissionsExt;
     let Some(boxes) = StandIn::new() else { return };
     let tree = TempTree::new(&[]);
     crate::config::use_config_dir(tree.path().join("config"));
@@ -458,8 +457,7 @@ pub(super) fn check_scripts_in_boxes() {
         ("where.sh", "#!/bin/sh\n# indiedit-name: Where\n# indiedit-input: none\n# indiedit-output: insert\nprintf 'in %s for %s ' \"${IN_BOX-here}\" \"$INDIEDIT_FILE\"\n"),
         ("saved.sh", "#!/bin/sh\n# indiedit-name: On Save\n# indiedit-on: save\n# indiedit-output: nothing\necho saved >> \"$INDIEDIT_FILE_DIR/saved-${IN_BOX-here}\"\n"),
     ] {
-        std::fs::write(scripts.join(name), text).unwrap();
-        std::fs::set_permissions(scripts.join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+        super::test_support::write_program(&scripts.join(name), text);
     }
     boxes.add("dev", "1a", "exited");
     tools::choose(&project, &in_box("dev", "1a")).unwrap();
@@ -885,7 +883,7 @@ pub(super) fn check_real_flatpak() {
     let expect = |text: &str| assert!(shows(text), "not {text:?}: {}", terminal_text(&shell));
     type_in("clear; echo $TERM $(tput colors) $0 at $PWD; echo to-tty > /dev/tty; echo jobs $-\n");
     expect("xterm-256color 256");
-    expect(&format!("at {}", dirs::home_dir().unwrap().display()));
+    expect(&format!("at {}", std::env::current_dir().unwrap().display()));
     expect("to-tty");
     window.set_default_size(900, 700);
     pump(400);

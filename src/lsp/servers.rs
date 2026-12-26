@@ -268,12 +268,9 @@ pub fn project_root(file: &Path, markers: &[String]) -> PathBuf {
 mod tests {
     use super::*;
     use crate::ui::test_support::TempTree;
-    use std::os::unix::fs::PermissionsExt;
 
     fn install(tree: &TempTree, name: &str) {
-        tree.write(&format!("bin/{name}"), "#!/bin/sh\n");
-        let path = tree.path().join("bin").join(name);
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        tree.write_program(&format!("bin/{name}"), "#!/bin/sh\n");
     }
 
     #[test]

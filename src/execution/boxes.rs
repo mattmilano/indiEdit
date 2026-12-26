@@ -672,7 +672,6 @@ with open(file, "w") as f:
     impl StandIn {
         /// None where Python isn't installed.
         pub(crate) fn new() -> Option<StandIn> {
-            use std::os::unix::fs::PermissionsExt;
             if !std::process::Command::new("python3").arg("--version").output().is_ok_and(|o| o.status.success()) {
                 eprintln!("skipped: needs python3");
                 return None;
@@ -681,8 +680,7 @@ with open(file, "w") as f:
             let tree = TempTree::new(&["log"]);
             std::fs::create_dir(tree.path().join("boxes")).unwrap();
             for (name, text) in [("podman", PODMAN), ("distrobox", DISTROBOX)] {
-                tree.write(name, text);
-                std::fs::set_permissions(tree.path().join(name), std::fs::Permissions::from_mode(0o755)).unwrap();
+                tree.write_program(name, text);
             }
             *FOLDER.lock().unwrap_or_else(|e| e.into_inner()) = Some(tree.path().to_path_buf());
             Some(StandIn { tree, _alone: alone })
@@ -728,10 +726,7 @@ with open(file, "w") as f:
 
         /// Install a program (a script) in the box `name` only.
         pub(crate) fn install(&self, name: &str, program: &str, script: &str) {
-            use std::os::unix::fs::PermissionsExt;
-            let file = format!("{name}/bin/{program}");
-            self.tree.write(&file, script);
-            std::fs::set_permissions(self.path().join(file), std::fs::Permissions::from_mode(0o755)).unwrap();
+            self.tree.write_program(&format!("{name}/bin/{program}"), script);
         }
 
         /// What Podman and Distrobox were asked to do, but for questions.

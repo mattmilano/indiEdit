@@ -6,14 +6,11 @@ use super::widget_tests::{pump, pump_until};
 use super::MainWindow;
 use crate::config::Settings;
 use gtk4::prelude::*;
-use std::os::unix::fs::PermissionsExt;
 
 fn script(name: &str, text: &str) {
     let folder = crate::scripts::scripts_folder();
     std::fs::create_dir_all(&folder).unwrap();
-    let path = folder.join(name);
-    std::fs::write(&path, text).unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    super::test_support::write_program(&folder.join(name), text);
 }
 
 pub(super) fn check_scripts() {

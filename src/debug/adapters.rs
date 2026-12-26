@@ -4,7 +4,7 @@
 //! And the launch settings kept for each project.
 
 use crate::execution::programs::which;
-use crate::execution::{boxes, host, probe, Target};
+use crate::execution::{boxes, probe, Target};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -72,21 +72,11 @@ impl Adapter {
     }
 }
 
-/// Whether `program` can be run from the search path.
-fn found(program: &str) -> bool {
-    if host::is_outside() {
-        return which(program).is_some();
-    }
-    std::env::var_os("PATH")
-        .map(|paths| std::env::split_paths(&paths).any(|dir| dir.join(program).is_file()))
-        .unwrap_or(false)
-}
-
-/// What to run as `program` on `target`, if it is installed there: in a box
-/// its full path, looked for by the box's own rules.
+/// The full path of `program` on `target`, if it is installed there: in a
+/// box, looked for by the box's own rules.
 fn locate(target: &Target, program: &str) -> Option<String> {
     match target {
-        Target::Host => found(program).then(|| program.to_string()),
+        Target::Host => which(program).map(|path| path.to_string_lossy().to_string()),
         Target::Box { id, .. } => boxes::first_installed(id, &[program]).ok().flatten().map(|(_, path)| path),
     }
 }
@@ -130,11 +120,7 @@ pub fn for_program(target: &Target, program: &Path) -> Result<Adapter, String> {
     }
     if extension == "go" || go_package {
         // "go install" puts it in ~/go/bin, which PATH may leave out.
-        let dlv = match target {
-            Target::Host => which("dlv").map(|path| path.to_string_lossy().to_string()),
-            Target::Box { .. } => locate(target, "dlv"),
-        };
-        return match dlv {
+        return match locate(target, "dlv") {
             Some(dlv) => Ok(Adapter { kind: Kind::Delve, command: vec![dlv, "dap".into()] }),
             None => Err("Debugging Go needs Delve: install it with \u{201c}go install github.com/go-delve/delve/cmd/dlv@latest\u{201d}.".into()),
         };

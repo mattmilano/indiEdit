@@ -1,7 +1,7 @@
 {
     "app-id": "com.indomitusgroup.indiedit",
     "runtime": "org.gnome.Platform",
-    "runtime-version": "47",
+    "runtime-version": "51",
     "sdk": "org.gnome.Sdk",
     "sdk-extensions": [
         "org.freedesktop.Sdk.Extension.rust-stable"
@@ -9,24 +9,22 @@
     "command": "indiedit",
     "finish-args": [
         "--share=ipc",
+        "--share=network",
         "--socket=fallback-x11",
         "--socket=wayland",
         "--device=dri",
         "--filesystem=host",
-        "--filesystem=xdg-config/indiedit:create",
+        "--filesystem=/tmp",
+        "--filesystem=xdg-config/gtk-4.0:ro",
+        "--filesystem=xdg-run/gvfsd",
+        "--talk-name=org.gtk.vfs.*",
         "--talk-name=org.freedesktop.Flatpak"
     ],
-    "build-options": {
-        "append-path": "/usr/lib/sdk/rust-stable/bin",
-        "env": {
-            "CARGO_HOME": "/run/build/indiedit/cargo",
-            "RUST_BACKTRACE": "1"
-        }
-    },
     "cleanup": [
+        "/etc",
         "/include",
         "/lib/pkgconfig",
-        "/share/pkgconfig",
+        "/lib/systemd",
         "*.a",
         "*.la"
     ],
@@ -35,16 +33,47 @@
             "name": "vte",
             "buildsystem": "meson",
             "config-opts": [
-                "-Dglade=false",
                 "-Dgtk3=false",
                 "-Dgtk4=true",
+                "-Dapp=false",
+                "-Ddocs=false",
+                "-Dgir=false",
+                "-Dglade=false",
                 "-Dvapi=false"
             ],
             "sources": [
                 {
-                    "type": "archive",
-                    "url": "https://gitlab.gnome.org/GNOME/vte/-/archive/0.76.0/vte-0.76.0.tar.gz",
-                    "sha256": "PLACEHOLDER"
+                    "type": "git",
+                    "url": "https://github.com/GNOME/vte.git",
+                    "tag": "0.84.3",
+                    "commit": "3a9f99743bfdfad2f6c2f2084aaf5ffb9388fbbd"
+                },
+                {
+                    "type": "git",
+                    "url": "https://github.com/fastfloat/fast_float.git",
+                    "tag": "v8.1.0",
+                    "commit": "88b1e5321c6918cbe091afd76728296290668403",
+                    "dest": "subprojects/fast_float"
+                },
+                {
+                    "type": "git",
+                    "url": "https://github.com/fmtlib/fmt.git",
+                    "tag": "12.1.0",
+                    "commit": "407c905e45ad75fc29bf0f9bb7c5c2fd3475976f",
+                    "dest": "subprojects/fmt"
+                },
+                {
+                    "type": "git",
+                    "url": "https://github.com/simdutf/simdutf.git",
+                    "tag": "v8.2.0",
+                    "commit": "fd476229424b40ae71a58dd5a205795c3d76b5f1",
+                    "dest": "subprojects/simdutf"
+                },
+                {
+                    "type": "shell",
+                    "commands": [
+                        "for part in fast_float fmt simdutf; do cp -r subprojects/packagefiles/$part/. subprojects/$part/; done"
+                    ]
                 }
             ]
         },
@@ -54,11 +83,24 @@
             "config-opts": [
                 "-Dbuildtype=release"
             ],
+            "build-options": {
+                "append-path": "/usr/lib/sdk/rust-stable/bin"
+            },
             "sources": [
                 {
                     "type": "dir",
-                    "path": ".."
-                }
+                    "path": "..",
+                    "skip": [
+                        ".flatpak-builder",
+                        "build",
+                        "build-dir",
+                        "builddir",
+                        "dist",
+                        "repo",
+                        "target"
+                    ]
+                },
+                "cargo-sources.json"
             ]
         }
     ]

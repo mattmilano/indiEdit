@@ -813,8 +813,70 @@ with the run, under Artifacts, for two weeks.
 
 ## Flatpak
 
+indiEdit can also be installed as a Flatpak. On a system made of an image
+(Fedora Atomic, IndomitusOS), that lets it be updated by itself, without a
+new image or a restart. This is on trial: the releases are still the
+packages above.
+
+To build and install it for yourself, or to update it after a `git pull`:
+
 ```bash
-flatpak-builder --user --install build-dir flatpak/com.indomitusgroup.indiedit.json
+sudo apt install flatpak flatpak-builder      # or dnf
+flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+flatpak-builder --user --install --force-clean --install-deps-from=flathub \
+    build-dir flatpak/com.indomitusgroup.indiedit.json
+flatpak run com.indomitusgroup.indiedit
+```
+
+The first time, it also downloads GNOME 51's runtime and what builds
+programs for it. For another computer, make one file of it:
+
+```bash
+flatpak-builder --user --force-clean --install-deps-from=flathub --repo=repo \
+    build-dir flatpak/com.indomitusgroup.indiedit.json
+flatpak build-bundle --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo \
+    repo indiEdit.flatpak com.indomitusgroup.indiedit
+```
+
+There, `flatpak install --user indiEdit.flatpak` installs it, or updates it
+with a newer file; close indiEdit and open it again to have the new one.
+`flatpak uninstall --user com.indomitusgroup.indiedit` removes it, and
+leaves your settings.
+
+What to know about it:
+
+- **It isn't a sandbox.** It can read and write all your files and run any
+  program on your computer, as an ordinary package can. An editor with a
+  terminal needs that.
+- **Your tools are your computer's**: compilers, Git, language servers,
+  debuggers, scripts, your shell, and Podman and your boxes. Nothing has to
+  be installed in the Flatpak. Stop and closing end them as usual.
+- **Settings, projects, drafts and unsaved changes** are the same as an
+  installed package's (in `~/.config/indiedit`), so you can go back and
+  forth. If both are installed, the menu starts the Flatpak and `indiedit`
+  in a terminal starts the package. Close one before trying the other:
+  while one is open, starting either opens a window of that one.
+- **Your theme** is looked for in `/usr/share/themes` and `~/.themes`, and
+  your own color schemes and languages in `~/.local/share/gtksourceview-5`,
+  as for a package.
+- **Help ▸ Check for Updates** tells you of releases, which are packages:
+  update the Flatpak as above.
+- **System files** are your computer's too: a definition in a system header
+  opens it as `/run/host/usr/include/...`, the name it has in a Flatpak.
+- **In its terminal**, `tty` says "not a tty". What needs a terminal
+  (`sudo`, `ssh`, `tmux`, Ctrl-Z) works.
+
+It is built without the network, from sources with fixed checksums. After
+changing dependencies (`Cargo.lock`), run
+`build-aux/flatpak-cargo-sources.py`, or a test fails. How the parts outside
+the Flatpak are reached is described in `src/execution/host.rs`.
+
+To run the tests of that in a real one, start the test program in it:
+
+```bash
+cargo test --no-run --bin indiedit      # prints the program's path
+flatpak run --env=INDIEDIT_CHECKS=real --command=$PWD/target/debug/deps/indiedit-... \
+    com.indomitusgroup.indiedit widgets
 ```
 
 ## Keyboard Shortcuts

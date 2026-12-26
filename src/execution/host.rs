@@ -212,6 +212,22 @@ pub fn user_folder(variable: &str, usual: &str) -> Option<PathBuf> {
     set.map(PathBuf::from).filter(|folder| folder.is_absolute()).or_else(|| Some(dirs::home_dir()?.join(usual)))
 }
 
+/// Have GTK find this computer's themes, and GtkSourceView the user's own
+/// color schemes and languages. Both look in the Flatpak's data folder, so
+/// that gets links to them. To be done before GTK starts.
+pub fn link_styles() {
+    let (Some(here), Some(there)) = (std::env::var_os("XDG_DATA_HOME").map(PathBuf::from), user_folder("XDG_DATA_HOME", ".local/share")) else {
+        return;
+    };
+    if !is_outside() || here == there || std::fs::create_dir_all(&here).is_err() {
+        return;
+    }
+    for (name, original) in [("themes", PathBuf::from("/run/host/usr/share/themes")), ("gtksourceview-5", there.join("gtksourceview-5"))] {
+        // (Kept, if there is something by that name.)
+        let _ = std::os::unix::fs::symlink(original, here.join(name));
+    }
+}
+
 /// A folder of indiEdit's own for the session, that only the user can look
 /// into, and that programs outside have too, by the same name.
 pub fn session_folder() -> io::Result<PathBuf> {
@@ -293,15 +309,13 @@ os._exit(128 - code if code < 0 else code)
     impl Outside {
         /// None where Python isn't installed.
         pub(crate) fn new() -> Option<Outside> {
-            use std::os::unix::fs::PermissionsExt;
             if !Command::new("python3").arg("--version").output().is_ok_and(|o| o.status.success()) {
                 eprintln!("skipped: needs python3");
                 return None;
             }
             let tree = TempTree::new(&["log"]);
-            tree.write("flatpak-spawn", SPAWN);
+            tree.write_program("flatpak-spawn", SPAWN);
             let spawn = tree.path().join("flatpak-spawn");
-            std::fs::set_permissions(&spawn, std::fs::Permissions::from_mode(0o755)).unwrap();
             STAND_IN.with(|s| s.replace(Some(spawn)));
             Some(Outside { tree })
         }
@@ -362,6 +376,8 @@ mod tests {
             assert_eq!(run(&request), (expected, "oops\n".into(), Some(3), Ending::Ran));
         }
         assert!(!outside.log().iter().flatten().any(|word| word.contains("$z")), "a value was among the arguments");
+        let said = command("pwd", tree.path(), &[]).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&said.stdout).trim_end(), tree.path().to_str().unwrap());
 
         // What can go wrong is told apart.
         assert_eq!(run(&Request::new(["no-such-program"], tree.path())).2, Some(127));
@@ -420,7 +436,7 @@ mod tests {
         assert!(start.leave_terminal, "the shell would have no job control");
         let argv: Vec<String> = start.argv.iter().map(|a| a.to_string_lossy().to_string()).collect();
         assert!(argv[0].ends_with("flatpak-spawn") && argv[2] == "--env=TERM=xterm-256color", "{argv:?}");
-        assert_eq!(argv[argv.len() - 3..], [dirs::home_dir().unwrap().to_str().unwrap(), "bash", "-l"]);
+        assert_eq!(argv[argv.len() - 3..], [std::env::current_dir().unwrap().to_str().unwrap(), "bash", "-l"]);
     }
 
     /// System files are this computer's, by the names they have in a

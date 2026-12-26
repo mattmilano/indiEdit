@@ -30,9 +30,7 @@ impl FakeProject {
             return None;
         }
         let tree = TempTree::new(&[]);
-        tree.write("bin/clangd", FAKE_SERVER);
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(tree.path().join("bin/clangd"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        tree.write_program("bin/clangd", FAKE_SERVER);
         tree.write("proj/compile_commands.json", "[]");
         manager().use_servers_in(vec![tree.path().join("bin")]);
         Some(FakeProject { tree })
@@ -974,9 +972,7 @@ pub(super) fn check_folder_trust() {
     let tree = TempTree::new(&[]);
     crate::config::use_config_dir(tree.path().join("config"));
     for name in ["rust-analyzer", "clangd"] {
-        tree.write(&format!("bin/{name}"), FAKE_SERVER);
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(tree.path().join(format!("bin/{name}")), std::fs::Permissions::from_mode(0o755)).unwrap();
+        tree.write_program(&format!("bin/{name}"), FAKE_SERVER);
     }
     manager().use_servers_in(vec![tree.path().join("bin")]);
     tree.write("downloaded/Cargo.toml", "[package]\nname = \"x\"\n");
@@ -1011,6 +1007,21 @@ pub(super) fn check_folder_trust() {
     manager().detach(&c);
     manager().stop_all();
     let _ = std::fs::remove_file(tree.path().join("bin/log.jsonl"));
+
+    // From inside a Flatpak too, but not told of a process it can't see
+    // there: it would take indiEdit for closed, and end.
+    if let Some(outside) = crate::execution::host::stand_in::Outside::new() {
+        manager().attach(&c);
+        assert!(pump_until(started, 5000), "clangd didn't start outside the Flatpak");
+        let log = std::fs::read_to_string(tree.path().join("bin/log.jsonl")).unwrap();
+        let hello: serde_json::Value = serde_json::from_str(log.lines().find(|l| l.contains("\"initialize\"")).unwrap()).unwrap();
+        assert_eq!(hello["params"].get("processId"), Some(&serde_json::Value::Null));
+        assert!(outside.log().iter().flatten().any(|word| word.ends_with("bin/clangd")), "not started outside");
+        manager().detach(&c);
+        manager().stop_all();
+        super::widget_tests::pump(300);
+        let _ = std::fs::remove_file(tree.path().join("bin/log.jsonl"));
+    }
 
     // Trust Folder: it starts, and the folder is remembered.
     manager().detach(&editor);

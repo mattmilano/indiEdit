@@ -40,6 +40,25 @@ impl TempTree {
         }
         std::fs::write(path, content).expect("write test file");
     }
+
+    /// Write a program (a script) to the relative path `rel`.
+    pub(crate) fn write_program(&self, rel: &str, script: &str) {
+        let path = self.root.join(rel);
+        std::fs::create_dir_all(path.parent().unwrap()).expect("create parent dirs");
+        write_program(&path, script);
+    }
+}
+
+/// Write a program (a script). Another process does, as a file can't be run
+/// ("Text file busy") while it is open for writing, and a program another
+/// test starts just then has open, for a moment, all that this one has.
+pub(crate) fn write_program(path: &Path, script: &str) {
+    use std::io::Write;
+    let mut command = std::process::Command::new("/bin/sh");
+    command.args(["-c", "rm -f -- \"$1\" && cat > \"$1\" && chmod 755 -- \"$1\"", "sh"]).arg(path);
+    let mut child = command.stdin(std::process::Stdio::piped()).spawn().expect("start sh");
+    child.stdin.take().unwrap().write_all(script.as_bytes()).expect("write test program");
+    assert!(child.wait().unwrap().success(), "could not write {}", path.display());
 }
 
 impl Drop for TempTree {

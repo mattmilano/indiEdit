@@ -336,6 +336,23 @@ mod tests {
         assert!(version.ends_with(&format!("({})", head)), "{version} is not of commit {head}");
     }
 
+    /// The Flatpak is built without the network, from the crates that
+    /// build-aux/flatpak-cargo-sources.py listed.
+    #[test]
+    fn the_flatpak_has_the_crates_of_cargo_lock() {
+        let lock: toml::Value = toml::from_str(include_str!("../Cargo.lock")).unwrap();
+        let locked = lock["package"].as_array().unwrap().iter().filter_map(|package| {
+            let text = |key: &str| package.get(key).and_then(|value| value.as_str());
+            let (name, version, sum) = (text("name")?, text("version")?, text("checksum")?);
+            Some((format!("https://static.crates.io/crates/{name}/{name}-{version}.crate"), sum.to_string()))
+        });
+        let sources: Vec<serde_json::Value> = serde_json::from_str(include_str!("../flatpak/cargo-sources.json")).unwrap();
+        let listed = sources.iter().filter_map(|source| Some((source["url"].as_str()?.to_string(), source["sha256"].as_str()?.to_string())));
+        let (locked, listed): (std::collections::BTreeSet<_>, std::collections::BTreeSet<_>) = (locked.collect(), listed.collect());
+        assert!(locked.len() > 100);
+        assert!(locked == listed, "run build-aux/flatpak-cargo-sources.py: {:?}", locked.symmetric_difference(&listed).next());
+    }
+
     #[test]
     fn no_accelerator_is_bound_twice() {
         let registered = registered_accels();

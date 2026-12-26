@@ -256,9 +256,9 @@ impl InTerminal {
     }
 }
 
-/// How a terminal starts `request`'s program (in the home folder, if it
-/// names none). The variables it adds are left to the terminal. A box has to
-/// be [`ready`] first.
+/// How a terminal starts `request`'s program (on this computer, if it names
+/// no folder, in the one indiEdit was started in). The variables it adds are
+/// left to the terminal. A box has to be [`ready`] first.
 pub fn in_terminal(target: &Target, request: &Request) -> io::Result<InTerminal> {
     let (argv, away) = match target {
         Target::Host if !host::is_outside() => {
@@ -266,10 +266,10 @@ pub fn in_terminal(target: &Target, request: &Request) -> io::Result<InTerminal>
             return Ok(InTerminal { argv: request.argv.clone(), dir, leave_terminal: false, away: None });
         }
         Target::Host => {
-            let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"));
-            let dir = if request.dir.as_os_str().is_empty() { home } else { host::there(request.dir) };
+            let started_in = || std::env::current_dir().ok().or_else(dirs::home_dir).unwrap_or_else(|| PathBuf::from("/"));
+            let dir = if request.dir.as_os_str().is_empty() { started_in() } else { request.dir.to_path_buf() };
             let away = Recorded::new(Place::Computer, &host::session_folder()?);
-            (away.line(&dir, &request.argv, true), away)
+            (away.line(&host::there(&dir), &request.argv, true), away)
         }
         Target::Box { id, .. } => boxes::command(id, request, true)?,
     };

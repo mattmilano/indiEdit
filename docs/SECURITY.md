@@ -270,10 +270,15 @@ either.
   `/bin/sh` itself (it is bash on the test machine).
 - **Very large files** (hundreds of megabytes) are loaded whole; GTK's
   layout of an enormous single line takes seconds.
-- **The Flatpak manifest** (`flatpak/`) isn't used for releases and isn't
-  a sandbox: it grants `--filesystem=host` and
-  `--talk-name=org.freedesktop.Flatpak` (which allows running commands
-  outside the sandbox), and its VTE source has a placeholder checksum.
+- **The Flatpak** (`flatpak/`, on trial, not a release) isn't a sandbox:
+  it has all the user's files (`--filesystem=host`) and may run any program
+  outside (`--talk-name=org.freedesktop.Flatpak`), which an editor with a
+  terminal needs. What applies to the package applies to it. Programs
+  outside are started and stopped by the same code as in a box; the
+  variables given to them are passed in memory, not among the arguments
+  other users can see. It is built without the network, from commits and
+  checksums written in the manifest. So far it was built and tried with a
+  stand-in for GNOME's runtime, not that runtime itself.
 - **Dependencies** are only as current as `Cargo.lock`, which changes
   only when updated on purpose. `cargo audit` on 2026-12-14: no
   vulnerabilities and nothing yanked; `chrono` is unmaintained
