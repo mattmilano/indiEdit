@@ -158,6 +158,7 @@ fn widgets() {
         check_markdown_links,
         check_split_panes,
         check_drafts,
+        check_keep_unsaved_on_exit,
         check_copy_rich_text,
         check_focus_mode,
         check_text_menu_shortcuts,
@@ -890,6 +891,61 @@ fn check_copy_rich_text() {
 
 /// Unsaved work is kept as it is typed, and comes back if indiEdit ends
 /// without asking about it (a crash, say); saved, or let go, it is gone.
+/// With the preference on, closing asks nothing and the next start gives the
+/// unsaved documents back.
+fn check_keep_unsaved_on_exit() {
+    use crate::editor::drafts;
+    drafts::TESTING.store(true, std::sync::atomic::Ordering::Relaxed);
+    let _ = std::fs::remove_dir_all(drafts::folder());
+    let before = Settings::load();
+    // No files from other checks' sessions.
+    let _ = std::fs::remove_file(crate::config::Session::session_file());
+    let settings = Settings { session_restore: true, keep_unsaved_on_exit: true, ..Settings::default() };
+    settings.save().unwrap();
+    let start = |id: &str| {
+        let app = crate::app::IndiEditApp::new(id);
+        app.set_flags(gtk4::gio::ApplicationFlags::NON_UNIQUE);
+        app.register(gtk4::gio::Cancellable::NONE).unwrap();
+        let window = super::main_window::MainWindow::new(&app, &settings);
+        window.present();
+        (app, window)
+    };
+
+    let (_app, window) = start("com.indomitusgroup.indiedit.keep");
+    type_at_end(&window.current_editor().unwrap(), "first note");
+    window.new_file();
+    type_at_end(&window.current_editor().unwrap(), "second note");
+    // At once, before the two seconds after which a draft is written.
+    window.close();
+    pump(100);
+    assert!(!window.is_visible(), "closed without asking");
+    assert_eq!(drafts::load_all().len(), 2);
+
+    let (app, again) = start("com.indomitusgroup.indiedit.keep2");
+    let texts: Vec<(String, bool)> =
+        again.editors_for_test().iter().map(|e| (e.text(), e.is_modified())).collect();
+    assert_eq!(texts, [("first note".to_string(), true), ("second note".to_string(), true)]);
+
+    // Quit keeps them too.
+    app.activate_action("quit", None);
+    pump(100);
+    assert!(!again.is_visible(), "quit without asking");
+    assert_eq!(drafts::load_all().len(), 2);
+
+    // Off, it asks as before.
+    Settings { keep_unsaved_on_exit: false, ..settings.clone() }.save().unwrap();
+    let (_app, asked) = start("com.indomitusgroup.indiedit.keep3");
+    asked.close();
+    pump(100);
+    assert!(asked.is_visible(), "asked before closing");
+    asked.close_without_asking();
+    pump(100);
+    assert!(drafts::load_all().is_empty(), "let go, as the user said");
+
+    before.save().unwrap();
+    drafts::TESTING.store(false, std::sync::atomic::Ordering::Relaxed);
+}
+
 fn check_drafts() {
     use crate::editor::drafts;
     drafts::TESTING.store(true, std::sync::atomic::Ordering::Relaxed);

@@ -681,6 +681,17 @@ impl PreferencesDialog {
             let _ = s.save();
         });
 
+        let keep_unsaved = gtk4::CheckButton::with_label("Keep unsaved documents on exit without asking");
+        keep_unsaved.set_active(s.keep_unsaved_on_exit);
+        content.append(&keep_unsaved);
+
+        let settings_clone = settings.clone();
+        keep_unsaved.connect_toggled(move |btn| {
+            let mut s = settings_clone.borrow_mut();
+            s.keep_unsaved_on_exit = btn.is_active();
+            let _ = s.save();
+        });
+
         frame.set_child(Some(&content));
         page.append(&frame);
     }

@@ -2395,7 +2395,10 @@ impl MainWindow {
         // first offers to save any document with unsaved changes, and stays
         // open if the user cancels or a save fails.
         self.connect_close_request(move |win| {
-            if !win.imp().close_confirmed.get() {
+            // With the preference on, unsaved documents are kept for the next
+            // start instead of being asked about.
+            let keep = !win.imp().close_confirmed.get() && win.keep_unsaved();
+            if !keep && !win.imp().close_confirmed.get() {
                 let tab_view = win.imp().tab_view.borrow().clone();
                 let unsaved = tab_view.as_ref().map(|t| t.unsaved_editors()).unwrap_or_default();
                 if let (Some(tab_view), false) = (tab_view, unsaved.is_empty()) {
@@ -2422,13 +2425,31 @@ impl MainWindow {
                 session.abandon();
             }
             // Every document's changes saved, or let go: no drafts to keep.
-            if let Some(tab_view) = win.imp().tab_view.borrow().as_ref() {
+            if let Some(tab_view) = win.imp().tab_view.borrow().as_ref().filter(|_| !keep) {
                 for editor in tab_view.editors() {
                     editor.forget_draft();
                 }
             }
             glib::Propagation::Proceed
         });
+    }
+
+    /// Keep the unsaved documents for the next start, if Preferences say to
+    /// and this window's closing ends indiEdit (another window left open
+    /// would not show them again until then). False when the user is to be
+    /// asked: also if any of them could not be written.
+    fn keep_unsaved(&self) -> bool {
+        if !Settings::load().keep_unsaved_on_exit {
+            return false;
+        }
+        let Some(app) = self.application() else { return false };
+        let quitting = app.downcast_ref::<crate::app::IndiEditApp>().is_some_and(|a| a.is_quitting());
+        let last = app.windows().iter().filter(|w| w.is::<Self>()).count() <= 1;
+        if !quitting && !last {
+            return false;
+        }
+        let Some(tab_view) = self.imp().tab_view.borrow().clone() else { return false };
+        tab_view.unsaved_editors().iter().all(|editor| editor.write_draft())
     }
 
     fn restore_session(&self, settings: &Settings) {

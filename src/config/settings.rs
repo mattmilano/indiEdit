@@ -45,6 +45,10 @@ pub struct Settings {
     pub show_minimap: bool,
     pub auto_save: bool,
     pub auto_save_interval: u32,
+    /// Close the window without asking about unsaved documents, keeping
+    /// them (as drafts) for the next start.
+    #[serde(default)]
+    pub keep_unsaved_on_exit: bool,
     pub show_right_margin: bool,
     pub right_margin_position: u32,
     pub bracket_matching: bool,
@@ -115,6 +119,7 @@ impl Default for Settings {
             show_minimap: false,
             auto_save: false,
             auto_save_interval: 60,
+            keep_unsaved_on_exit: false,
             show_right_margin: false,
             right_margin_position: 80,
             bracket_matching: true,
