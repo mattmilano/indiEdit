@@ -1516,13 +1516,14 @@ impl EditorView {
         self.imp().draft_timer.replace(Some(timer));
     }
 
-    /// Write the draft of the unsaved changes now.
-    pub fn write_draft(&self) {
+    /// Write the draft of the unsaved changes now. Whether nothing is left
+    /// to lose: the draft is written, or there was nothing to keep.
+    pub fn write_draft(&self) -> bool {
         if let Some(timer) = self.imp().draft_timer.take() {
             timer.remove();
         }
         if !self.is_modified() {
-            return;
+            return true;
         }
         let id = self.imp().draft_id.borrow_mut().get_or_insert_with(super::drafts::new_id).clone();
         let draft = super::drafts::Draft {
@@ -1534,8 +1535,12 @@ impl EditorView {
             written: super::drafts::now(),
             base: self.imp().disk_state.get().map(|state| state.hash),
         };
-        if let Err(e) = super::drafts::save(&draft) {
-            log::warn!("Could not keep a draft of unsaved changes: {}", e);
+        match super::drafts::save(&draft) {
+            Ok(()) => super::drafts::keeping(),
+            Err(e) => {
+                log::warn!("Could not keep a draft of unsaved changes: {}", e);
+                false
+            }
         }
     }
 

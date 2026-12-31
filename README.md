@@ -49,7 +49,9 @@ A high-performance text editor for Linux, built with GTK4 and Rust.
   indiEdit ends without asking about them (a crash, a power cut, being
   killed at logout), the next start gives the documents back with their
   changes, still unsaved. Saving a document, or closing it (Save or Don't
-  Save), lets its copy go
+  Save), lets its copy go. With Preferences ▸ "Keep unsaved documents on
+  exit without asking", closing indiEdit asks nothing: the next start gives
+  the documents back just the same (closing a single tab still asks)
 - **Session Management**: Optionally restore previous session on startup.
   Documents reopen in the order of their tabs. The window opens at the size
   it last had, maximized if it was, and (on X11 desktops such as Cinnamon,

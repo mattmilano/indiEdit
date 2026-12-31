@@ -135,15 +135,22 @@ impl IndiEditApp {
             .build()
     }
 
+    /// Whether Quit is closing every window just now.
+    pub(crate) fn is_quitting(&self) -> bool {
+        self.imp().quitting.get()
+    }
+
     fn setup_actions(&self) {
         // Quit by closing every window rather than calling `quit()`, which
         // would exit at once. Each editor window offers to save its unsaved
         // documents and can veto; the app exits when the last window closes.
         let action_quit = gio::ActionEntry::builder("quit")
             .activate(|app: &Self, _, _| {
+                app.imp().quitting.set(true);
                 for window in app.windows() {
                     window.close();
                 }
+                app.imp().quitting.set(false);
             })
             .build();
 
@@ -380,6 +387,8 @@ mod imp {
         pub shortcut_actions: RefCell<std::collections::BTreeSet<String>>,
         /// Set once the day's check for a newer version has been considered.
         pub update_check_started: std::cell::Cell<bool>,
+        /// Set while Quit closes the windows one by one.
+        pub quitting: std::cell::Cell<bool>,
     }
 
     #[glib::object_subclass]
